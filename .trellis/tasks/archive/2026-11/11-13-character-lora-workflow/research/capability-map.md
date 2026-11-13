@@ -14,10 +14,10 @@ image, caption, export or runtime provider response was inspected.
 | Reference allocation | `apps/api/src/novelai_api/dataset_plan.py:108` | GPT uses all references; Precise rotates one reference per item. View-specific matching would be new. |
 | Frozen definitions | `apps/api/src/novelai_api/dataset_plan.py:263` | Existing items/styles/traits and pinned reference digests can retain immutable dataset inputs. |
 | Durable scheduler | `apps/api/src/novelai_api/style_experiments.py:262`, `:783` | Owner-scoped queues, max ten unfinished runs, separate GPT/NovelAI lanes, configurable GPT concurrency. No paired workflow launch. |
-| Result promotion | `apps/api/src/novelai_api/app.py:1295` | Existing authenticated result-to-reference operation; sheet splitting would need a new operation. |
+| Result promotion | `apps/api/src/novelai_api/app.py:1295` | Existing authenticated result-to-reference operation; workflow revisions will instead reuse retained result bytes through a typed reference origin. |
 | Review and export | `apps/web/src/ReviewGrid.tsx:187`, `apps/web/src/dataset-export.ts:151`, `:188` | Reuse review, captions and discard/purge filtering; preparation revisions are a separate concern. |
 
-## Gaps to Design After Product Decisions
+## Resolved Design Responsibilities
 
 1. A dedicated source-style-preserving preparation purpose and explicit revision
    instructions without changing historical dataset prompt behavior.
@@ -41,6 +41,23 @@ image, caption, export or runtime provider response was inspected.
    for every historical preparation image. Design workflow-owned media/version
    retention and selected-reference pinning deliberately, without weakening the
    existing general reference quota or cleanup protections.
+9. The user confirmed reusing each provider's editable multi-style pool and
+   existing defaults. `apps/web/src/style-presets.ts` provides four selected
+   defaults per mode; `character-prompts.ts` provides 64 GPT and 86 Precise items.
+   Keep these as the source of truth and freeze a new workflow's editable copy.
+10. Current advice is stateless (`apps/api/src/novelai_api/advice.py:105` and
+    `.trellis/spec/backend/codex-advice-contract.md`). Full workflow saving needs
+    a documented, owner-private workflow-only advice persistence contract.
+11. `GenerationManager.submit(create=...)` and
+    `JobStore.create_in_transaction` already provide the admission/claim hook
+    needed for durable per-view work. Reuse their storage reservation and
+    executor instead of adding a separate paid-generation worker pool.
+12. `JobStore.history(..., manual_only=True)` currently excludes experiment rows
+    only (`apps/api/src/novelai_api/generations.py:975`). A new preparation
+    purpose must also be excluded from automatic ordinary draft restore.
+
+Detailed resolutions and API contracts are in `../design.md`; execution and
+checks are in `../implement.md`. No blocking product decision remains.
 
 ## Compatibility and Verification
 
@@ -49,4 +66,5 @@ image, caption, export or runtime provider response was inspected.
 - Preserve owner isolation, Origin checks, bounded images and private storage.
 - Preserve existing standalone creation and frozen historical execution,
   including legacy Vibe/img2img definitions.
-- Keep unrelated recipe-editor and recipe-spec changes outside this task.
+- Preserve concurrent changes outside this task; earlier inspection observed
+  recipe-editor/spec work, whose current git state must be rechecked at dispatch.

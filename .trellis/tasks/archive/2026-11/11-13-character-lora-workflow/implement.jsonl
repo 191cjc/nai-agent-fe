@@ -1,0 +1,17 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend contract index and applicable boundaries."}
+{"file": ".trellis/spec/backend/character-dataset-contract.md", "reason": "Existing character references, advice, GPT/Precise modes and defaults."}
+{"file": ".trellis/spec/backend/dataset-run-contract.md", "reason": "Frozen dataset definitions, seeds, reruns, captions and history compatibility."}
+{"file": ".trellis/spec/backend/durable-experiment-contract.md", "reason": "Durable claim, queue, independent lanes, stop and no replay after uncertainty."}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Explicit additive migrations, owner-scoped short transactions and private persistence."}
+{"file": ".trellis/spec/backend/api-contract.md", "reason": "OpenAPI, typed errors, owner authentication and safe request capture."}
+{"file": ".trellis/spec/backend/image-retention-contract.md", "reason": "Private retained results, capacity reservations and no automatic expiry."}
+{"file": ".trellis/spec/backend/dataset-review-contract.md", "reason": "Discard/purge gates, stable image slots and reference/deletion consistency."}
+{"file": ".trellis/spec/backend/codex-advice-contract.md", "reason": "Existing isolated bilingual image advice; workflow persistence is a deliberate scoped extension in the design."}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend contracts and verification scope."}
+{"file": ".trellis/spec/frontend/workspace-contract.md", "reason": "Auth lifecycle, same-origin/base paths, ordinary draft and result ownership."}
+{"file": ".trellis/spec/frontend/canvas-layout-contract.md", "reason": "Preserve canvas/dock, focus, mounted state and bounded layouts."}
+{"file": ".trellis/spec/frontend/viewer-cache-contract.md", "reason": "Private image cache, epoch guards and object URL lifecycle."}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Offline synthetic tests, Python 3.14 OpenAPI, Ruff and required checks."}
+{"file": ".trellis/tasks/11-13-character-lora-workflow/research/capability-map.md", "reason": "Task-specific source evidence, confirmed choices and reuse/dependency constraints."}
+{"file": ".trellis/spec/backend/character-workflow-contract.md", "reason": "Saved workflow cross-layer executable contract"}
+{"file": ".trellis/tasks/11-13-character-lora-workflow/research/api-shapes.md", "reason": "Stable workflow frontend/backend wire shapes"}
