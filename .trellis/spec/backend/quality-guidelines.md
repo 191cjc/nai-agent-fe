@@ -24,9 +24,11 @@ uv run --frozen --extra lint ruff check src tests
 uv lock --check --offline
 ```
 
-Disk-store tests exercise the real 3 GiB free-space reserve. If `/tmp` is a
-smaller tmpfs, set `TMPDIR` to a private disposable directory on a filesystem
-with sufficient free space; do not weaken the storage reserve to pass tests.
+Disk-store tests exercise the real 3 GiB free-space reserve. Create private
+disposable test, build and release-verification directories under `/var/tmp`,
+never under the operator's home directory, and remove them after use. Set
+`TMPDIR` to that disk-backed test directory when `/tmp` is a smaller tmpfs;
+do not weaken the storage reserve to pass tests.
 
 Ruff checks `E`, `F`, `I`, `UP` and `B`, targets Python 3.12 and uses a
 100-character line limit. No Python type checker is configured; do not report

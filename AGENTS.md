@@ -51,3 +51,11 @@ production and remote storage, including copies, backups and exports.
   the operator to check it themselves.
 - Source code, built-in prompt libraries in the repo, specs and synthetic test
   fixtures are not private training-set content.
+
+# Temporary verification directories (operator rule)
+
+Create disposable test, build and release-verification directories privately
+under `/var/tmp`, and remove them when the work is finished. Do not create
+these directories under the operator's home directory (`~` or `/home/ubuntu`).
+Set `TMPDIR` to the disposable directory when tests need disk space; never
+weaken storage-reserve checks to fit a small tmpfs.

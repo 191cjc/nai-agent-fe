@@ -229,6 +229,18 @@ Captured provider requests use current schema5; see [Database](./database-guidel
   provider configuration stays unchanged. Stage from the reviewed commit so
   concurrent recipe/editor changes cannot enter the release.
 
+## Recipe Attributes and Style Templates Rollout (Schema 16)
+
+- Publish the API supporting `Option.attributes`, `Option.style_add_templates`
+  and the 192-item style-removal bound before the matching web. SQLite stays
+  at schema16; preserve saved recipes and frozen datasets without resetting or
+  clearing recipe rows. Once new API startup is attempted, retain it during
+  web fallback because accepted recipe values and frozen edits may require it.
+- Build and verify the combined reviewed source in private `/var/tmp` scratch
+  directories, never in the operator's home directory. Verify exact running
+  OpenAPI against the committed snapshot, preserve configuration and retained
+  file checksums, and remove disposable validation directories after release.
+
 ## Validation & Error Matrix
 
 | Condition | Required behavior |
