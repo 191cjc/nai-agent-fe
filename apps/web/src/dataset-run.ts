@@ -36,9 +36,10 @@ export interface DatasetEntry {
   /** One native character prompt per person, left to right. */
   characters?: readonly string[]
   selected: boolean
-  /** Random-recipe entries: frozen draws, per-item style edits and source recipe. */
+  /** Random-recipe entries: frozen draws, per-item style/negative edits and source recipe. */
   draws?: readonly DatasetDraw[]
   styleEdits?: StyleEdits
+  negativeEdits?: StyleEdits
   recipe?: { id: string; name: string }
   /** Recipe canvas hint; wins over the tag heuristic when automatic shapes are on. */
   shape?: ItemShape | null
@@ -64,6 +65,16 @@ export function datasetItemText(item: DatasetItem): string {
   return [item.prompt, ...(item.characters ?? []).map((character, index) => `人物 ${index + 1}：${character.prompt}`)].join(' ｜ ')
 }
 
+/** Frozen edit metadata stays separate from content/caption text. */
+export function datasetItemEditSummary(item: DatasetItem): string[] {
+  const result: string[] = []
+  for (const [label, edits] of [['画风', item.style_edits], ['负面', item.negative_edits]] as const) {
+    if (edits?.add.length) result.push(`${label}新增：${edits.add.join(', ')}`)
+    if (edits?.remove.length) result.push(`${label}移除：${edits.remove.join(', ')}`)
+  }
+  return result
+}
+
 export function nextCustomId(entries: readonly DatasetEntry[]): string {
   let index = 1
   while (entries.some(entry => entry.id === `custom-${index}`)) index += 1
@@ -81,7 +92,7 @@ export function hasCommentLine(prompt: string): boolean {
 
 /**
  * Mirrors the server definition rules so invalid runs never reach the paid POST.
- * Every pool style is checked after per-item edits; character traits prefix every item.
+ * Check every resolved pool style and shared negative; character traits prefix content.
  */
 export type ItemShape = 'portrait' | 'square' | 'landscape'
 export interface ItemSize { width: number; height: number }
@@ -110,7 +121,7 @@ export function itemShape(prompt: string, characters: readonly string[] = []): I
   return 'square'
 }
 
-export function datasetItems(entries: readonly DatasetEntry[], styles: readonly string[], traits = '', nativeCharacters = true, sizes?: Record<ItemShape, ItemSize>): DatasetItem[] {
+export function datasetItems(entries: readonly DatasetEntry[], styles: readonly string[], traits = '', nativeCharacters = true, sizes?: Record<ItemShape, ItemSize>, negative = ''): DatasetItem[] {
   const selected = entries.filter(entry => entry.selected)
   if (!selected.length) throw new Error('请至少选择一条训练集提示词。')
   if (selected.length > MAX_DATASET_ITEMS) throw new Error(`一次最多运行 ${MAX_DATASET_ITEMS} 条提示词。`)
@@ -118,6 +129,7 @@ export function datasetItems(entries: readonly DatasetEntry[], styles: readonly 
   const effectiveStyles = styles.map(style => compilePromptComments(style).trim())
   if (effectiveStyles.some(style => !style)) throw new Error('训练集批跑需要填写画风；画风池中的每一项都不能为空。')
   if (styles.some(style => style.length > 3000)) throw new Error('单个画风不能超过 3000 字符。')
+  if (negative.length > 3000) throw new Error('负面提示词不能超过 3000 字符。')
   const prefix = traits.trim() ? traits.trim().length + 2 : 0
   const ids = new Set<string>()
   return selected.map((entry, index) => {
@@ -133,16 +145,23 @@ export function datasetItems(entries: readonly DatasetEntry[], styles: readonly 
       if (traits.trim()) throw new Error(`${label}带有画风增删，只能用于画风训练集。`)
       if (characters.length) throw new Error(`${label}带有画风增删，只能用于单人条目。`)
     }
+    const negativeEdits = entry.negativeEdits ? validateStyleEdits(entry.negativeEdits, label, 'negative') : undefined
+    if (negativeEdits && (negativeEdits.add.length || negativeEdits.remove.length)) {
+      if (traits.trim()) throw new Error(`${label}带有负面提示词增删，只能用于画风训练集。`)
+      if (characters.length) throw new Error(`${label}带有负面提示词增删，只能用于单人条目。`)
+    }
     // Optional per-item canvas; absent keeps the run size (and the stored item unchanged).
     const size = sizes ? sizes[entry.shape ?? itemShape(entry.prompt, characters)] : null
     const canvas = size ? { width: size.width, height: size.height } : {}
     const recipe = {
       ...(entry.draws?.length ? { draws: [...entry.draws] } : {}),
       ...(styleEdits && (styleEdits.add.length || styleEdits.remove.length) ? { style_edits: styleEdits } : {}),
+      ...(negativeEdits && (negativeEdits.add.length || negativeEdits.remove.length) ? { negative_edits: negativeEdits } : {}),
       ...(entry.recipe ? { recipe: entry.recipe } : {}),
     }
     // Recipe items: tidy separators left by hand edits ("a,, b ," -> "a, b") before sending.
     const prompt = recipe.draws ? tidyPrompt(entry.prompt) : entry.prompt
+    if (previewStyle(negative, recipe.negative_edits).length > 3000) throw new Error(`${label}增删后的负面提示词超过 3000 字符。`)
     for (const style of styles) {
       const resolved = recipe.style_edits ? previewStyle(style, recipe.style_edits) : style
       const effective = compilePromptComments(resolved).trim()

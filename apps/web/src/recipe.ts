@@ -33,6 +33,8 @@ export interface Effects {
   remove_tags?: string[]
   style_add?: string[]
   style_remove?: string[]
+  negative_add?: string[]
+  negative_remove?: string[]
 }
 export interface WeightMod { when: Condition; factor: number }
 export interface AttributeBinding { slot: string; target: string }
@@ -97,6 +99,7 @@ export interface SampleItem {
   shape?: 'portrait' | 'square' | 'landscape' | null
   draws: DatasetDraw[]
   style_edits: StyleEdits
+  negative_edits?: StyleEdits
 }
 export interface OptionStat { option: string; label: string; target: number; count: number }
 export interface PartitionStat {
@@ -116,6 +119,8 @@ export interface SampleStats {
   rules: Record<string, number>
   style_removed: Record<string, number>
   style_added: Record<string, number>
+  negative_removed?: Record<string, number>
+  negative_added?: Record<string, number>
   warnings: string[]
 }
 export interface SampleResult { items: SampleItem[]; stats: SampleStats }
@@ -146,10 +151,12 @@ export const EFFECT_LABELS: Record<keyof Effects, string> = {
   remove_tags: '删内容 tag',
   style_add: '加画风 tag（不进 caption）',
   style_remove: '删画风 tag',
+  negative_add: '加负面 tag（不进 caption）',
+  negative_remove: '删负面 tag',
 }
 
 /** List-valued effects that bulk add/remove can edit entry by entry. */
-export const LIST_EFFECTS = ['hide', 'remove_partitions', 'remove_options', 'content_add', 'remove_tags', 'style_add', 'style_remove'] as const
+export const LIST_EFFECTS = ['hide', 'remove_partitions', 'remove_options', 'content_add', 'remove_tags', 'style_add', 'style_remove', 'negative_add', 'negative_remove'] as const
 export type ListEffect = typeof LIST_EFFECTS[number]
 
 const ID_PREFIX = { partition: 'p', option: 'o', slot: 's', value: 'v', region: 'g', rule: 'r', resource: 'c', state: 'k' } as const
@@ -279,20 +286,21 @@ export function normalizeStyleTags(values: readonly string[], remove = false): s
 }
 
 /** Validate frozen recipe edits before serializing a queued dataset item. */
-export function validateStyleEdits(edits: StyleEdits, label: string): StyleEdits {
+export function validateStyleEdits(edits: StyleEdits, label: string, scope: 'style' | 'negative' = 'style'): StyleEdits {
+  const target = scope === 'negative' ? '负面提示词' : '画风'
   const normalized: StyleEdits = { add: [], remove: [] }
   for (const field of ['add', 'remove'] as const) {
     const values = edits[field]
     const limit = field === 'add' ? 32 : 192
     const action = field === 'add' ? '新增' : '删除'
-    if (!Array.isArray(values) || values.some(tag => typeof tag !== 'string' || !tag.trim())) throw new Error(`${label}的画风${action}项必须是非空 tag。`)
+    if (!Array.isArray(values) || values.some(tag => typeof tag !== 'string' || !tag.trim())) throw new Error(`${label}的${target}${action}项必须是非空 tag。`)
     try {
       normalized[field] = normalizeStyleTags(values, field === 'remove')
     } catch (error) {
-      throw new Error(`${label}：${error instanceof Error ? error.message : '画风增删格式无效。'}`)
+      throw new Error(`${label}：${(error instanceof Error ? error.message : '画风增删格式无效。').replaceAll('画风', target)}`)
     }
-    if (normalized[field].length > limit) throw new Error(`${label}的画风${action}拆分后最多 ${limit} 项。`)
-    if (normalized[field].some(tag => [...tag].length > MAX_STYLE_TAG_LENGTH)) throw new Error(`${label}的单个画风${action} tag 不能超过 ${MAX_STYLE_TAG_LENGTH} 字符。`)
+    if (normalized[field].length > limit) throw new Error(`${label}的${target}${action}拆分后最多 ${limit} 项。`)
+    if (normalized[field].some(tag => [...tag].length > MAX_STYLE_TAG_LENGTH)) throw new Error(`${label}的单个${target}${action} tag 不能超过 ${MAX_STYLE_TAG_LENGTH} 字符。`)
   }
   return normalized
 }
@@ -523,12 +531,12 @@ export function missingGlosses(recipe: Recipe): string[] {
   for (const part of recipe.partitions) {
     for (const option of part.options) {
       displayOptionTags(option.tags ?? '').forEach(check)
-      for (const key of ['content_add', 'remove_tags', 'style_add', 'style_remove'] as const) option.effects?.[key]?.flatMap(displayOptionTags).forEach(check)
+      for (const key of ['content_add', 'remove_tags', 'style_add', 'style_remove', 'negative_add', 'negative_remove'] as const) option.effects?.[key]?.flatMap(displayOptionTags).forEach(check)
       option.style_add_templates?.forEach(template => displayOptionTags(template.replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, '')).forEach(check))
     }
   }
   for (const rule of recipe.rules ?? []) {
-    for (const key of ['content_add', 'remove_tags', 'style_add', 'style_remove'] as const) rule.effects[key]?.forEach(check)
+    for (const key of ['content_add', 'remove_tags', 'style_add', 'style_remove', 'negative_add', 'negative_remove'] as const) rule.effects[key]?.flatMap(displayOptionTags).forEach(check)
   }
   for (const slot of recipe.slots ?? []) for (const value of slot.values) check(value.tag)
   for (const binding of recipe.style_tags ?? []) check(binding.tag)
@@ -651,6 +659,29 @@ export function targetOptions(recipe: Recipe, targets: readonly BulkTarget[]): R
 
 /** Add or remove one entry of a list effect; returns [changed, skipped]. Idempotent. */
 export function bulkListEffect(options: RecipeOption[], key: ListEffect, value: string, mode: 'add' | 'remove'): [number, number] {
+  if (key === 'negative_add' || key === 'negative_remove') {
+    const field = key === 'negative_add' ? 'add' : 'remove'
+    const incoming = validateStyleEdits({ add: field === 'add' ? [value] : [], remove: field === 'remove' ? [value] : [] }, '批量效果', 'negative')[field]
+    if (!incoming.length) throw new Error('请填写有效的负面提示词 tag。')
+    const compare = field === 'remove' ? styleTagKey : (tag: string) => tag.replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
+    const requested = new Set(incoming.map(compare))
+    const plans = options.map(option => {
+      const current = normalizeStyleTags(option.effects?.[key] ?? [], field === 'remove')
+      const present = new Set(current.map(compare))
+      const additions = incoming.filter(tag => {
+        if (present.has(compare(tag))) return false
+        present.add(compare(tag))
+        return true
+      })
+      const next = mode === 'add' ? [...current, ...additions] : current.filter(tag => !requested.has(compare(tag)))
+      const limit = field === 'add' ? 32 : 128
+      if (next.length > limit) throw new Error(`单个选项的负面${field === 'add' ? '新增' : '移除'}效果拆分后最多 ${limit} 项。`)
+      return { option, next, changed: JSON.stringify(current) !== JSON.stringify(next) }
+    })
+    for (const plan of plans) if (plan.changed) (plan.option.effects ?? (plan.option.effects = {}))[key] = plan.next
+    const changed = plans.filter(plan => plan.changed).length
+    return [changed, plans.length - changed]
+  }
   let changed = 0
   let skipped = 0
   const normalized = value.trim()
@@ -800,10 +831,12 @@ export function describeEffects(recipe: Recipe, effects: Effects | undefined): s
   if (effects.remove_tags?.length) parts.push(`−内容 ${effects.remove_tags.join(', ')}`)
   if (effects.style_add?.length) parts.push(`+画风 ${effects.style_add.join(', ')}`)
   if (effects.style_remove?.length) parts.push(`−画风 ${effects.style_remove.join(', ')}`)
+  if (effects.negative_add?.length) parts.push(`+负面 ${effects.negative_add.join(', ')}`)
+  if (effects.negative_remove?.length) parts.push(`−负面 ${effects.negative_remove.join(', ')}`)
   return parts
 }
 
-/** Apply style edits locally for display only (the server resolves the real style). */
+/** Compose style or negative edits for preview/preflight; the server remains authoritative. */
 export function previewStyle(style: string, edits: StyleEdits | undefined): string {
   if (!edits || (!edits.add.length && !edits.remove.length)) return style
   const remove = new Set(normalizeStyleTags(edits.remove, true).map(styleTagKey))

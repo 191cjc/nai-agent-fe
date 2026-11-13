@@ -6,10 +6,11 @@ export type WorkflowView = typeof WORKFLOW_VIEWS[number]
 export const VIEW_LABELS: Record<WorkflowView, string> = { front: '正面', side: '侧面', back: '背面' }
 export type WorkflowStatus = 'queued' | 'claimed' | 'succeeded' | 'failed'
 /** Pydantic restores omitted editor metadata as null; normalize before editor use. */
-export type WorkflowEditorEntry = Omit<DatasetEntry, 'characters' | 'draws' | 'styleEdits' | 'recipe'> & {
+export type WorkflowEditorEntry = Omit<DatasetEntry, 'characters' | 'draws' | 'styleEdits' | 'negativeEdits' | 'recipe'> & {
   characters?: DatasetEntry['characters'] | null
   draws?: DatasetEntry['draws'] | null
   styleEdits?: DatasetEntry['styleEdits'] | null
+  negativeEdits?: DatasetEntry['negativeEdits'] | null
   recipe?: DatasetEntry['recipe'] | null
 }
 export interface WorkflowProviderConfig {

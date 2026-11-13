@@ -170,6 +170,7 @@ def test_saved_editor_preserves_nested_draws_and_unselected_edits(state):
                 }
             ],
             "styleEdits": {"add": ["soft shading"], "remove": ["hard shading"]},
+            "negativeEdits": {"remove": ["watermark"]},
             "recipe": {"id": str(uuid4()), "name": "Synthetic recipe"},
             "shape": "portrait",
         },
@@ -208,7 +209,10 @@ def test_saved_editor_preserves_nested_draws_and_unselected_edits(state):
         actual = [
             entry.model_dump(mode="json", exclude_none=True) for entry in config.editor_entries
         ]
-        assert actual == entries
+        assert actual == [
+            {**entries[0], "negativeEdits": {"add": [], "remove": ["watermark"]}},
+            entries[1],
+        ]
         assert [item.id for item in config.items] == ["selected-entry"]
 
 

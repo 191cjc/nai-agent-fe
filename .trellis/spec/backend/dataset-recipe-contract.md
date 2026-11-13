@@ -18,7 +18,8 @@ The fixed 322-item style library was retired with this feature (2026-11-12).
 - Recipe validation errors on these routes return 422 `recipe_invalid` with
   `"<json path>: <message>"`; every other route keeps the generic validation body.
 - `DatasetItem` gains optional `draws[]` (≤128 `{partition, option, label, values?, reason?}`),
-  `style_edits {add[], remove[]}` (≤32 additions, ≤192 removals, ≤300 characters per
+  `style_edits {add[], remove[]}` and `negative_edits {add[], remove[]}`
+  (each ≤32 additions, ≤192 removals, ≤300 characters per
   normalized tag) and `recipe {id, name}`; all are
   excluded when empty so legacy items stay byte-identical.
 
@@ -75,6 +76,13 @@ removal before/after drawn, rules, quota, determinism, validation paths, child g
 resolve_style, template cleanliness) and `tests/test_dataset_recipes.py` (CRUD, owner
 isolation, Origin, conflicts, limit, sample offline, resolved style at the fake provider,
 legacy item byte-identity, rollback tolerance). Web: lint + build + source review.
+
+`tests/test_recipe_style.py` owns the detailed shared normalization/selector/limit
+matrix across `StyleEdits`, recipe `Effects` and `DatasetItem` round-trips.
+Sample-to-queue integration keeps weighted multi-tag and nested-weight prefix
+representatives; avoid repeating that whole syntax matrix through app startup and
+queue execution. Keep dataset-only exclusions, template-expansion overflow and
+the 4,000/4,001 item boundary separate because they establish different contracts.
 
 ## Wrong vs Correct
 
@@ -218,3 +226,33 @@ legacy item byte-identity, rollback tolerance). Web: lint + build + source revie
   pose constraints, plus web lint/type-check and an environment-free production
   build. Review browser attribute/template editing and selection behavior from
   source; do not add frontend/helper/browser automated tests or inspect real data.
+
+## Per-item negative prompt edits (2026-11-13)
+
+- Options and rules accept `Effects.negative_add[]` and `negative_remove[]`, exposed
+  in their effects editors and the existing undoable bulk effect editor. Additions
+  preserve emphasis; removals match canonical tag names including weighted forms.
+  Reuse the shared `StyleEdits` normalization and limits, with up to 128 removal
+  selectors per effect. Literal effect ordering follows the existing style effects.
+- Sampling freezes the final operations into optional `SampleItem.negative_edits`
+  and reports `negative_added` / `negative_removed` frequency maps. Aggregate edit
+  validation failures use `recipe_invalid` with an `items.N.negative_edits` path.
+  No negative terms are added to the content prompt or caption.
+- `DatasetItem.negative_edits` is optional and omitted when absent or empty, keeping
+  legacy stored item shapes. These edits are for single-person style datasets;
+  character datasets and multi-person items reject them like style edits.
+  Saved workflow editor metadata retains `negativeEdits` so restoring a draft cannot
+  silently discard an unsupported operation before launch validation.
+- `dataset_parameters()` applies frozen negative edits to the run's shared
+  `negative_prompt` before validating the final `GenerationRequest`. Empty resolved
+  negative text is allowed; raw resolved text must fit its 3000-character limit.
+  The same composition runs at queue preflight and execution, including resumed runs.
+  Preserve hidden comment lines exactly as in style resolution.
+- Web drafts carry `negativeEdits` from sampled items into the queue payload, display
+  a separate negative diff, and preflight the resolved shared negative length.
+  Recipe previews show the diff and the resolved result against the current shared
+  negative prompt. Partition transfer includes negative terms in bundled glosses.
+- Use synthetic regressions for effect precedence, weighted removal, add/remove-only
+  changes, blank results, aggregate bounds, legacy omission, save/sample/queue/provider
+  propagation and persisted definition round-trips. Frontend verification remains
+  source review plus lint/type-check and an environment-free production build.

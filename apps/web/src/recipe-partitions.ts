@@ -94,7 +94,7 @@ export function exportPartitions(recipe: Recipe, ids: readonly string[]): Partit
         if (use.set_state) stateIds.add(use.set_state)
         if (use.exclude_state) stateIds.add(use.exclude_state)
       }
-      for (const tag of [option.tags ?? '', ...(option.effects?.content_add ?? []), ...(option.effects?.remove_tags ?? []), ...(option.effects?.style_add ?? []), ...(option.effects?.style_remove ?? []), ...(option.style_add_templates ?? [])]) {
+      for (const tag of [option.tags ?? '', ...(option.effects?.content_add ?? []), ...(option.effects?.remove_tags ?? []), ...(option.effects?.style_add ?? []), ...(option.effects?.style_remove ?? []), ...(option.effects?.negative_add ?? []), ...(option.effects?.negative_remove ?? []), ...(option.style_add_templates ?? [])]) {
         const vocabulary = tag.replace(PLACEHOLDER, '').replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, '')
         normalizeStyleTags([vocabulary], true).forEach(item => {
           tags.add(item)

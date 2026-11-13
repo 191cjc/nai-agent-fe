@@ -35,9 +35,10 @@ export interface DatasetItem {
   /** Optional per-item canvas (both or neither); absent uses the run size. */
   width?: number
   height?: number
-  /** Random-recipe items: frozen draws (review filters), per-item style edits, source recipe. */
+  /** Random-recipe items: frozen draws, per-item style/negative edits and source recipe. */
   draws?: DatasetDraw[]
   style_edits?: StyleEdits
+  negative_edits?: StyleEdits
   recipe?: { id: string; name: string }
 }
 

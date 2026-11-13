@@ -30,7 +30,7 @@ function providerDefaults(mode: CharacterMode, model?: string | null): WorkflowP
     steps: mode === 'gpt' ? 1 : 28, cfg_scale: mode === 'gpt' ? 0 : 5,
     sampler: mode === 'gpt' ? 'gpt-image' : 'k_euler_ancestral', seed: null, sample_count: 1, quality: mode !== 'gpt',
   }
-  return { parameters, styles, editor_entries, items: datasetItems(editor_entries, styles, '', true, mode === 'gpt' ? GPT_SIZES : NAI_SHAPE_SIZES),
+  return { parameters, styles, editor_entries, items: datasetItems(editor_entries, styles, '', true, mode === 'gpt' ? GPT_SIZES : NAI_SHAPE_SIZES, parameters.negative_prompt),
     ...(mode === 'precise' ? { precise_type: 'character', precise_strength: 1, precise_fidelity: 1 } : {}) }
 }
 
@@ -45,16 +45,18 @@ function restoredEntries(config: WorkflowProviderConfig): DatasetEntry[] {
     id: entry.id, category: entry.category, prompt: entry.prompt, selected: entry.selected,
     ...(entry.characters ? { characters: entry.characters } : {}), ...(entry.draws ? { draws: entry.draws } : {}),
     ...(entry.styleEdits ? { styleEdits: entry.styleEdits } : {}), ...(entry.recipe ? { recipe: entry.recipe } : {}),
+    ...(entry.negativeEdits ? { negativeEdits: entry.negativeEdits } : {}),
     ...(entry.shape ? { shape: entry.shape } : {}),
   }))
   return config.items.map(item => ({ id: item.id, category: 'custom', prompt: item.prompt, selected: true,
+    ...(item.negative_edits ? { negativeEdits: item.negative_edits } : {}),
     ...(item.characters?.length ? { characters: item.characters.map(character => character.prompt) } : {}) }))
 }
 
 function configError(config: WorkflowProviderConfig | null, mode: CharacterMode, traits: string, concurrencyMax: number): string {
   if (!config) return '请先初始化此分支。'
   try {
-    datasetItems(restoredEntries(config), config.styles, traits, true)
+    datasetItems(restoredEntries(config), config.styles, traits, true, undefined, mode === 'gpt' ? '' : config.parameters.negative_prompt)
     const p = config.parameters
     if (!Number.isInteger(p.sample_count) || p.sample_count < 1 || p.sample_count > (mode === 'gpt' ? 4 : 8)) throw new Error('每条张数无效。')
     if (mode === 'gpt') {
@@ -209,7 +211,7 @@ const ProviderEditor = observer(({ app, branch }: { app: AppStore; branch: 'gpt'
       // Launch validation still checks every actual style in the pool.
       next.parameters = { ...next.parameters, style_prompt: next.styles[0]?.trim() ? next.styles[0] : next.parameters.style_prompt }
       try {
-        next.items = datasetItems(restoredEntries(next), next.styles, '', true, branch === 'gpt' ? GPT_SIZES : NAI_SHAPE_SIZES)
+        next.items = datasetItems(restoredEntries(next), next.styles, '', true, branch === 'gpt' ? GPT_SIZES : NAI_SHAPE_SIZES, branch === 'gpt' ? '' : next.parameters.negative_prompt)
       } catch { next.items = [] }
       return { ...draft, [branch]: next }
     })

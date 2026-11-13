@@ -3,7 +3,7 @@ import { observer } from 'mobx-react-lite'
 import { Download, FileUp, Layers, Plus, RotateCcw, Shuffle, Trash2, Upload, UserRound, X } from 'lucide-react'
 import { ApiFailure, errorText, MAX_EXPERIMENT_NAME, type GenerationView, type WorkspaceApi } from './api'
 import { characterCategories, type CharacterMode } from './character-prompts'
-import { CUSTOM_CATEGORY, MAX_DATASET_ITEMS, MAX_DATASET_PROMPT_LENGTH, RECIPE_CATEGORY, SHAPE_LABELS, datasetItemText, datasetItems, itemShape, markEdited, nextCustomId, type DatasetCategory, type DatasetEntry, type ItemShape } from './dataset-run'
+import { CUSTOM_CATEGORY, MAX_DATASET_ITEMS, MAX_DATASET_PROMPT_LENGTH, RECIPE_CATEGORY, SHAPE_LABELS, datasetItemEditSummary, datasetItemText, datasetItems, itemShape, markEdited, nextCustomId, type DatasetCategory, type DatasetEntry, type ItemShape } from './dataset-run'
 import { previewStyle } from './recipe'
 import { RecipeEditor, type RecipeDraftResult } from './RecipeEditor'
 import { translatePrompt } from './prompt-zh'
@@ -40,9 +40,9 @@ function childSafetyError(entries: readonly DatasetEntry[], style: string): stri
   return ''
 }
 
-function validationError(entries: readonly DatasetEntry[], styles: readonly string[], traits?: string, nativeCharacters?: boolean): string {
+function validationError(entries: readonly DatasetEntry[], styles: readonly string[], traits?: string, nativeCharacters?: boolean, negative = ''): string {
   try {
-    datasetItems(entries, styles, traits, nativeCharacters)
+    datasetItems(entries, styles, traits, nativeCharacters, undefined, negative)
     return ''
   } catch (error) {
     return error instanceof Error ? error.message : '训练集提示词无效。'
@@ -145,7 +145,7 @@ export function PromptLibrary({ entries, setEntries, categories, defaults, place
                 title={entry.characters?.length ? '共享场景：人数、构图、动作与背景' : undefined}
                 onChange={event => setEntries(current => current.map(item => item.id === entry.id ? markEdited(item, event.target.value) : item))} />
               <span className="dataset-item-zh">{showShape && <b>{SHAPE_LABELS[entry.shape ?? itemShape(entry.prompt, entry.characters)]}</b>}{translatePrompt(entry.prompt)}</span>
-              {entry.draws && <DrawSummary entry={entry} />}
+              {(entry.draws || entry.styleEdits || entry.negativeEdits) && <DrawSummary entry={entry} />}
               {entry.characters?.map((character, person) => <label key={person} className="dataset-item-person"><span>人物 {person + 1}</span>
                 <input type="text" value={character} maxLength={MAX_DATASET_PROMPT_LENGTH} spellCheck={false} aria-label={`编辑提示词 ${entry.id} 的人物 ${person + 1}`}
                   onChange={event => update(entry.id, { characters: entry.characters?.map((value, index) => index === person ? event.target.value : value) })} />
@@ -213,6 +213,7 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
   const runs = generation.runs
   const snapshot = runs.kind === 'dataset' ? runs.snapshot : null
   const style = generation.draft.style_prompt
+  const negative = generation.draft.negative_prompt
   const active = mode === 'style' ? entries : characterEntries
   const selected = active.filter(entry => entry.selected)
   const gptMode = mode === 'character' && character.settings.mode === 'gpt'
@@ -224,8 +225,8 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
   const sampleText = gptMode ? character.settings.gptSamples : generation.draft.sample_count
   const samples = /^\d+$/.test(sampleText) ? Number(sampleText) : null
   const error = !selected.length ? '' : mode === 'style'
-    ? childSafetyError(entries, style) || validationError(entries, [style], '', supportsNativeCharacters(generation.draft.model))
-    : validationError(characterEntries, character.styles, character.settings.traits) || character.error(generation.draft.model)
+    ? childSafetyError(entries, style) || validationError(entries, [style], '', supportsNativeCharacters(generation.draft.model), negative)
+    : validationError(characterEntries, character.styles, character.settings.traits, undefined, gptMode ? '' : negative) || character.error(generation.draft.model)
   const locked = generation.operationLocked || generation.activeId !== null || generation.busy || generation.submitUncertain
 
   function start() {
@@ -252,7 +253,7 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
         taken.add(id)
         return {
           id, category: RECIPE_CATEGORY, prompt: item.prompt, selected: true, draws: item.draws,
-          styleEdits: item.style_edits, recipe: result.recipe, shape: item.shape ?? null,
+          styleEdits: item.style_edits, negativeEdits: item.negative_edits, recipe: result.recipe, shape: item.shape ?? null,
         }
       })
       return [...base, ...added]
@@ -286,7 +287,7 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
         <span className="prompt-hint">按分区随机组合内容（景别、外貌、服装、动作、场景……），带占比、冲突规则和每条画风增删，生成结果追加到下方列表。</span>
       </div>
       {recipeMessage && <p className="subtle" role="status">{recipeMessage}</p>}
-      <RecipeEditor api={api} open={recipeOpen} onClose={() => setRecipeOpen(false)} style={style} onGenerate={acceptRecipe} />
+      <RecipeEditor api={api} open={recipeOpen} onClose={() => setRecipeOpen(false)} style={style} negative={negative} onGenerate={acceptRecipe} />
       <PromptLibrary entries={entries} setEntries={setEntries} categories={[]} defaults={defaultDatasetEntries}
         placeholder="添加自定义内容提示词，例如 1girl, solo, sitting, library" name="画风训练集" allowCharacters showShape={shapes} />
     </> : <>
@@ -335,14 +336,19 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
 /** Compact draw summary under a recipe entry. */
 function DrawSummary({ entry }: { entry: DatasetEntry }) {
   const edits = entry.styleEdits
+  const negativeEdits = entry.negativeEdits
   const flags = entry.draws?.filter(draw => draw.partition.startsWith('-') || draw.option.startsWith('-')) ?? []
   const edited = entry.draws?.some(draw => draw.partition === '-meta' && draw.option === 'edited')
-  return <span className="dataset-item-draws">
+  return <><span className="dataset-item-draws">
     {flags.map((draw, index) => <i key={index}>{draw.label}</i>)}
     {edits && edits.add.map(tag => <b key={`a${tag}`} className="add">画风+{tag}</b>)}
     {edits && edits.remove.map(tag => <b key={`r${tag}`} className="remove">画风−{tag}</b>)}
     {edited && edits && (edits.add.length > 0 || edits.remove.length > 0) && <em>提示词已修改，画风增删可能已不适用</em>}
-  </span>
+  </span>{negativeEdits && (negativeEdits.add.length > 0 || negativeEdits.remove.length > 0) && <span className="dataset-item-draws" aria-label="条目负面提示词增删">
+    {negativeEdits.add.map((tag, index) => <b key={`a${index}`} className="add">负面+{tag}</b>)}
+    {negativeEdits.remove.map((tag, index) => <b key={`r${index}`} className="remove">负面−{tag}</b>)}
+    {edited && <em>提示词已修改，负面增删可能已不适用</em>}
+  </span>}</>
 }
 
 export type DatasetExportSource =
@@ -463,7 +469,9 @@ export function DatasetExportPanel({ api, source, fileName, onClose }: { api: Wo
                 else next.add(job.id)
                 return next
               })} />
-            <span>第 {context?.ordinal ?? '?'} 条 · {job.status === 'succeeded' ? `${job.image_urls.length} 张` : '无可用图片'} · {context?.item ? datasetItemText(context.item) : ''}</span>
+            <span>第 {context?.ordinal ?? '?'} 条 · {job.status === 'succeeded' ? `${job.image_urls.length} 张` : '无可用图片'} · {context?.item ? datasetItemText(context.item) : ''}
+              {context?.item && datasetItemEditSummary(context.item).map(text => <small key={text} className="dataset-item-draws">{text}</small>)}
+            </span>
             <span />
           </li>
         })}</ul></details>)}

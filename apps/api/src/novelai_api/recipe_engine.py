@@ -140,16 +140,18 @@ class Effects(_Model):
     remove_tags: list[Tag] = Field(default_factory=list, max_length=64)
     style_add: list[Tag] = Field(default_factory=list, max_length=32)
     style_remove: list[Tag] = Field(default_factory=list, max_length=128)
+    negative_add: list[Tag] = Field(default_factory=list, max_length=32)
+    negative_remove: list[Tag] = Field(default_factory=list, max_length=128)
 
     @field_validator("content_add", "remove_tags", mode="after")
     @classmethod
     def clean_tags(cls, value: list[str]) -> list[str]:
         return _tag_list(value)
 
-    @field_validator("style_add", "style_remove", mode="before")
+    @field_validator("style_add", "style_remove", "negative_add", "negative_remove", mode="before")
     @classmethod
     def clean_style_tags(cls, value: Any, info: ValidationInfo) -> list[str]:
-        field = "add" if info.field_name == "style_add" else "remove"
+        field = "add" if info.field_name.endswith("_add") else "remove"
         return getattr(StyleEdits.model_validate({field: value}), field)
 
     @field_validator("consume")
@@ -666,6 +668,7 @@ class _Item:
     rule_hits: list[Rule] = field(default_factory=list)
     content_ops: list[tuple[str, str, str]] = field(default_factory=list)
     style_ops: list[tuple[str, str, _Draw | None]] = field(default_factory=list)
+    negative_ops: list[tuple[str, str]] = field(default_factory=list)
     stale: bool = False
 
     @property
@@ -968,6 +971,10 @@ class Sampler:
                 item.style_ops.append(("template", template, draw))
             for tag in option.effects.style_remove:
                 item.style_ops.append(("remove", tag, None))
+            for tag in option.effects.negative_add:
+                item.negative_ops.append(("add", tag))
+            for tag in option.effects.negative_remove:
+                item.negative_ops.append(("remove", tag))
             if option.effects.structural():
                 item.withdraw(f"{part.id}.{option.id}", draw.label)
             count += 1
@@ -988,6 +995,18 @@ class Sampler:
                 item.style_ops.append(("add", tag, None))
             for tag in rule.effects.style_remove:
                 item.style_ops.append(("remove", tag, None))
+            for tag in rule.effects.negative_add:
+                item.negative_ops.append(("add", tag))
+            for tag in rule.effects.negative_remove:
+                item.negative_ops.append(("remove", tag))
+
+    @staticmethod
+    def assemble_negative(item: _Item) -> StyleEdits:
+        edits = {style_tag_key(tag): (op, tag) for op, tag in item.negative_ops}
+        return StyleEdits(
+            add=[tag for op, tag in edits.values() if op == "add"],
+            remove=[tag for op, tag in edits.values() if op == "remove"],
+        )
 
     def assemble(self, item: _Item) -> tuple[str, dict[str, list[str]], list[str]]:
         groups: dict[str, list[str]] = {part_id: [] for part_id in self.recipe.output_order}
@@ -1070,6 +1089,9 @@ class SampleItem(BaseModel):
     shape: Literal["portrait", "square", "landscape"] | None = None
     draws: list[dict[str, Any]]
     style_edits: dict[str, list[str]]
+    negative_edits: StyleEdits | None = Field(
+        default=None, exclude_if=lambda value: value is None or not (value.add or value.remove),
+    )
 
 class OptionStat(BaseModel):
     option: str
@@ -1094,6 +1116,8 @@ class SampleStats(BaseModel):
     rules: dict[str, int]
     style_removed: dict[str, int]
     style_added: dict[str, int]
+    negative_removed: dict[str, int] = Field(default_factory=dict)
+    negative_added: dict[str, int] = Field(default_factory=dict)
     warnings: list[str]
 
 class SampleResult(BaseModel):
@@ -1101,7 +1125,7 @@ class SampleResult(BaseModel):
     stats: SampleStats
 
 class SampleStyleError(ValueError):
-    """The aggregate style edits cannot become a queued dataset item."""
+    """The aggregate prompt edits cannot become a queued dataset item."""
 
 def sample(recipe: DatasetRecipe, n: int, seed: int) -> SampleResult:
     """Draw ``n`` items. The same recipe, n and seed always give the same result."""
@@ -1148,6 +1172,8 @@ def sample(recipe: DatasetRecipe, n: int, seed: int) -> SampleResult:
     rules: dict[str, int] = {}
     style_removed: dict[str, int] = {}
     style_added: dict[str, int] = {}
+    negative_removed: dict[str, int] = {}
+    negative_added: dict[str, int] = {}
     items: list[SampleItem] = []
     overflow = stale = 0
     for index, item in enumerate(sampled):
@@ -1158,6 +1184,14 @@ def sample(recipe: DatasetRecipe, n: int, seed: int) -> SampleResult:
             where = ".".join(str(part) for part in first["loc"])
             raise SampleStyleError(
                 f"items.{index}.style_edits.{where}: {first['msg']}",
+            ) from exception
+        try:
+            negative = sampler.assemble_negative(item)
+        except ValidationError as exception:
+            first = exception.errors()[0]
+            where = ".".join(str(part) for part in first["loc"])
+            raise SampleStyleError(
+                f"items.{index}.negative_edits.{where}: {first['msg']}",
             ) from exception
         for draw in item.active:
             counts[draw.partition][draw.option.id] = counts[draw.partition].get(
@@ -1178,6 +1212,10 @@ def sample(recipe: DatasetRecipe, n: int, seed: int) -> SampleResult:
             style_removed[tag] = style_removed.get(tag, 0) + 1
         for tag in style["add"]:
             style_added[tag] = style_added.get(tag, 0) + 1
+        for tag in negative.remove:
+            negative_removed[tag] = negative_removed.get(tag, 0) + 1
+        for tag in negative.add:
+            negative_added[tag] = negative_added.get(tag, 0) + 1
         stale += item.stale
         if not prompt or len(prompt) > MAX_PROMPT:
             overflow += 1
@@ -1188,6 +1226,7 @@ def sample(recipe: DatasetRecipe, n: int, seed: int) -> SampleResult:
         items.append(SampleItem(
             id=f"r{seed}-{index + 1:04d}", prompt=prompt, shape=shape,
             draws=_record(item, recipe, region_removed), style_edits=style,
+            negative_edits=negative if negative.add or negative.remove else None,
         ))
     partitions = []
     for part in recipe.partitions:
@@ -1210,6 +1249,7 @@ def sample(recipe: DatasetRecipe, n: int, seed: int) -> SampleResult:
         requested=n, produced=len(items), overflow=overflow, stale_dependency=stale,
         partitions=partitions, rules=rules, style_removed=style_removed,
         style_added=style_added, warnings=ordering_warnings(recipe),
+        negative_removed=negative_removed, negative_added=negative_added,
     ))
 
 # --------------------------------------------------------------------------- style edits

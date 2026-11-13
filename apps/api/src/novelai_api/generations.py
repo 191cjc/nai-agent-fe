@@ -242,6 +242,9 @@ class DatasetItem(BaseModel):
         default_factory=list, max_length=128, exclude_if=lambda value: not value,
     )
     style_edits: StyleEdits | None = Field(default=None, exclude_if=lambda value: value is None)
+    negative_edits: StyleEdits | None = Field(
+        default=None, exclude_if=lambda value: value is None or not (value.add or value.remove),
+    )
     recipe: RecipeRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
@@ -250,6 +253,8 @@ class DatasetItem(BaseModel):
             raise ValueError("Dataset item width and height go together")
         if self.style_edits is not None and self.characters:
             raise ValueError("Style edits are only for single-person recipe items")
+        if self.negative_edits is not None and self.characters:
+            raise ValueError("Negative edits are only for single-person recipe items")
         return self
 
     @field_validator("prompt")

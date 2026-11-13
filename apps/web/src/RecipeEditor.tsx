@@ -57,12 +57,14 @@ export interface RecipeDraftResult {
 }
 
 /** Full-screen recipe editor; sampled items are handed back to the dataset draft list. */
-export function RecipeEditor({ api, open, onClose, style, onGenerate }: {
+export function RecipeEditor({ api, open, onClose, style, negative, onGenerate }: {
   api: WorkspaceApi
   open: boolean
   onClose: () => void
   /** Current style (first of the pool) for resolved-style previews. */
   style: string
+  /** Shared negative prompt before this item's edits. */
+  negative: string
   onGenerate: (result: RecipeDraftResult) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -224,7 +226,7 @@ export function RecipeEditor({ api, open, onClose, style, onGenerate }: {
           {tab === 'glossary' && <GlossaryTab history={history} api={api} />}
           {tab === 'json' && <JsonTab history={history} name={name} setName={setName} />}
         </div>
-        <SamplePanel api={api} open={open} recipe={recipe} style={style} recipeRef={{ id: currentId, name: name.trim() || '未命名配方' }}
+        <SamplePanel api={api} open={open} recipe={recipe} style={style} negative={negative} recipeRef={{ id: currentId, name: name.trim() || '未命名配方' }}
           saved={Boolean(loadedAt) && !dirty} onGenerate={result => { onGenerate(result); onClose() }} />
       </div>
     </div>
@@ -763,7 +765,7 @@ function EffectsEditor({ recipe, effects, ownPartition, allowStructural, onChang
   const partName = (id: string) => recipe.partitions.find(p => p.id === id)?.label || id
   const allowed = Object.entries(effects.allow_options ?? {})
   return <div className="recipe-effects">
-    <h6>改提示词和画风</h6>
+    <h6>改提示词、画风和负面词</h6>
     <Row label="加内容 tag" hint="写进提示词，也会进 caption。例如不写鞋时补 barefoot。">
       <TagListField value={effects.content_add ?? []} onChange={value => set(e => { e.content_add = value })} /></Row>
     <Row label="删内容 tag" hint="从这一条的提示词里删掉某个 tag。">
@@ -772,6 +774,10 @@ function EffectsEditor({ recipe, effects, ownPartition, allowStructural, onChang
       <TagListField value={effects.style_add ?? []} split={splitStyleTags} onChange={value => set(e => { e.style_add = value })} /></Row>
     <Row label="删画风 tag" hint="只从这一条的画风里删，例如夜晚删 sunlight。">
       <TagListField value={effects.style_remove ?? []} split={text => normalizeStyleTags([text], true)} onChange={value => set(e => { e.style_remove = value })} /></Row>
+    <Row label="加负面词" hint="只加在这一条的负面提示词里，不进 caption；支持 3::tag:: 和 {tag} 权重。">
+      <TagListField value={effects.negative_add ?? []} split={splitStyleTags} onChange={value => set(e => { e.negative_add = value })} /></Row>
+    <Row label="删负面词" hint="从这一条的全局负面提示词里删除指定 tag，也能匹配带权重的形式。">
+      <TagListField value={effects.negative_remove ?? []} split={text => normalizeStyleTags([text], true)} onChange={value => set(e => { e.negative_remove = value })} /></Row>
     <h6>影响其他分区</h6>
     {allowStructural && <Row label="隐藏部位" hint="被隐藏的部位上的分区和选项都会跳过，例如上半身隐藏下身和脚。">
       <RegionChips recipe={recipe} value={effects.hide ?? []} tone="exclude" onChange={value => set(e => { e.hide = value })} /></Row>}
@@ -889,6 +895,7 @@ function BulkPanel({ history, targets, onDone }: { history: History; targets: Bu
   const [weightMode, setWeightMode] = useState<'set' | 'multiply' | 'normalize'>('set')
   const [weight, setWeight] = useState('1')
   const [result, setResult] = useState('')
+  const [failure, setFailure] = useState('')
   const [template, setTemplate] = useState('xxxtype {原提示词}')
   const [templateMode, setTemplateMode] = useState<'append' | 'replace'>('append')
   const options = targetOptions(recipe, targets)
@@ -907,20 +914,24 @@ function BulkPanel({ history, targets, onDone }: { history: History; targets: Bu
   function preview(mode: 'add' | 'remove'): string {
     const copy = clone(recipe)
     const opts = targetOptions(copy, targets)
-    if (kind === 'effect') { const [c, s] = bulkListEffect(opts, effect, value, mode); return `${c} 个选项将${mode === 'add' ? '新增' : '删除'} ${EFFECT_LABELS[effect]}：${value}；${s} 个跳过` }
+    if (kind === 'effect') { const [c, s] = bulkListEffect(opts, effect, value, mode); return `${c} 个选项将${mode === 'add' ? '添加' : '移除'}「${EFFECT_LABELS[effect]}」效果：${value}；${s} 个跳过` }
     if (kind === 'allow') { const [c, s] = bulkAllowOptions(opts, partition, allowed, mode); return `${c} 个选项将${mode === 'add' ? '设置' : '删除'}「只允许 ${part?.label}」；${s} 个跳过` }
     return ''
   }
 
   function apply(mode: 'add' | 'remove') {
-    const text = preview(mode)
-    if (text && !window.confirm(`${text}\n确定执行？（可撤销）`)) return
-    history.change(draft => {
-      const opts = targetOptions(draft, targets)
-      if (kind === 'effect') bulkListEffect(opts, effect, value, mode)
-      else if (kind === 'allow') bulkAllowOptions(opts, partition, allowed, mode)
-    })
-    setResult(text)
+    setFailure('')
+    setResult('')
+    try {
+      const text = preview(mode)
+      if (text && !window.confirm(`${text}\n确定执行？（可撤销）`)) return
+      history.change(draft => {
+        const opts = targetOptions(draft, targets)
+        if (kind === 'effect') bulkListEffect(opts, effect, value, mode)
+        else if (kind === 'allow') bulkAllowOptions(opts, partition, allowed, mode)
+      })
+      setResult(text)
+    } catch (error) { setFailure(errorText(error)) }
   }
 
   return <div className="recipe-bulk" role="region" aria-label="批量编辑">
@@ -957,8 +968,8 @@ function BulkPanel({ history, targets, onDone }: { history: History; targets: Bu
         : effect === 'remove_partitions' ? <select value={value} aria-label="分区" onChange={event => setValue(event.target.value)}><option value="">选择分区</option>
           {recipe.draw_order.map(id => <option key={id} value={id}>{recipe.partitions.find(p => p.id === id)?.label || id}</option>)}</select>
           : <input value={value} placeholder={effect === 'remove_options' ? '分区ID.选项ID' : 'tag'} spellCheck={false} onChange={event => setValue(event.target.value)} />}
-      <button className="secondary small" type="button" disabled={!value.trim()} onClick={() => apply('add')}>给它们都加上</button>
-      <button className="text-action" type="button" disabled={!value.trim()} onClick={() => apply('remove')}>从它们身上都删掉</button>
+      <button className="secondary small" type="button" disabled={!value.trim()} onClick={() => apply('add')}>添加此效果</button>
+      <button className="text-action" type="button" disabled={!value.trim()} onClick={() => apply('remove')}>移除此效果</button>
     </>}
     {kind === 'allow' && <>
       <select value={partition} aria-label="分区" onChange={event => { setPartition(event.target.value); setAllowed([]) }}>
@@ -997,6 +1008,7 @@ function BulkPanel({ history, targets, onDone }: { history: History; targets: Bu
       }}>删除</button>
     </>}
     </div>
+    {failure && <p className="alert" role="alert">{failure}</p>}
     {result && <p className="recipe-muted" role="status">{result}</p>}
   </div>
 }
@@ -1385,8 +1397,8 @@ function PartitionTransfer({ history, name }: { history: History; name: string }
 
 // ------------------------------------------------------------------ sampling
 
-function SamplePanel({ api, open, recipe, style, recipeRef, saved, onGenerate }: {
-  api: WorkspaceApi; open: boolean; recipe: Recipe; style: string; recipeRef: { id: string; name: string }; saved: boolean; onGenerate: (result: RecipeDraftResult) => void
+function SamplePanel({ api, open, recipe, style, negative, recipeRef, saved, onGenerate }: {
+  api: WorkspaceApi; open: boolean; recipe: Recipe; style: string; negative: string; recipeRef: { id: string; name: string }; saved: boolean; onGenerate: (result: RecipeDraftResult) => void
 }) {
   const [n, setN] = useState('100')
   const [seed, setSeed] = useState(() => String(Math.floor(Math.random() * 4294967295)))
@@ -1480,11 +1492,11 @@ function SamplePanel({ api, open, recipe, style, recipeRef, saved, onGenerate }:
     </div>
     {!saved && <p className="recipe-help warn">配方还没保存。没关系，也能预览和生成；保存后以后更好对照。</p>}
     {error && <p className="alert" role="alert">{error}</p>}
-    {result ? <SampleView recipe={recipe} result={result} style={style} /> : <p className="recipe-empty">点「先预览」看看会生成什么。</p>}
+    {result ? <SampleView recipe={recipe} result={result} style={style} negative={negative} /> : <p className="recipe-empty">点「先预览」看看会生成什么。</p>}
   </aside>
 }
 
-function SampleView({ recipe, result, style }: { recipe: Recipe; result: SampleResult; style: string }) {
+function SampleView({ recipe, result, style, negative }: { recipe: Recipe; result: SampleResult; style: string; negative: string }) {
   const { stats } = result
   const [view, setView] = useState<'items' | 'stats'>('items')
   const slotValue = (slotId: string, valueId: string) => recipe.slots?.find(s => s.id === slotId)?.values.find(v => v.id === valueId)?.label || valueId
@@ -1503,12 +1515,15 @@ function SampleView({ recipe, result, style }: { recipe: Recipe; result: SampleR
       <ol className="recipe-preview-items">{result.items.slice(0, 20).map((item, index) => {
       const notes = item.draws.filter(draw => draw.partition === '-rule' || draw.option === '-removed' || draw.option === '-skip' || draw.partition === '-meta')
       const edits = item.style_edits
+      const negativeEdits = item.negative_edits
       return <li key={item.id}>
         <span className="recipe-preview-index">{index + 1}</span>
         <div>
           <p className="recipe-preview-prompt">{item.prompt}</p>
           {(edits.add.length > 0 || edits.remove.length > 0) && <p className="recipe-style-edit">画风 {edits.add.map(tag => <b key={`a${tag}`} className="add">+ {tag}</b>)}{edits.remove.map(tag => <b key={`r${tag}`} className="remove">− {tag}</b>)}
             {style.trim() && <span className="recipe-muted" title={previewStyle(style, edits)}>实际发送的画风：{previewStyle(style, edits) || '（空）'}</span>}</p>}
+          {negativeEdits && (negativeEdits.add.length > 0 || negativeEdits.remove.length > 0) && <p className="recipe-style-edit recipe-negative-edit">负面词 {negativeEdits.add.map(tag => <b key={`a${tag}`} className="add">+ {tag}</b>)}{negativeEdits.remove.map(tag => <b key={`r${tag}`} className="remove">− {tag}</b>)}
+            <span className="recipe-muted" title={previewStyle(negative, negativeEdits)}>本条负面词预览：{previewStyle(negative, negativeEdits) || '（空）'}</span></p>}
           {notes.length > 0 && <p className="recipe-preview-notes">{notes.map((draw, i) => <span key={i}>{draw.label}</span>)}</p>}
         </div>
       </li>
@@ -1534,6 +1549,8 @@ function SampleView({ recipe, result, style }: { recipe: Recipe; result: SampleR
       {Object.keys(stats.rules).length > 0 && <p className="recipe-muted">规则命中：{Object.entries(stats.rules).map(([id, c]) => `${recipe.rules?.find(r => r.id === id)?.label || id} ${c}`).join('、')}</p>}
       {Object.keys(stats.style_removed).length > 0 && <p className="recipe-muted">画风删除：{Object.entries(stats.style_removed).map(([tag, c]) => `${tag} ${c}`).join('、')}</p>}
       {Object.keys(stats.style_added).length > 0 && <p className="recipe-muted">画风追加：{Object.entries(stats.style_added).map(([tag, c]) => `${tag} ${c}`).join('、')}</p>}
+      {!!Object.keys(stats.negative_removed ?? {}).length && <p className="recipe-muted">负面词删除：{Object.entries(stats.negative_removed ?? {}).map(([tag, c]) => `${tag} ${c}`).join('、')}</p>}
+      {!!Object.keys(stats.negative_added ?? {}).length && <p className="recipe-muted">负面词追加：{Object.entries(stats.negative_added ?? {}).map(([tag, c]) => `${tag} ${c}`).join('、')}</p>}
     </div>}
   </div>
 }

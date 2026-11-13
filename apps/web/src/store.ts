@@ -521,7 +521,7 @@ export class GenerationStore {
       // Per-item canvases by framing for the selected provider.
       const mode = options.character?.mode
       const sizes = !options.autoShape ? undefined : mode === 'gpt' ? GPT_SIZES : NAI_SHAPE_SIZES
-      items = datasetItems(entries, styles, options.character?.traits, supportsNativeCharacters(this.draft.model), sizes)
+      items = datasetItems(entries, styles, options.character?.traits, supportsNativeCharacters(this.draft.model), sizes, mode === 'gpt' ? '' : this.draft.negative_prompt)
       if (options.character?.mode === 'gpt') {
         // GPT image runs are independent of NovelAI: no NAI draft settings are used.
         const size = GPT_SIZES[options.character.gptSize]

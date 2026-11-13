@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
 import { ArrowLeft, ArrowRight, Ban, CheckSquare, Dices, Download, FlaskConical, Images, LayoutGrid, Layers, Pencil, RefreshCw, RotateCcw, Trash2, UserRound, X } from 'lucide-react'
 import { ApiFailure, errorText, MAX_EXPERIMENT_NAME, type ExperimentRunState, type ExperimentSummary, type RerunEdits, type WorkspaceApi } from './api'
-import { datasetItemText } from './dataset-run'
+import { datasetItemEditSummary, datasetItemText } from './dataset-run'
 import { CaptionEditor, DatasetExportPanel, DatasetItemGloss, ReviewGrid } from './dataset-lazy'
 import { GenerationParameters } from './GenerationParameters'
 import type { SavedResultsStore } from './saved-results'
@@ -440,6 +440,7 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
           <span>请求种子 {job.parameters.seed ?? '随机'}</span><span>实际种子 {job.effective_seed}</span>
         </div>
         {context?.item && <p className="dataset-item-prompt" aria-label="训练集提示词">提示词：{datasetItemText(context.item)}</p>}
+        {context?.item && datasetItemEditSummary(context.item).map(text => <p key={text} className="dataset-item-prompt" aria-label="训练集条目增删">{text}</p>)}
         {context?.item && <Suspense fallback={null}><DatasetItemGloss item={context.item} style={job.parameters.style_prompt} /></Suspense>}
         {isDataset && <Suspense fallback={null}><CaptionEditor key={job.id} job={job} saved={saved} /></Suspense>}
         {context?.item && job.parameters.reference && <p className="subtle">

@@ -770,6 +770,16 @@
             "title": "Id",
             "type": "string"
           },
+          "negative_edits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StyleEdits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "prompt": {
             "maxLength": 1000,
             "minLength": 1,
@@ -1104,6 +1114,26 @@
             },
             "maxItems": 32,
             "title": "Hide",
+            "type": "array"
+          },
+          "negative_add": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Negative Add",
+            "type": "array"
+          },
+          "negative_remove": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 128,
+            "title": "Negative Remove",
             "type": "array"
           },
           "remove_options": {
@@ -3465,6 +3495,16 @@
             "title": "Id",
             "type": "string"
           },
+          "negative_edits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StyleEdits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "prompt": {
             "title": "Prompt",
             "type": "string"
@@ -3554,6 +3594,20 @@
       },
       "SampleStats": {
         "properties": {
+          "negative_added": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Negative Added",
+            "type": "object"
+          },
+          "negative_removed": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Negative Removed",
+            "type": "object"
+          },
           "overflow": {
             "title": "Overflow",
             "type": "integer"
@@ -4480,6 +4534,16 @@
             "minLength": 1,
             "title": "Id",
             "type": "string"
+          },
+          "negativeEdits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StyleEdits"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "prompt": {
             "maxLength": 1000,

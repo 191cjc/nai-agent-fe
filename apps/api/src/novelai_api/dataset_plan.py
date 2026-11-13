@@ -147,6 +147,10 @@ def dataset_parameters(
     if item.style_edits is not None:
         base = update.get("style_prompt", parameters.style_prompt)
         update["style_prompt"] = resolve_style(base, item.style_edits.model_dump())
+    if item.negative_edits is not None:
+        update["negative_prompt"] = resolve_style(
+            parameters.negative_prompt, item.negative_edits.model_dump(),
+        )
     if character is not None:
         update["positive_prompt"] = f"{character.traits.strip()}, {item.prompt.strip()}"
         update["reference"] = character.use(ordinal)
@@ -236,6 +240,8 @@ class DatasetRunCreate(BaseModel):
         )
         if character is not None and any(item.style_edits for item in self.items):
             raise ValueError("Style edits are only for style dataset runs")
+        if character is not None and any(item.negative_edits is not None for item in self.items):
+            raise ValueError("Negative edits are only for style dataset runs")
         for index, item in enumerate(self.items):
             if item.style_edits is not None:
                 # Every ordinal can rotate to any pool style: none may resolve to blank.

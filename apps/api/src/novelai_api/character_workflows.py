@@ -30,6 +30,7 @@ from .generations import (
     ResultStorageUnavailable,
 )
 from .recipe_engine import MAX_ITEMS
+from .recipe_style import StyleEdits
 from .style_experiments import ReferenceMissing, RunConflict, RunState, RunStore
 from .workflow_references import PinnedReferenceResolver, reference_exists
 
@@ -93,6 +94,9 @@ class WorkflowEditorEntry(BaseModel):
     characters: list[str] | None = Field(default=None, max_length=6)
     draws: list[DatasetDraw] | None = Field(default=None, max_length=128)
     styleEdits: dict[str, list[str]] | None = None
+    negativeEdits: StyleEdits | None = Field(
+        default=None, exclude_if=lambda value: value is None or not (value.add or value.remove),
+    )
     recipe: dict[str, str] | None = None
     shape: Literal["portrait", "square", "landscape"] | None = None
 
