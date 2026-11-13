@@ -20,6 +20,7 @@ export interface SlotUse {
   weight_mods?: Record<string, number>
   set_state?: string | null
   exclude_state?: string | null
+  match_state?: string | null
 }
 export interface Effects {
   hide?: string[]
@@ -49,6 +50,7 @@ export interface RecipeOption {
   effects?: Effects
   slots?: Record<string, SlotUse>
   attributes?: AttributeBinding[]
+  /** Read compatibility only; the editor materializes these into effects.style_add. */
   style_add_templates?: string[]
   none?: boolean
   child?: boolean
@@ -405,6 +407,7 @@ export function normalizeRecipeAttributes(recipe: Recipe): Recipe {
     option.tags = tags.join(', ')
     if (option.label) option.label = option.label.replace(SLOT_PLACEHOLDER, (text, slot: string) => migrated.has(slot) ? '' : text).trim()
   }
+  for (const part of next.partitions) for (const option of part.options) materializeLegacyStyleAdditions(option)
   return next
 }
 
@@ -434,64 +437,113 @@ export function resolveOptionPreview(recipe: Recipe, option: RecipeOption): stri
   }).join(', ')
 }
 
-/** Validate against literal style syntax after masking the reserved content marker. */
-export function validateStyleTemplate(template: string): string[] {
-  const issues: string[] = []
-  if (!template.trim()) return ['画风模板不能为空。']
-  if ([...template].length > MAX_STYLE_TAG_LENGTH) issues.push(`单条画风模板不能超过 ${MAX_STYLE_TAG_LENGTH} 字符。`)
-  if (!template.includes(ORIGINAL_PROMPT_PLACEHOLDER)) issues.push(`画风模板须包含 ${ORIGINAL_PROMPT_PLACEHOLDER}。`)
-  try {
-    validateStyleEdits({ add: [template.replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, 'original prompt')], remove: [] }, '画风模板')
-  } catch (error) {
-    issues.push(error instanceof Error ? error.message : '画风模板格式无效。')
+/** Symbolic content keeps colors tied to this option's eventual shared slot draw. */
+export function optionStyleSource(option: RecipeOption): string {
+  if (option.none || !option.tags?.trim()) return ''
+  const tags = splitStyleTags(option.tags)
+  const bindings = new Map<number, string>()
+  for (const attribute of option.attributes ?? []) {
+    const matches = tags.flatMap((tag, index) => styleTagKey(tag) === styleTagKey(attribute.target) ? [index] : [])
+    if (matches.length !== 1) throw new Error(`属性目标「${attribute.target}」须在提示词中恰好出现一次，请重新选择。`)
+    const index = matches[0]
+    if (bindings.has(index) || [...tags[index].matchAll(SLOT_PLACEHOLDER)].length) throw new Error(`属性目标「${attribute.target}」重复绑定或仍含旧取值占位符。`)
+    bindings.set(index, attribute.slot)
   }
-  return issues
+  return tags.map((tag, index) => bindings.has(index) ? prefixAttribute(tag, `{${bindings.get(index)!}}`) : tag).join(', ')
 }
 
-export function resolveStyleTemplatePreview(recipe: Recipe, option: RecipeOption, template: string): string[] {
-  const issues = validateStyleTemplate(template)
+function styleAdditionKey(tag: string): string {
+  return tag.replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function normalizedStyleAdditions(values: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const tags = normalizeStyleTags(values).filter(tag => {
+    const key = styleAdditionKey(tag)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  return validateStyleEdits({ add: tags, remove: [] }, '选项画风新增').add
+}
+
+/** A temporary bulk input may contain a fixed tag or the original-content marker. */
+export function validateStylePattern(pattern: string): string[] {
+  if (!pattern.trim()) return ['请填写画风新增内容。']
+  try {
+    const tags = normalizedStyleAdditions([pattern.replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, 'x')])
+    return tags.length ? [] : ['请填写有效的画风 tag。']
+  } catch (error) {
+    return [error instanceof Error ? error.message : '画风新增格式无效。']
+  }
+}
+
+export function expandStylePattern(option: RecipeOption, pattern: string): string[] {
+  const issues = validateStylePattern(pattern)
   if (issues.length) throw new Error(issues.join(' '))
-  const content = resolveOptionPreview(recipe, option)
-  if (option.none || !content.trim()) return []
-  return validateStyleEdits({ add: [template.replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, content)], remove: [] }, '画风模板展开').add
-}
-
-/** Check the complete local addition set, including existing literal additions. */
-export function styleTemplateIssues(recipe: Recipe, option: RecipeOption, templates: string[], mode: 'append' | 'replace'): string[] {
   if (option.none || !option.tags?.trim()) return []
-  const combined = [...new Set(mode === 'replace' ? templates : [...(option.style_add_templates ?? []), ...templates])]
-  const issues = combined.flatMap(validateStyleTemplate)
-  if (combined.length > 32) issues.push('每个选项最多设置 32 条画风模板。')
-  if (issues.length) return [...new Set(issues)]
-  try {
-    const expanded = combined.flatMap(template => resolveStyleTemplatePreview(recipe, option, template))
-    validateStyleEdits({ add: [...(mode === 'append' ? option.effects?.style_add ?? [] : []), ...expanded], remove: [] }, '选项画风新增')
-  } catch (error) {
-    issues.push(error instanceof Error ? error.message : '画风模板展开格式无效。')
-  }
-  return issues
+  const expanded = pattern.includes(ORIGINAL_PROMPT_PLACEHOLDER)
+    ? pattern.replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, optionStyleSource(option)) : pattern
+  return normalizedStyleAdditions([expanded])
 }
 
-/** Apply templates atomically; preserve all non-addition effects. Idempotent. */
-export function bulkStyleTemplates(options: RecipeOption[], templates: string[], mode: 'append' | 'replace'): [number, number] {
-  const normalized = [...new Set(templates.map(template => template.trim()))]
-  if (!normalized.length) throw new Error('至少填写一条画风模板。')
-  const issues = normalized.flatMap(validateStyleTemplate)
-  if (options.some(option => !option.none && option.tags?.trim() && new Set(mode === 'replace' ? normalized : [...(option.style_add_templates ?? []), ...normalized]).size > 32)) issues.push('每个选项最多设置 32 条画风模板。')
-  if (issues.length) throw new Error([...new Set(issues)].join(' '))
-  let changed = 0
-  let skipped = 0
-  for (const option of options) {
-    if (option.none || !option.tags?.trim()) { skipped += 1; continue }
-    const current = option.style_add_templates ?? []
-    const next = mode === 'replace' ? [...normalized] : [...new Set([...current, ...normalized])]
-    const clearsLiteral = mode === 'replace' && Boolean(option.effects?.style_add?.length)
-    if (!clearsLiteral && JSON.stringify(current) === JSON.stringify(next)) { skipped += 1; continue }
-    option.style_add_templates = next
-    if (clearsLiteral) option.effects!.style_add = []
-    changed += 1
+function existingStyleAdditions(option: RecipeOption): string[] {
+  return normalizedStyleAdditions([
+    ...(option.effects?.style_add ?? []),
+    ...(option.style_add_templates ?? []).flatMap(pattern => expandStylePattern(option, pattern)),
+  ])
+}
+
+/** Never remove legacy data unless its complete expansion has passed the same limits. */
+function materializeLegacyStyleAdditions(option: RecipeOption): void {
+  if (!Object.hasOwn(option, 'style_add_templates')) return
+  if (option.style_add_templates?.length) {
+    if (option.none || !option.tags?.trim()) throw new Error(`选项「${option.label || option.id}」的旧画风模板缺少可展开的提示词；请先修正原 JSON。`)
+    try {
+      const add = existingStyleAdditions(option)
+      option.effects = { ...option.effects, style_add: add }
+    } catch (error) {
+      throw new Error(`选项「${option.label || option.id}」的旧画风模板无法转为画风新增：${error instanceof Error ? error.message : '格式无效。'} 原数据已保留，请先修正原 JSON。`)
+    }
   }
-  return [changed, skipped]
+  delete option.style_add_templates
+}
+
+function plannedStyleAdditions(option: RecipeOption, patterns: string[], mode: 'append' | 'replace'): string[] {
+  return normalizedStyleAdditions([
+    ...(mode === 'append' ? existingStyleAdditions(option) : []),
+    ...patterns.flatMap(pattern => expandStylePattern(option, pattern)),
+  ])
+}
+
+export function stylePatternIssues(option: RecipeOption, patterns: string[], mode: 'append' | 'replace'): string[] {
+  if (option.none || !option.tags?.trim()) return []
+  if (!patterns.length) return ['至少填写一条画风新增内容。']
+  try {
+    plannedStyleAdditions(option, patterns, mode)
+    return []
+  } catch (error) {
+    return [error instanceof Error ? error.message : '画风新增格式无效。']
+  }
+}
+
+/** Materialize all selected additions before committing any option. Idempotent. */
+export function bulkStyleTags(options: RecipeOption[], patterns: string[], mode: 'append' | 'replace'): [number, number] {
+  if (!patterns.length) throw new Error('至少填写一条画风新增内容。')
+  const inputIssues = patterns.flatMap(validateStylePattern)
+  if (inputIssues.length) throw new Error([...new Set(inputIssues)].join(' '))
+  const plans = options.map(option => {
+    if (option.none || !option.tags?.trim()) return { option, add: null, changed: false }
+    const add = plannedStyleAdditions(option, patterns, mode)
+    const changed = Object.hasOwn(option, 'style_add_templates') || JSON.stringify(option.effects?.style_add ?? []) !== JSON.stringify(add)
+    return { option, add, changed }
+  })
+  for (const plan of plans) if (plan.changed && plan.add) {
+    plan.option.effects = { ...plan.option.effects, style_add: plan.add }
+    delete plan.option.style_add_templates
+  }
+  const changed = plans.filter(plan => plan.changed).length
+  return [changed, plans.length - changed]
 }
 
 /** Gloss of one plain tag: recipe glossary first, then the built-in dictionary. */
@@ -659,6 +711,24 @@ export function targetOptions(recipe: Recipe, targets: readonly BulkTarget[]): R
 
 /** Add or remove one entry of a list effect; returns [changed, skipped]. Idempotent. */
 export function bulkListEffect(options: RecipeOption[], key: ListEffect, value: string, mode: 'add' | 'remove'): [number, number] {
+  if (key === 'style_add') {
+    if (mode === 'add') return bulkStyleTags(options, [value], 'append')
+    const issues = validateStylePattern(value)
+    if (issues.length) throw new Error(issues.join(' '))
+    const plans = options.map(option => {
+      if (option.none || !option.tags?.trim()) return { option, add: null, changed: false }
+      const requested = new Set(expandStylePattern(option, value).map(styleAdditionKey))
+      const add = existingStyleAdditions(option).filter(tag => !requested.has(styleAdditionKey(tag)))
+      const changed = Object.hasOwn(option, 'style_add_templates') || JSON.stringify(option.effects?.style_add ?? []) !== JSON.stringify(add)
+      return { option, add, changed }
+    })
+    for (const plan of plans) if (plan.changed && plan.add) {
+      plan.option.effects = { ...plan.option.effects, style_add: plan.add }
+      delete plan.option.style_add_templates
+    }
+    const changed = plans.filter(plan => plan.changed).length
+    return [changed, plans.length - changed]
+  }
   if (key === 'negative_add' || key === 'negative_remove') {
     const field = key === 'negative_add' ? 'add' : 'remove'
     const incoming = validateStyleEdits({ add: field === 'add' ? [value] : [], remove: field === 'remove' ? [value] : [] }, '批量效果', 'negative')[field]

@@ -7,7 +7,7 @@
  * reference that the merged recipe cannot satisfy is removed and reported so the
  * result saves cleanly (the server still validates on save).
  */
-import { ORIGINAL_PROMPT_PLACEHOLDER, clone, findReferences, normalizeStyleTags, optionSlotIds, type Condition, type Effects, type Partition, type Recipe, type Region, type Slot, type WeightMod } from './recipe'
+import { ORIGINAL_PROMPT_PLACEHOLDER, clone, findReferences, normalizeRecipeAttributes, normalizeStyleTags, optionSlotIds, type Condition, type Effects, type Partition, type Recipe, type Region, type Slot, type WeightMod } from './recipe'
 
 export const PARTITION_BUNDLE_FORMAT = 'nai-recipe-partitions'
 
@@ -67,8 +67,9 @@ function stateKeys(recipe: Recipe): Set<string> {
 export function exportPartitions(recipe: Recipe, ids: readonly string[]): PartitionBundle {
   const wanted = new Set(ids)
   const order = [...recipe.draw_order, ...recipe.partitions.map(part => part.id)]
-  const partitions = [...new Set(order)].filter(id => wanted.has(id))
+  const selected = [...new Set(order)].filter(id => wanted.has(id))
     .map(id => recipe.partitions.find(part => part.id === id)).filter((part): part is Partition => Boolean(part)).map(clone)
+  const partitions = normalizeRecipeAttributes({ version: 1, slots: recipe.slots, draw_order: selected.map(part => part.id), partitions: selected }).partitions
   const slotIds = new Set<string>()
   const regionIds = new Set<string>()
   const resources: Record<string, number> = {}
@@ -93,6 +94,7 @@ export function exportPartitions(recipe: Recipe, ids: readonly string[]): Partit
       for (const use of Object.values(option.slots ?? {})) {
         if (use.set_state) stateIds.add(use.set_state)
         if (use.exclude_state) stateIds.add(use.exclude_state)
+        if (use.match_state) stateIds.add(use.match_state)
       }
       for (const tag of [option.tags ?? '', ...(option.effects?.content_add ?? []), ...(option.effects?.remove_tags ?? []), ...(option.effects?.style_add ?? []), ...(option.effects?.style_remove ?? []), ...(option.effects?.negative_add ?? []), ...(option.effects?.negative_remove ?? []), ...(option.style_add_templates ?? [])]) {
         const vocabulary = tag.replace(PLACEHOLDER, '').replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, '')
@@ -205,6 +207,8 @@ function renameSlot(part: Partition, from: string, to: string): void {
     if (option.label) option.label = option.label.replaceAll(`{${from}}`, `{${to}}`)
     if (option.slots?.[from]) { option.slots[to] = option.slots[from]; delete option.slots[from] }
     for (const binding of option.attributes ?? []) if (binding.slot === from) binding.slot = to
+    if (option.effects?.style_add) option.effects.style_add = option.effects.style_add.map(tag => tag.replaceAll(`{${from}}`, `{${to}}`))
+    if (option.style_add_templates) option.style_add_templates = option.style_add_templates.map(pattern => pattern.replaceAll(`{${from}}`, `{${to}}`))
   }
 }
 
@@ -315,6 +319,9 @@ export function planPartitionImport(target: Recipe, bundle: PartitionBundle, act
   }
   renameSlotInAllowValues(recipe, importedIds, slotRename)
   for (const part of recipe.partitions) if (importedIds.has(part.id)) pruneDangling(recipe, part, notes)
+  const migrated = normalizeRecipeAttributes({ version: 1, slots: recipe.slots, draw_order: chosen.map(part => part.id), partitions: chosen }).partitions
+  const byId = new Map(migrated.map(part => [part.id, part]))
+  recipe.partitions = recipe.partitions.map(part => byId.get(part.id) ?? part)
   return { recipe, notes }
 }
 
@@ -361,6 +368,10 @@ function pruneDangling(recipe: Recipe, part: Partition, notes: string[]): void {
       if (use.exclude_state && !states.has(use.exclude_state)) {
         notes.push(`${where}的取值排除状态「${use.exclude_state}」在当前配方中不存在，已删除。`)
         use.exclude_state = null
+      }
+      if (use.match_state && !states.has(use.match_state)) {
+        notes.push(`${where}的取值跟随状态「${use.match_state}」在当前配方中不存在，已删除。`)
+        use.match_state = null
       }
     }
     const effects = option.effects

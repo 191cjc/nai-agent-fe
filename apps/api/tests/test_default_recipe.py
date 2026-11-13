@@ -14,12 +14,14 @@ from novelai_api.recipe_templates import (
     COSTUME_HEADWEAR,
     EAR_TAGS,
     EYE_TAGS,
+    FOOTWEAR_TAGS,
     FOREHEAD_TAGS,
     GAZE_TAGS,
     HAIR_COLORS,
     HAIR_TAGS,
     HORN_TAGS,
     SHOE_TAGS,
+    SOCK_TAGS,
     basic_template,
 )
 
@@ -93,10 +95,11 @@ def test_default_emphasis_is_independent_from_sampling_probability(batch):
     assert focused
 
 
-def test_default_barefoot_is_seventy_percent_except_locked_bunny_footwear(batch):
+def test_default_barefoot_shoeless_and_shod_quotas_except_locked_costume_footwear(batch):
     status = counts(batch, "footwear-status")
-    unlocked = status["barefoot"] + status["none"]
-    assert abs(status["barefoot"] - unlocked * 0.7) <= 0.5
+    unlocked = status["barefoot"] + status["no-shoes"] + status["none"]
+    for choice, probability in [("barefoot", 0.56), ("no-shoes", 0.14), ("none", 0.3)]:
+        assert abs(status[choice] - unlocked * probability) < 1
     assert sum(status.values()) < 400  # cropped ordinary views are excluded
     for item in batch.items:
         selected = choices(item)
@@ -107,6 +110,9 @@ def test_default_barefoot_is_seventy_percent_except_locked_bunny_footwear(batch)
         elif selected["footwear-status"] == "barefoot":
             assert "barefoot" in tags
             assert "shoes" not in selected and "legwear" not in selected
+        elif selected["footwear-status"] == "no-shoes":
+            assert "no shoes" in tags and "barefoot" not in tags
+            assert "shoes" not in selected
         else:
             assert "barefoot" not in tags and "shoes" in selected
         if selected.get("outfit-family") == "bunny-girl" and "footwear-status" in selected:
@@ -126,12 +132,19 @@ def test_default_clothing_and_color_relationships(batch):
                 assert selected["bottom"] == "pleated-skirt"
             elif family == "arabian":
                 assert selected["bottom"] in {"pelvic-curtain", "harem-pants"}
-            else:
-                assert family == "business-suit"
+            elif family == "business-suit":
                 assert selected["bottom"] in {"pencil-skirt", "trousers"}
+            else:
+                assert selected["bottom"] == {
+                    "miko": "red-hakama", "bikini": "bikini-bottom", "tracksuit": "track-pants",
+                    "nurse": "nurse-pants", "knight": "armored-skirt",
+                }[family]
             top = next(d for d in item.draws if d["partition"] == "outfit")
             bottom = next(d for d in item.draws if d["partition"] == "bottom")
-            assert top["values"]["color"] != bottom["values"]["color"]
+            if family in {"school", "cheer", "arabian", "business-suit"}:
+                assert top["values"]["color"] != bottom["values"]["color"]
+            elif family in {"bikini", "tracksuit", "nurse"}:
+                assert top["values"]["color"] == bottom["values"]["color"]
         if family == "kimono":
             assert "bottom" not in selected
             if "shoes" in selected:
@@ -442,7 +455,9 @@ def test_default_new_clothing_families_share_balanced_quotas(batch):
         selected = choices(item)
         if selected.get("outfit-family") in {"bikini", "slingshot-swimsuit", "bunny-girl"}:
             assert selected["outfit"] == selected["outfit-family"]
-            assert not {"bottom", "legwear"} & selected.keys()
+            assert "legwear" not in selected
+            if selected["outfit-family"] != "bikini":
+                assert "bottom" not in selected
             assert "adult woman" in plain_tags(item.prompt)
 
 
@@ -464,9 +479,9 @@ def test_default_swimwear_has_only_bare_feet_or_sandals_and_no_layered_legwear(b
             if selected["footwear-status"] == "none":
                 assert selected["shoes"] == "sandals"
             else:
-                assert selected["footwear-status"] == "barefoot"
+                assert selected["footwear-status"] in {"barefoot", "no-shoes"}
                 assert "shoes" not in selected
-    assert seen == {"none", "barefoot"}
+    assert seen == {"none", "barefoot", "no-shoes"}
 
 
 def select_template_options(recipe, **selections):
@@ -570,6 +585,12 @@ def test_default_added_costumes_lock_compatible_parts_and_preserve_fantasy(recip
         assert selected["outfit-family"] == family
         if family == "business-suit":
             assert selected["bottom"] in {"pencil-skirt", "trousers"}
+        elif family in {"miko", "tracksuit", "knight"}:
+            assert selected["bottom"] == {
+                "miko": "red-hakama", "tracksuit": "track-pants", "knight": "armored-skirt",
+            }[family]
+        elif family == "nurse" and selected["outfit"] == "nurse-separates":
+            assert selected["bottom"] == "nurse-pants"
         else:
             assert "bottom" not in selected
         if family in {"maid", "gothic-lolita", "witch", "nurse", "nun"}:
@@ -637,21 +658,24 @@ def test_default_nun_veil_suppresses_all_hidden_hair_details_in_content_and_styl
 
 
 @pytest.mark.parametrize("socks", ["white-socks", "black-socks", "tabi"])
-def test_default_kimono_allows_socks_when_shod_but_never_when_barefoot(recipe, socks):
+def test_default_kimono_allows_socks_with_or_without_shoes_but_never_when_barefoot(recipe, socks):
     forced = select_template_options(
         recipe, pose_group="ordinary", framing="full-body", outfit_family="kimono", legwear=socks,
     )
     result = sample(forced, 40, 516)
-    shod = barefoot = 0
+    shod = barefoot = shoeless = 0
     for item in result.items:
         selected = choices(item)
         if selected["footwear-status"] == "barefoot":
             barefoot += 1
             assert "legwear" not in selected
+        elif selected["footwear-status"] == "no-shoes":
+            shoeless += 1
+            assert selected["legwear"] == socks and "shoes" not in selected
         else:
             shod += 1
             assert selected["legwear"] == socks and selected["shoes"] in {"geta", "zori"}
-    assert (barefoot, shod) == (28, 12)
+    assert (barefoot, shoeless, shod) == (22, 6, 12)
 
 
 @pytest.mark.parametrize("pose", ["standing-prayer", "kneeling-prayer", "palms-together-prayer"])
@@ -680,6 +704,7 @@ def test_default_color_attributes_keep_prompts_clean_and_coordinate_matching_clo
     assert all("{color}" not in option.tags + option.label
                for part in recipe.partitions for option in part.options)
     for family, outfit, targets in [
+        ("bikini", "bikini", ["bikini top", "bikini bottom"]),
         ("tracksuit", "tracksuit", ["tracksuit jacket", "track pants"]),
         ("nurse", "nurse-separates", ["nurse shirt", "nurse pants"]),
     ]:
@@ -688,5 +713,89 @@ def test_default_color_attributes_keep_prompts_clean_and_coordinate_matching_clo
         )
         for item in sample(forced, 16, 852).items:
             draw = next(draw for draw in item.draws if draw["partition"] == "outfit")
+            bottom = next(draw for draw in item.draws if draw["partition"] == "bottom")
+            assert bottom["values"]["color"] == draw["values"]["color"]
             color = next(tag for id, tag, _label in COLORS if id == draw["values"]["color"])
             assert {f"{color} {target}" for target in targets} <= plain_tags(item.prompt)
+
+
+@pytest.mark.parametrize(("family", "outfit", "bottom", "lower_tags"), [
+    ("miko", "miko", "red-hakama", ["red hakama"]),
+    ("bikini", "bikini", "bikini-bottom",
+     ["bikini bottom", *(f"{color} bikini bottom" for _id, color, _label in COLORS)]),
+    ("tracksuit", "tracksuit", "track-pants",
+     ["track pants", *(f"{color} track pants" for _id, color, _label in COLORS)]),
+    ("nurse", "nurse-separates", "nurse-pants",
+     ["nurse pants", *(f"{color} nurse pants" for _id, color, _label in COLORS)]),
+    ("knight", "knight", "armored-skirt", ["armored skirt", "greaves"]),
+])
+@pytest.mark.parametrize("framing", ["full-body", "upper-body", "portrait"])
+def test_default_split_bottoms_follow_lower_visibility_in_content_and_style(
+    recipe, family, outfit, bottom, lower_tags, framing,
+):
+    forced = select_template_options(
+        recipe, pose_group="ordinary", framing=framing, outfit_family=family, outfit=outfit,
+        direction="back", scene="forest", time="night", skin="none",
+    )
+    baseline = "artist:synthetic, " + ", ".join(f"3::{tag}::" for tag in lower_tags)
+    result = sample(forced, 8, 621)
+    for item in result.items:
+        selected = choices(item)
+        if framing == "full-body":
+            assert selected["bottom"] == bottom
+            assert plain_tags(item.prompt) & set(lower_tags)
+        else:
+            assert "bottom" not in selected
+            assert not plain_tags(item.prompt) & set(lower_tags)
+            assert not plain_tags(resolve_style(baseline, item.style_edits)) & set(lower_tags)
+        DatasetItem(id=item.id, prompt=item.prompt, draws=item.draws, style_edits=item.style_edits)
+    assert not result.stats.stale_dependency and not result.stats.overflow
+
+
+@pytest.mark.parametrize("seed", [0, 911, 4242])
+def test_default_close_up_removes_unselected_clothing_parts_from_baseline_style(recipe, seed):
+    forced = select_template_options(
+        recipe, pose_group="ordinary", framing="close-up", direction="back",
+        scene="forest", time="night", skin="none",
+    )
+    parts = {"red hakama", "armored skirt", "greaves", "petticoat"} | {
+        f"{color + ' ' if color else ''}{part}"
+        for color in ["", *(color for _id, color, _label in COLORS)]
+        for part in ["bikini top", "bikini bottom", "track pants", "nurse pants"]
+    }
+    baseline = "artist:synthetic, " + ", ".join(f"3::{tag}::" for tag in sorted(parts))
+    for item in sample(forced, 8, seed).items:
+        assert "outfit-family" not in choices(item)
+        assert not plain_tags(item.prompt) & parts
+        assert not plain_tags(resolve_style(baseline, item.style_edits)) & parts
+        assert len(item.style_edits["remove"]) <= 192
+        DatasetItem(id=item.id, prompt=item.prompt, draws=item.draws, style_edits=item.style_edits)
+
+
+@pytest.mark.parametrize(("family", "outfit", "bottom"), [
+    ("chinese", "hanfu", None), ("dress", "long-dress", None),
+    ("witch", "witch-robe", None), ("nun", "nun", None),
+    ("nurse", "nurse-separates", "nurse-pants"),
+    ("arabian", "arabian", "harem-pants"),
+    ("business-suit", "business-suit", "trousers"),
+])
+def test_default_long_clothing_allows_socked_feet_without_shoes(recipe, family, outfit, bottom):
+    selections = {
+        "pose_group": "ordinary", "framing": "full-body", "outfit_family": family,
+        "outfit": outfit, "footwear_status": "no-shoes", "legwear": "white-socks",
+    }
+    if bottom is not None:
+        selections["bottom"] = bottom
+    forced = select_template_options(recipe, **selections)
+    baseline = "artist:synthetic, white socks, " + ", ".join(
+        f"3::{tag}::" for tag in [*FOOTWEAR_TAGS, "barefoot", "toes", "toenail polish"]
+    )
+    for item in sample(forced, 8, 923).items:
+        selected = choices(item)
+        assert selected["footwear-status"] == "no-shoes"
+        assert selected["legwear"] == "white-socks" and "shoes" not in selected
+        assert "white socks" in plain_tags(item.prompt)
+        resolved = plain_tags(resolve_style(baseline, item.style_edits))
+        assert "white socks" in resolved
+        assert not resolved & {*FOOTWEAR_TAGS, "barefoot", "toes", "toenail polish"}
+        assert not set(SOCK_TAGS) & set(item.style_edits["remove"])

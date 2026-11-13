@@ -105,6 +105,8 @@ class SlotUse(_Model):
     set_state: Id | None = None
     # Value may not equal the current value of this state key (e.g. bottom != top colour).
     exclude_state: Id | None = None
+    # Value must equal a previously stored value id; an absent state permits no values.
+    match_state: Id | None = None
 
     @field_validator("weight_mods")
     @classmethod
@@ -176,7 +178,9 @@ class Option(_Model):
     effects: Effects = Field(default_factory=Effects)
     slots: dict[Id, SlotUse] = Field(default_factory=dict)
     attributes: list[AttributeBinding] = Field(default_factory=list, max_length=32)
-    style_add_templates: list[Tag] = Field(default_factory=list, max_length=32)
+    style_add_templates: list[Tag] = Field(
+        default_factory=list, max_length=32, exclude_if=lambda value: not value,
+    )
     none: bool = False
     child: bool = False
     disabled: bool = False
@@ -572,11 +576,13 @@ def _validate(recipe: DatasetRecipe) -> None:
                 listed = set(use.exclude) | set(use.only or []) | set(use.weight_mods)
                 if listed - values:
                     raise RecipeError(f"{opath}.slots.{name}", "unknown value ids")
-                if use.exclude_state and use.exclude_state not in own_scope.states:
-                    raise RecipeError(
-                        f"{opath}.slots.{name}.exclude_state",
-                        f"state '{use.exclude_state}' is not set by an earlier partition",
-                    )
+                for state_field in ("exclude_state", "match_state"):
+                    state_key = getattr(use, state_field)
+                    if state_key and state_key not in own_scope.states:
+                        raise RecipeError(
+                            f"{opath}.slots.{name}.{state_field}",
+                            f"state '{state_key}' is not set by an earlier partition",
+                        )
             _effect_refs(recipe, option.effects, f"{opath}.effects", part.id, rule=False)
             if option.child and option.effects.set.get(CHILD_STATE[0]) != CHILD_STATE[1]:
                 raise RecipeError(opath, "child options must set state age = child")
@@ -851,6 +857,8 @@ class Sampler:
         avoid = state.get(use.exclude_state) if use.exclude_state else None
         choices = []
         for value in self.slots[name].values:
+            if use.match_state and value.id != state.get(use.match_state):
+                continue
             if value.id in use.exclude or (use.only is not None and value.id not in use.only):
                 continue
             if (allowed is not None and value.id not in allowed) or value.id == avoid:
@@ -966,7 +974,7 @@ class Sampler:
             for tag in option.effects.remove_tags:
                 item.content_ops.append(("remove", tag, part.id))
             for tag in option.effects.style_add:
-                item.style_ops.append(("add", tag, None))
+                item.style_ops.append(("add", tag, draw))
             for template in option.style_add_templates:
                 item.style_ops.append(("template", template, draw))
             for tag in option.effects.style_remove:
@@ -1038,11 +1046,25 @@ class Sampler:
             if op == "template":
                 if source is None or source.withdrawn_by is not None:
                     continue
-                expanded = tag.replace(ORIGINAL_PROMPT, ", ".join(source.tags))
-                for addition in StyleEdits(add=[expanded]).add:
-                    edits[style_tag_key(addition)] = ("add", addition)
+                tag = tag.replace(ORIGINAL_PROMPT, ", ".join(source.tags))
+            elif op == "add" and source is not None and any(
+                name in source.values for name in _placeholders(tag)
+            ):
+                # Existing literal effects survive withdrawal. Only their own draw's
+                # sampled slots are references; other braces remain ordinary emphasis.
+                values = {
+                    name: next(value.tag for value in self.slots[name].values
+                               if value.id == value_id)
+                    for name, value_id in source.values.items()
+                }
+                tag = _PLACEHOLDER.sub(
+                    lambda match, bindings=values: bindings.get(match.group(1), match.group()), tag,
+                )
             else:
                 edits[style_tag_key(tag)] = (op, tag)
+                continue
+            for addition in StyleEdits(add=[tag]).add:
+                edits[style_tag_key(addition)] = ("add", addition)
         region_removed: list[str] = []
         for style_tag in self.recipe.style_tags:
             if style_tag.needs in hidden:
