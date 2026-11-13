@@ -78,7 +78,7 @@ def clean_env(home: Path, tools_path: str = SYSTEM_PATH) -> dict[str, str]:
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_OPTIONAL_LOCKS": "0",
         "NPM_CONFIG_USERCONFIG": "/dev/null",
-        "NPM_CONFIG_GLOBALCONFIG": "/dev/null",
+        "NPM_CONFIG_GLOBALCONFIG": str(home / "empty-global.npmrc"),
         "NPM_CONFIG_REGISTRY": "https://registry.npmjs.org/",
         "NPM_CONFIG_STRICT_SSL": "true",
         "UV_NO_CONFIG": "1",
@@ -423,6 +423,7 @@ class Host:
         self.operator = pwd.getpwuid(operator_uid)
         self.path = f"{self.operator.pw_dir}/.local/bin:{SYSTEM_PATH}"
         self.uv = shutil.which("uv", path=self.path)
+        self.npm = shutil.which("npm", path=SYSTEM_PATH)
 
     def systemctl(self, *args, timeout=30):
         return command(["/usr/bin/systemctl", *args], timeout=timeout).decode().strip()
@@ -433,12 +434,13 @@ class Host:
         api, web = current_release(self.layout.api), current_release(self.layout.web)
         for tool in (
             "/usr/bin/git",
-            "/usr/bin/npm",
             "/usr/bin/systemctl",
             "/usr/bin/python3.14",
         ):
             if not os.access(tool, os.X_OK):
                 raise DeployError(f"Missing prerequisite: {tool}")
+        if not self.npm:
+            raise DeployError("Install npm on the system PATH")
         if not web_only and not self.uv:
             raise DeployError("Install uv on the operator PATH or in ~/.local/bin")
         if not web_only:
@@ -537,7 +539,7 @@ class Host:
                 api_app,
             )
             build_command(
-                ["/usr/bin/npm", "ci", "--omit=dev", "--no-audit", "--no-fund"], api_app
+                [self.npm, "ci", "--omit=dev", "--no-audit", "--no-fund"], api_app
             )
             build_command(
                 [
@@ -551,9 +553,9 @@ class Host:
                 json.dumps(source.manifest(), indent=2) + "\n"
             )
             own_tree(api, 0, 0, public=True)
-        build_command(["/usr/bin/npm", "ci", "--no-audit", "--no-fund"], stage)
+        build_command([self.npm, "ci", "--no-audit", "--no-fund"], stage)
         build_command(
-            ["/usr/bin/npm", "run", "build"], stage, {"NAI_WEB_BASE_PATH": BASE}
+            [self.npm, "run", "build"], stage, {"NAI_WEB_BASE_PATH": BASE}
         )
         list(regular_tree(stage / "dist"))
         shutil.copytree(stage / "dist", web)

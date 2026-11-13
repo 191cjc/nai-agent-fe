@@ -25,7 +25,8 @@ starts and verifies the new API, then activates and verifies the Web. A full
 release has a short API outage. Run as the normal build operator, optionally
 through sudo; dependency installation runs as that operator with a clean
 process environment. Install `uv` in the operator's `~/.local/bin` or a system
-PATH location. Python `/usr/bin/python3.14`, `/usr/bin/npm`, Git and the existing
+PATH location. Python `/usr/bin/python3.14`, npm on the system PATH
+(`/usr/local/bin:/usr/bin:/bin`), Git and the existing
 systemd/Nginx host setup are prerequisites. This command upgrades an initialized
 host; it does not bootstrap accounts, fill secrets or rewrite existing units,
 Nginx routes or TLS configuration.

@@ -192,6 +192,11 @@ configuration metadata; help/check do not escalate automatically.
   files. Build as the invoking operator, finalize releases as root-owned and
   service-readable, and use production Python 3.14 for the API. Scratch and
   caches are private under `/var/tmp` and removed after use.
+  Resolve npm from the fixed system PATH, including `/usr/local/bin`; do not
+  assume `/usr/bin/npm` exists or inherit PATH overrides. npm user/global
+  config paths must be distinct: using `/dev/null` for both makes npm reject
+  configuration loading before installation. Keep the user config disabled
+  and the global config at an unused private scratch path.
 - Use the cleaner's hardened `cleanup_lock(LOCK)` throughout publication.
   Recognized unique release IDs include the UTC timestamp and Git prefix.
   Publish complete shared assets before Web activation, explicitly preserve

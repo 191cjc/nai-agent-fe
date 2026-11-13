@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -526,6 +527,70 @@ class StopGuardTests(SyntheticTest):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             self.assertEqual(redeploy.main(["--check"]), 0)
+
+
+class BuildTests(SyntheticTest):
+    @unittest.skipUnless(
+        shutil.which("npm", path=redeploy.SYSTEM_PATH), "npm is not installed"
+    )
+    def test_clean_npm_install_and_build_use_system_path(self):
+        package = {
+            "name": "synthetic-redeploy",
+            "version": "1.0.0",
+            "scripts": {
+                "build": (
+                    "node -e \"const fs = require('fs'); "
+                    "fs.mkdirSync('dist/assets', {recursive: true}); "
+                    "fs.writeFileSync('dist/index.html', 'synthetic'); "
+                    "fs.writeFileSync('dist/assets/test-12345678.js', 'synthetic');\""
+                )
+            },
+        }
+        source = redeploy.Source(
+            "a" * 40,
+            {
+                "apps/web/package.json": json.dumps(package).encode(),
+                "apps/web/package-lock.json": json.dumps(
+                    {
+                        "name": package["name"],
+                        "version": "1.0.0",
+                        "lockfileVersion": 3,
+                        "packages": {
+                            "": {"name": package["name"], "version": "1.0.0"}
+                        },
+                    }
+                ).encode(),
+            },
+        )
+        with patch.dict(os.environ, {"PATH": "/nonexistent"}):
+            host = redeploy.Host(redeploy.Layout(self.root))
+        for directory in (host.layout.api, host.layout.web, host.layout.assets):
+            directory.mkdir(parents=True)
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        # These represent isolated installer configurations, never host configs.
+        (scratch / ".npmrc").write_text("registry=http://synthetic.invalid\n")
+        run_command = redeploy.command
+
+        def local_command(args, **kwargs):
+            # The host build drops root's identity; this fixture runs as the tester.
+            kwargs.pop("uid", None)
+            kwargs.pop("gid", None)
+            kwargs["env"] |= {"NPM_CONFIG_OFFLINE": "true"}
+            return run_command(args, **kwargs)
+
+        with (
+            patch.object(redeploy.os, "chown"),
+            patch.object(redeploy, "own_tree"),
+            patch.object(redeploy, "command", side_effect=local_command),
+        ):
+            _, web = host.build(
+                source, "20350101T000000Z-abcdef0", scratch, web_only=True
+            )
+        self.assertEqual((web / "index.html").read_text(), "synthetic")
+        self.assertEqual(
+            (host.layout.assets / "test-12345678.js").read_text(), "synthetic"
+        )
 
 
 if __name__ == "__main__":
