@@ -46,6 +46,12 @@ downloads are separate from the tests' offline provider behavior.
   A public request/response change requires intentional snapshot review and a
   check of `apps/web/src/api.ts`; never regenerate a snapshot merely to hide
   an unexplained test failure.
+- Before releasing from a shared dirty workspace, verify the snapshot against
+  an isolated export of the exact commit, not only the mutable working tree.
+  A concurrent feature can leak a different validation bound into a regenerated
+  snapshot even when its runtime source is excluded from the commit. Compare
+  schemas structurally, correct only the evidenced mismatch, and verify the
+  release source file set and checksums against the final Git tree.
 - Apply local lint fixes without changing behavior. Public interfaces, runtime
   isolation guarantees and deployment topology require a task/design decision.
 - Express route dependencies as `Annotated[UserInfo, Depends(require_user)]`
