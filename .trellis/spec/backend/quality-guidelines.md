@@ -107,6 +107,15 @@ tests. The current test modules own these boundaries:
 | `tests/test_tags.py` | NSFW normalization, deadlines, decoded-size caps, concurrency and validated upstream `Retry-After` |
 | `tests/test_advice.py` | Explicit input only, structured output, observed tool rejection and child cleanup |
 | `tests/test_api_contract.py` | Deterministic snapshot, documented errors and secret-free schema |
+| `tests/test_recipe_style.py` | Shared style-edit normalization, weighted selectors and normalized count/length limits across recipe effects and dataset items |
+| `tests/test_dataset_recipes.py` | Recipe CRUD, sample-to-queue integration, content-only captions and dataset-specific style exclusions |
+
+Keep detailed syntax matrices in `test_recipe_style.py`; sample-to-queue tests
+retain representative weighted multi-tag and nested-weight cases. OpenAPI's exact
+snapshot owns route/status/field literals; retain separate privacy/policy invariants
+and runtime error checks in `test_api_contract.py`. Before deleting an overlapping
+case, identify its surviving assertion and compare collected IDs so cross-test
+imports cannot silently remove unrelated coverage.
 
 ## Wrong vs Correct
 

@@ -158,6 +158,11 @@ does not. The JSON `ApiError` shape is unchanged.
 - `apps/api/tests/test_api_contract.py` compares the deterministic snapshot
   to `create_app` OpenAPI, checks protected-path errors and verifies no
   credential URL/env value leaks.
+  The snapshot owns exact route/status sets and ordinary field shapes/defaults;
+  do not maintain a second hand-written inventory. Keep independent checks for
+  construction without database/image side effects, shared `ApiError` references,
+  balance-field allowlisting, provider-request omission from history, admin-path
+  exclusion and tag-only `Retry-After`, plus actual runtime error responses.
 - Keep integration tests on disposable SQLite and fake providers; automatic
   tests must not call paid services.
 - `test_provider_requests.py` verifies committed snapshot equality at the fake

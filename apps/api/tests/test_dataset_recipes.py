@@ -175,10 +175,6 @@ def test_recipe_items_send_resolved_style_and_keep_captions_content_only(
 
 
 @pytest.mark.parametrize(("prefix", "expected"), [
-    ("artist:synthetic", ["artist:synthetic"]),
-    ("3::artist:synthetic::", ["3::artist:synthetic::"]),
-    ("{artist:synthetic}", ["{artist:synthetic}"]),
-    ("artist:synthetic-" + "x" * 100, ["artist:synthetic-" + "x" * 100]),
     ("3::artist:synthetic, gouache::", ["3::artist:synthetic::", "3::gouache::"]),
     ("3:: 2::artist:synthetic, gouache::::",
      ["3:: 2::artist:synthetic::::", "3::2::gouache::::"]),
@@ -252,17 +248,6 @@ def test_style_edits_rotate_with_the_style_pool() -> None:
         for ordinal in (1, 2)
     ]
     assert resolved == ["a, gentle smile", "b, gentle smile"]
-
-
-@pytest.mark.parametrize(("edits", "expected"), [
-    ({"add": ["a, b"]}, {"add": ["a", "b"], "remove": []}),
-    ({"add": ["{x}"]}, {"add": ["{x}"], "remove": []}),
-    ({"add": ["3::x, y::"]}, {"add": ["3::x::", "3::y::"], "remove": []}),
-    ({"remove": ["1.2::x::"]}, {"add": [], "remove": ["x"]}),
-])
-def test_weighted_style_edits_are_accepted_and_normalized(edits, expected) -> None:
-    item = dataset(items=[{**RECIPE_ITEM, "style_edits": edits}]).items[0]
-    assert item.style_edits.model_dump() == expected
 
 
 @pytest.mark.parametrize("edits", [

@@ -1,6 +1,5 @@
 """Only temporary SQLite files and in-process HTTP; no paid providers or network."""
 
-import json
 import os
 import sqlite3
 import stat
@@ -132,20 +131,6 @@ def test_validation_does_not_echo_token(client: TestClient) -> None:
     assert response.status_code == 422
     assert token not in response.text
     assert response.json()["code"] == "validation_error"
-
-
-def test_openapi_never_exposes_server_credentials_or_admin_commands(database: Database) -> None:
-    secret = "private-mcp-token-fixture"
-    settings = Settings(
-        database.path,
-        "https://testserver",
-        novelai_mcp_token=secret,
-    )
-    schema = create_app(settings, database).openapi()
-    serialized = json.dumps(schema)
-    assert secret not in serialized
-    assert "NAI_NOVELAI_MCP_TOKEN" not in serialized
-    assert all(not path.startswith("/api/admin") for path in schema["paths"])
 
 
 def test_login_limiter_rejects_sixth_attempt(client: TestClient) -> None:
