@@ -44,7 +44,7 @@ def test_selectors_keep_zero_negative_and_nested_weight_names(tag):
     assert "artist:synthetic" in resolved
 
 
-@pytest.mark.parametrize("field,limit", [("add", 32), ("remove", 128)])
+@pytest.mark.parametrize("field,limit", [("add", 32), ("remove", 192)])
 def test_limits_apply_to_normalized_atoms(field, limit):
     values = [", ".join(f"tag-{i}" for i in range(limit))]
     assert len(getattr(StyleEdits.model_validate({field: values}), field)) == limit

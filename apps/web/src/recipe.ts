@@ -35,6 +35,7 @@ export interface Effects {
   style_remove?: string[]
 }
 export interface WeightMod { when: Condition; factor: number }
+export interface AttributeBinding { slot: string; target: string }
 export interface RecipeOption {
   id: string
   label?: string
@@ -45,6 +46,8 @@ export interface RecipeOption {
   needs?: string[]
   effects?: Effects
   slots?: Record<string, SlotUse>
+  attributes?: AttributeBinding[]
+  style_add_templates?: string[]
   none?: boolean
   child?: boolean
   disabled?: boolean
@@ -202,7 +205,7 @@ function plainStyleTag(tag: string): string {
     .replace(/::/g, '').replace(/[{}[\]]/g, '').trim()
 }
 
-function styleTagKey(tag: string): string {
+export function styleTagKey(tag: string): string {
   return plainStyleTag(tag).replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
@@ -280,7 +283,7 @@ export function validateStyleEdits(edits: StyleEdits, label: string): StyleEdits
   const normalized: StyleEdits = { add: [], remove: [] }
   for (const field of ['add', 'remove'] as const) {
     const values = edits[field]
-    const limit = field === 'add' ? 32 : 128
+    const limit = field === 'add' ? 32 : 192
     const action = field === 'add' ? '新增' : '删除'
     if (!Array.isArray(values) || values.some(tag => typeof tag !== 'string' || !tag.trim())) throw new Error(`${label}的画风${action}项必须是非空 tag。`)
     try {
@@ -304,6 +307,185 @@ function tagKey(tag: string): string {
   return plainTag(tag).replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
+const SLOT_PLACEHOLDER = /\{([a-z0-9][a-z0-9-]*)\}/g
+export const ORIGINAL_PROMPT_PLACEHOLDER = '{原提示词}'
+
+/** Editing can temporarily leave invalid syntax; display helpers must keep rendering. */
+function displayOptionTags(text: string): string[] {
+  try { return splitStyleTags(text) } catch { return splitTags(text) }
+}
+
+/** Include explicit bindings and settings as well as legacy in-text placeholders. */
+export function optionSlotIds(option: RecipeOption): string[] {
+  return [...new Set([
+    ...[...(option.tags ?? '').matchAll(SLOT_PLACEHOLDER)].map(match => match[1]),
+    ...(option.attributes ?? []).map(binding => binding.slot),
+    ...Object.keys(option.slots ?? {}),
+  ])]
+}
+
+/** Base tags eligible for one explicit attribute binding, with emphasis removed. */
+export function optionAttributeTargets(option: RecipeOption): string[] {
+  const tags = displayOptionTags(option.tags ?? '')
+  return tags.filter(tag => ![...tag.matchAll(SLOT_PLACEHOLDER)].length
+    && tags.filter(other => styleTagKey(other) === styleTagKey(tag)).length === 1)
+    .map(plainStyleTag).filter(Boolean)
+}
+
+function representativeSlotValue(recipe: Recipe, option: RecipeOption, id: string): SlotValue | undefined {
+  const use = option.slots?.[id]
+  return recipe.slots?.find(slot => slot.id === id)?.values.find(item =>
+    (!use?.only || use.only.includes(item.id)) && !use?.exclude?.includes(item.id)
+    && item.weight > 0 && (use?.weight_mods?.[item.id] ?? 1) > 0)
+}
+
+/** Explain stale bindings without silently moving a color onto a different tag. */
+export function attributeIssues(recipe: Recipe, option: RecipeOption): string[] {
+  const issues: string[] = []
+  const tags = displayOptionTags(option.tags ?? '')
+  try { splitStyleTags(option.tags ?? '') } catch (error) {
+    issues.push(error instanceof Error ? error.message : '提示词格式无效。')
+  }
+  const slots = new Set((recipe.slots ?? []).map(slot => slot.id))
+  const bound = new Set<string>()
+  for (const binding of option.attributes ?? []) {
+    const key = styleTagKey(binding.target)
+    const matches = tags.filter(tag => styleTagKey(tag) === key)
+    if (!slots.has(binding.slot)) issues.push(`属性引用的取值槽「${binding.slot}」不存在。`)
+    else if (!representativeSlotValue(recipe, option, binding.slot)) issues.push(`属性取值槽「${binding.slot}」没有可用值，请检查限定、排除和权重。`)
+    if (matches.length !== 1) issues.push(`属性目标「${binding.target}」须在提示词中恰好出现一次，请重新选择。`)
+    if (matches.some(tag => [...tag.matchAll(SLOT_PLACEHOLDER)].length)) issues.push(`属性目标「${binding.target}」仍含旧取值占位符。`)
+    if (bound.has(key)) issues.push(`属性目标「${binding.target}」重复绑定。`)
+    bound.add(key)
+  }
+  return [...new Set(issues)]
+}
+
+/**
+ * Convert simple legacy prefix slots only when every use can move losslessly.
+ * Weighted/compound legacy expressions stay visible and editable as they were.
+ */
+export function normalizeRecipeAttributes(recipe: Recipe): Recipe {
+  const next = clone(recipe)
+  const slotIds = new Set((next.slots ?? []).map(slot => slot.id))
+  for (const part of next.partitions) for (const option of part.options) {
+    if (!option.tags) continue
+    const tags = splitTags(option.tags)
+    const occurrences = [...option.tags.matchAll(SLOT_PLACEHOLDER)].map(match => match[1])
+    const candidates = tags.flatMap((tag, index) => {
+      const match = /^\{([a-z0-9][a-z0-9-]*)\}\s+([a-zA-Z0-9_ -]+)$/.exec(tag)
+      return match && slotIds.has(match[1]) ? [{ index, slot: match[1], target: match[2].trim() }] : []
+    })
+    const validCandidate = (candidate: typeof candidates[number]) => {
+      const targetKey = styleTagKey(candidate.target)
+      const matching = tags.filter(tag => styleTagKey(tag.replace(SLOT_PLACEHOLDER, '').trim()) === targetKey)
+      return matching.length === 1 && !option.attributes?.some(binding => styleTagKey(binding.target) === targetKey)
+    }
+    // A slot may color multiple targets, but cannot also remain in legacy text.
+    const migratable = new Set(candidates.filter(candidate => {
+      const sameSlot = candidates.filter(item => item.slot === candidate.slot)
+      return occurrences.filter(id => id === candidate.slot).length === sameSlot.length && sameSlot.every(validCandidate)
+    }).map(candidate => candidate.slot))
+    const migrated = new Set<string>()
+    for (const candidate of candidates) {
+      if (!migratable.has(candidate.slot)) continue
+      tags[candidate.index] = candidate.target
+      ;(option.attributes ?? (option.attributes = [])).push({ slot: candidate.slot, target: candidate.target })
+      migrated.add(candidate.slot)
+    }
+    if (!migrated.size) continue
+    option.tags = tags.join(', ')
+    if (option.label) option.label = option.label.replace(SLOT_PLACEHOLDER, (text, slot: string) => migrated.has(slot) ? '' : text).trim()
+  }
+  return next
+}
+
+function prefixAttribute(tag: string, value: string): string {
+  let index = 0
+  while (index < tag.length) {
+    const numeric = STYLE_NUMBER.exec(tag.slice(index))
+    if (numeric) index += numeric[0].length
+    else if (/[{[\s]/.test(tag[index])) index += 1
+    else break
+  }
+  return `${tag.slice(0, index)}${value} ${tag.slice(index)}`
+}
+
+/** Illustrative only: first locally eligible value; actual draws remain server-side. */
+export function resolveOptionPreview(recipe: Recipe, option: RecipeOption): string {
+  const values = new Map<string, string>()
+  for (const id of optionSlotIds(option)) {
+    const value = representativeSlotValue(recipe, option, id)
+    if (value) values.set(id, value.tag)
+  }
+  return displayOptionTags(option.tags ?? '').map(tag => {
+    const binding = option.attributes?.find(item => styleTagKey(item.target) === styleTagKey(tag))
+    const value = binding ? values.get(binding.slot) : undefined
+    const attributed = value ? prefixAttribute(tag, value) : tag
+    return attributed.replace(SLOT_PLACEHOLDER, (text, slot: string) => values.get(slot) ?? text)
+  }).join(', ')
+}
+
+/** Validate against literal style syntax after masking the reserved content marker. */
+export function validateStyleTemplate(template: string): string[] {
+  const issues: string[] = []
+  if (!template.trim()) return ['画风模板不能为空。']
+  if ([...template].length > MAX_STYLE_TAG_LENGTH) issues.push(`单条画风模板不能超过 ${MAX_STYLE_TAG_LENGTH} 字符。`)
+  if (!template.includes(ORIGINAL_PROMPT_PLACEHOLDER)) issues.push(`画风模板须包含 ${ORIGINAL_PROMPT_PLACEHOLDER}。`)
+  try {
+    validateStyleEdits({ add: [template.replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, 'original prompt')], remove: [] }, '画风模板')
+  } catch (error) {
+    issues.push(error instanceof Error ? error.message : '画风模板格式无效。')
+  }
+  return issues
+}
+
+export function resolveStyleTemplatePreview(recipe: Recipe, option: RecipeOption, template: string): string[] {
+  const issues = validateStyleTemplate(template)
+  if (issues.length) throw new Error(issues.join(' '))
+  const content = resolveOptionPreview(recipe, option)
+  if (option.none || !content.trim()) return []
+  return validateStyleEdits({ add: [template.replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, content)], remove: [] }, '画风模板展开').add
+}
+
+/** Check the complete local addition set, including existing literal additions. */
+export function styleTemplateIssues(recipe: Recipe, option: RecipeOption, templates: string[], mode: 'append' | 'replace'): string[] {
+  if (option.none || !option.tags?.trim()) return []
+  const combined = [...new Set(mode === 'replace' ? templates : [...(option.style_add_templates ?? []), ...templates])]
+  const issues = combined.flatMap(validateStyleTemplate)
+  if (combined.length > 32) issues.push('每个选项最多设置 32 条画风模板。')
+  if (issues.length) return [...new Set(issues)]
+  try {
+    const expanded = combined.flatMap(template => resolveStyleTemplatePreview(recipe, option, template))
+    validateStyleEdits({ add: [...(mode === 'append' ? option.effects?.style_add ?? [] : []), ...expanded], remove: [] }, '选项画风新增')
+  } catch (error) {
+    issues.push(error instanceof Error ? error.message : '画风模板展开格式无效。')
+  }
+  return issues
+}
+
+/** Apply templates atomically; preserve all non-addition effects. Idempotent. */
+export function bulkStyleTemplates(options: RecipeOption[], templates: string[], mode: 'append' | 'replace'): [number, number] {
+  const normalized = [...new Set(templates.map(template => template.trim()))]
+  if (!normalized.length) throw new Error('至少填写一条画风模板。')
+  const issues = normalized.flatMap(validateStyleTemplate)
+  if (options.some(option => !option.none && option.tags?.trim() && new Set(mode === 'replace' ? normalized : [...(option.style_add_templates ?? []), ...normalized]).size > 32)) issues.push('每个选项最多设置 32 条画风模板。')
+  if (issues.length) throw new Error([...new Set(issues)].join(' '))
+  let changed = 0
+  let skipped = 0
+  for (const option of options) {
+    if (option.none || !option.tags?.trim()) { skipped += 1; continue }
+    const current = option.style_add_templates ?? []
+    const next = mode === 'replace' ? [...normalized] : [...new Set([...current, ...normalized])]
+    const clearsLiteral = mode === 'replace' && Boolean(option.effects?.style_add?.length)
+    if (!clearsLiteral && JSON.stringify(current) === JSON.stringify(next)) { skipped += 1; continue }
+    option.style_add_templates = next
+    if (clearsLiteral) option.effects!.style_add = []
+    changed += 1
+  }
+  return [changed, skipped]
+}
+
 /** Gloss of one plain tag: recipe glossary first, then the built-in dictionary. */
 export function glossTag(recipe: Recipe, tag: string): string | null {
   const plain = plainTag(tag)
@@ -314,8 +496,8 @@ export function glossTag(recipe: Recipe, tag: string): string | null {
 
 /** Tags of a text with `{slot}` placeholders substituted by a representative word. */
 function glossTemplate(recipe: Recipe, text: string): Array<{ tag: string; zh: string | null }> {
-  return splitTags(text).map(tag => {
-    const plain = plainTag(tag.replace(/\{[a-z0-9-]+\}\s*/g, ''))
+  return displayOptionTags(text).map(tag => {
+    const plain = plainStyleTag(tag.replace(SLOT_PLACEHOLDER, '').trim())
     const placeholder = /\{([a-z0-9-]+)\}/.exec(tag)
     const slot = placeholder ? recipe.slots?.find(item => item.id === placeholder[1]) : undefined
     const base = glossTag(recipe, plain)
@@ -324,20 +506,25 @@ function glossTemplate(recipe: Recipe, text: string): Array<{ tag: string; zh: s
 }
 
 export function glossOption(recipe: Recipe, option: RecipeOption): Array<{ tag: string; zh: string | null }> {
-  return glossTemplate(recipe, option.tags ?? '')
+  return glossTemplate(recipe, option.tags ?? '').map(item => {
+    const binding = option.attributes?.find(attribute => styleTagKey(attribute.target) === styleTagKey(item.tag))
+    const slot = binding ? recipe.slots?.find(value => value.id === binding.slot) : undefined
+    return slot && item.zh !== null ? { ...item, zh: `[${slot.label || slot.id}]${item.zh}` } : item
+  })
 }
 
 /** Every English tag in the recipe that has no gloss (deduplicated, placeholders removed). */
 export function missingGlosses(recipe: Recipe): string[] {
   const missing = new Set<string>()
   const check = (tag: string) => {
-    const plain = plainTag(tag.replace(/\{[a-z0-9-]+\}\s*/g, ''))
+    const plain = plainStyleTag(tag.replace(SLOT_PLACEHOLDER, '').replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, '').trim())
     if (plain && glossTag(recipe, plain) === null) missing.add(plain)
   }
   for (const part of recipe.partitions) {
     for (const option of part.options) {
-      splitTags(option.tags ?? '').forEach(check)
-      for (const key of ['content_add', 'remove_tags', 'style_add', 'style_remove'] as const) option.effects?.[key]?.forEach(check)
+      displayOptionTags(option.tags ?? '').forEach(check)
+      for (const key of ['content_add', 'remove_tags', 'style_add', 'style_remove'] as const) option.effects?.[key]?.flatMap(displayOptionTags).forEach(check)
+      option.style_add_templates?.forEach(template => displayOptionTags(template.replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, '')).forEach(check))
     }
   }
   for (const rule of recipe.rules ?? []) {

@@ -7,7 +7,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 MAX_STYLE_ADDITIONS = 32
-MAX_STYLE_REMOVALS = 128
+MAX_STYLE_REMOVALS = 192
 MAX_STYLE_TAG = 300
 StyleTag = Annotated[str, Field(min_length=1, max_length=MAX_STYLE_TAG)]
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)::")

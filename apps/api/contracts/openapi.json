@@ -156,6 +156,30 @@
         "title": "ApiError",
         "type": "object"
       },
+      "AttributeBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "slot": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "title": "Slot",
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slot",
+          "target"
+        ],
+        "title": "AttributeBinding",
+        "type": "object"
+      },
       "Capabilities": {
         "properties": {
           "gpt_concurrency_max": {
@@ -1904,6 +1928,14 @@
       "Option": {
         "additionalProperties": false,
         "properties": {
+          "attributes": {
+            "items": {
+              "$ref": "#/components/schemas/AttributeBinding"
+            },
+            "maxItems": 32,
+            "title": "Attributes",
+            "type": "array"
+          },
           "child": {
             "default": false,
             "title": "Child",
@@ -1974,6 +2006,16 @@
             },
             "title": "Slots",
             "type": "object"
+          },
+          "style_add_templates": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Style Add Templates",
+            "type": "array"
           },
           "tags": {
             "default": "",
@@ -3915,7 +3957,7 @@
               "minLength": 1,
               "type": "string"
             },
-            "maxItems": 128,
+            "maxItems": 192,
             "title": "Remove",
             "type": "array"
           }

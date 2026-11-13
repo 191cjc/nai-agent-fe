@@ -10,11 +10,14 @@ from novelai_api.recipe_engine import resolve_style, sample, tag_key
 from novelai_api.recipe_templates import (
     BANGS,
     BODY_TAGS,
+    COLORS,
+    COSTUME_HEADWEAR,
     EAR_TAGS,
     EYE_TAGS,
     FOREHEAD_TAGS,
     GAZE_TAGS,
     HAIR_COLORS,
+    HAIR_TAGS,
     HORN_TAGS,
     SHOE_TAGS,
     basic_template,
@@ -53,7 +56,9 @@ def test_default_exact_action_hair_skin_and_fantasy_quotas(batch):
     assert counts(batch, "fantasy") == {"none": 320, "long-ears": 40, "demon-horns": 40}
     assert counts(batch, "skin") == {"none": 360, "dark": 40}
     hair = counts(batch, "hair-color")
-    assert len(hair) == 8 and set(hair.values()) == {50}
+    assert len(hair) == 8 and max(hair.values()) - min(hair.values()) <= 1
+    covered = sum(choices(item).get("costume-headwear") == "nun-veil" for item in batch.items)
+    assert sum(hair.values()) == 400 - covered
     styles = counts(batch, "hairstyle")
     assert len(styles) == 15 and max(styles.values()) - min(styles.values()) == 1
     bangs = counts(batch, "bangs")
@@ -64,8 +69,11 @@ def test_default_emphasis_is_independent_from_sampling_probability(batch):
     focused = 0
     for item in batch.items:
         selected = choices(item)
-        hair = selected["hair-color"]
-        if hair in {"white", "black"}:
+        hair = selected.get("hair-color")
+        if hair is None:
+            assert selected["costume-headwear"] == "nun-veil"
+            assert not plain_tags(item.prompt) & set(HAIR_TAGS)
+        elif hair in {"white", "black"}:
             assert f"{hair} hair" in item.prompt
             assert f"3::{hair} hair::" not in item.prompt
         else:
@@ -85,9 +93,10 @@ def test_default_emphasis_is_independent_from_sampling_probability(batch):
     assert focused
 
 
-def test_default_barefoot_is_seventy_percent_of_visible_feet(batch):
+def test_default_barefoot_is_seventy_percent_except_locked_bunny_footwear(batch):
     status = counts(batch, "footwear-status")
-    assert abs(status["barefoot"] - sum(status.values()) * 0.7) <= 0.5
+    unlocked = status["barefoot"] + status["none"]
+    assert abs(status["barefoot"] - unlocked * 0.7) <= 0.5
     assert sum(status.values()) < 400  # cropped ordinary views are excluded
     for item in batch.items:
         selected = choices(item)
@@ -100,6 +109,9 @@ def test_default_barefoot_is_seventy_percent_of_visible_feet(batch):
             assert "shoes" not in selected and "legwear" not in selected
         else:
             assert "barefoot" not in tags and "shoes" in selected
+        if selected.get("outfit-family") == "bunny-girl" and "footwear-status" in selected:
+            assert selected["footwear-status"] == "bunny-heels"
+            assert selected["shoes"] == "high-heels"
 
 
 def test_default_clothing_and_color_relationships(batch):
@@ -112,16 +124,18 @@ def test_default_clothing_and_color_relationships(batch):
         if "bottom" in selected:
             if family in {"school", "cheer"}:
                 assert selected["bottom"] == "pleated-skirt"
-            else:
-                assert family == "arabian"
+            elif family == "arabian":
                 assert selected["bottom"] in {"pelvic-curtain", "harem-pants"}
+            else:
+                assert family == "business-suit"
+                assert selected["bottom"] in {"pencil-skirt", "trousers"}
             top = next(d for d in item.draws if d["partition"] == "outfit")
             bottom = next(d for d in item.draws if d["partition"] == "bottom")
             assert top["values"]["color"] != bottom["values"]["color"]
         if family == "kimono":
-            assert "bottom" not in selected and "legwear" not in selected
+            assert "bottom" not in selected
             if "shoes" in selected:
-                assert selected["shoes"] == "geta"
+                assert selected["shoes"] in {"geta", "zori"}
         if selected.get("fantasy") == "demon-horns":
             assert selected.get("accessory") != "beret"
 
@@ -141,7 +155,8 @@ def test_default_closed_eyes_remove_weighted_eye_details_but_keep_visible_face(b
         assert not result & set(EYE_TAGS + GAZE_TAGS)
         assert {"artist:synthetic", "eyelashes", "eyebrows", "glasses"} <= result
         assert "closed eyes" not in item.style_edits["remove"]
-        assert "hair between eyes" not in item.style_edits["remove"]
+        if selected.get("costume-headwear") != "nun-veil":
+            assert "hair between eyes" not in item.style_edits["remove"]
 
 
 def test_default_back_views_keep_fantasy_and_hair_but_remove_face_details(batch):
@@ -153,8 +168,11 @@ def test_default_back_views_keep_fantasy_and_hair_but_remove_face_details(batch)
         tags = plain_tags(item.prompt)
         assert not {"bangs", "expression", "eye-color", "gaze"} & selected.keys()
         assert "face focus" not in tags
-        assert "hairstyle" in selected and "hair-color" in selected
-        if selected["fantasy"] == "long-ears":
+        if selected.get("costume-headwear") == "nun-veil":
+            assert not {"hairstyle", "hair-color"} & selected.keys()
+        else:
+            assert "hairstyle" in selected and "hair-color" in selected
+        if selected["fantasy"] == "long-ears" and selected.get("costume-headwear") != "nun-veil":
             assert {"pointy ears", "long ears"} <= tags
             back_traits["ears"] += 1
         if selected["fantasy"] == "demon-horns":
@@ -193,7 +211,7 @@ def test_default_items_fit_run_and_editor_limits(batch):
         DatasetItem(id=item.id, prompt=item.prompt, draws=item.draws, style_edits=item.style_edits)
         assert len(item.prompt) <= 1000
         assert len(item.draws) <= 128
-        assert len(item.style_edits["remove"]) <= 128
+        assert len(item.style_edits["remove"]) <= 192
 
 
 def test_default_small_batches_are_deterministic_and_valid(recipe):
@@ -228,7 +246,10 @@ def test_default_fantasy_quota_cannot_be_overridden_by_baseline_style(batch):
             ordinary += 1
         elif selected["fantasy"] == "long-ears":
             assert not tags & set(HORN_TAGS)
-            assert set(EAR_TAGS) <= tags
+            if selected.get("costume-headwear") == "nun-veil":
+                assert not tags & set(EAR_TAGS)
+            else:
+                assert set(EAR_TAGS) <= tags
             ears += 1
         else:
             assert not tags & set(EAR_TAGS)
@@ -245,8 +266,12 @@ def test_default_skin_and_hair_choices_override_conflicting_baseline_style(batch
     for item in batch.items:
         selected = choices(item)
         result = plain_tags(resolve_style(style, item.style_edits))
-        hair = next(tag for id, tag, _label in HAIR_COLORS if id == selected["hair-color"])
-        assert result & hair_tags == {hair}
+        if "hair-color" in selected:
+            hair = next(tag for id, tag, _label in HAIR_COLORS if id == selected["hair-color"])
+            assert result & hair_tags == {hair}
+        else:
+            assert selected["costume-headwear"] == "nun-veil"
+            assert not result & hair_tags
         if selected["skin"] == "none":
             assert not result & {"dark skin", "dark-skinned female"}
         else:
@@ -264,6 +289,10 @@ def test_default_new_pose_bundles_preserve_support_and_group_distribution(batch)
         "cat": ("yoga", {"all fours", "back rounded upward", "chin tucked"}),
         "cow": ("yoga", {"all fours", "back arched downward", "head raised"}),
         "reverse-plank": ("ground", {"heels grounded", "arms straight", "hips raised"}),
+        "dancer-two-hands": ("yoga", {
+            "one foot grounded", "other knee bent", "raised foot behind back",
+            "both hands holding the same raised foot", "chest lifted", "backbend", "balancing",
+        }),
     }
     seen = set()
     group_poses = {}
@@ -282,7 +311,7 @@ def test_default_new_pose_bundles_preserve_support_and_group_distribution(batch)
                 "bangs", "expression", "eye-color", "gaze", "forehead-mark",
             } & selected.keys()
     assert seen == expected.keys()
-    assert len(group_poses["yoga"]) == 15 and sum(group_poses["yoga"].values()) == 175
+    assert len(group_poses["yoga"]) == 16 and sum(group_poses["yoga"].values()) == 175
     assert len(group_poses["ground"]) == 6 and sum(group_poses["ground"].values()) == 20
     for group in ("yoga", "ground"):
         values = group_poses[group].values()
@@ -374,7 +403,7 @@ def test_default_relaxed_expression_and_short_wavy_hair_keep_separate_weights(ba
             if selected["framing"] != "wide-shot":
                 assert "eye-color" in selected
             assert "open mouth" in item.style_edits["remove"]
-        if selected["hairstyle"] == "short-wavy":
+        if selected.get("hairstyle") == "short-wavy":
             short_wavy += 1
             assert {"short hair", "wavy hair"} <= tags
             assert "6::short hair" not in item.prompt and "6::wavy hair" not in item.prompt
@@ -399,3 +428,265 @@ def test_default_profile_views_clean_both_eye_details_even_with_uncovered_bangs(
         if selected["direction"].startswith("back") or selected["pose"] == "child-pose":
             assert "relaxed expression" not in resolved
     assert profiles == 100
+
+
+def test_default_new_clothing_families_share_balanced_quotas(batch):
+    families = counts(batch, "outfit-family")
+    assert families.keys() == {
+        "kimono", "chinese", "dress", "arabian", "school", "cheer",
+        "bikini", "slingshot-swimsuit", "bunny-girl", "maid", "miko", "gothic-lolita",
+        "business-suit", "tracksuit", "witch", "knight", "nurse", "nun",
+    }
+    assert max(families.values()) - min(families.values()) <= 1
+    for item in batch.items:
+        selected = choices(item)
+        if selected.get("outfit-family") in {"bikini", "slingshot-swimsuit", "bunny-girl"}:
+            assert selected["outfit"] == selected["outfit-family"]
+            assert not {"bottom", "legwear"} & selected.keys()
+            assert "adult woman" in plain_tags(item.prompt)
+
+
+@pytest.mark.parametrize("family", ["bikini", "slingshot-swimsuit"])
+def test_default_swimwear_has_only_bare_feet_or_sandals_and_no_layered_legwear(batch, family):
+    matching = [item for item in batch.items if choices(item).get("outfit-family") == family]
+    assert matching
+    seen = set()
+    conflicts = {"pleated skirt", "harem pants", "pelvic curtain", "socks", "white socks",
+                 "black socks", "pantyhose", "black pantyhose", "garter belt"}
+    style = "artist:synthetic, " + ", ".join(f"3::{tag}::" for tag in conflicts)
+    for item in matching:
+        selected = choices(item)
+        assert "bunny-accessories" not in selected
+        assert not plain_tags(item.prompt) & (conflicts | {"pleated skirt", "harem pants"})
+        assert not plain_tags(resolve_style(style, item.style_edits)) & conflicts
+        if "footwear-status" in selected:
+            seen.add(selected["footwear-status"])
+            if selected["footwear-status"] == "none":
+                assert selected["shoes"] == "sandals"
+            else:
+                assert selected["footwear-status"] == "barefoot"
+                assert "shoes" not in selected
+    assert seen == {"none", "barefoot"}
+
+
+def select_template_options(recipe, **selections):
+    selected = recipe.model_copy(deep=True)
+    for partition, option_id in selections.items():
+        for option in selected.partition(partition.replace("_", "-")).options:
+            if option_id == "none":
+                # A none-only eligible set deliberately means conflict. Preserve a
+                # real choice while quota allocation assigns every item to none.
+                option.weight = 1_000_000 if option.none else 0.000001
+            else:
+                option.disabled = option.id != option_id
+    return selected
+
+
+@pytest.mark.parametrize(("framing", "direction"), [
+    ("full-body", "front"), ("full-body", "back"), ("cowboy-shot", "front"),
+    ("upper-body", "front"), ("portrait", "front"), ("close-up", "front"),
+])
+def test_default_bunny_kit_locks_headwear_and_shoes_and_respects_visible_parts(
+    recipe, framing, direction,
+):
+    selected_recipe = select_template_options(
+        recipe, pose_group="ordinary", framing=framing, direction=direction,
+        outfit_family="bunny-girl",
+    )
+    result = sample(selected_recipe, 24, 81)
+    assert len(result.items) == 24 and not result.stats.stale_dependency
+    kit = {"rabbit ears", "fake animal ears", "detached collar", "bowtie", "wrist cuffs",
+           "rabbit tail", "black pantyhose", "high heels"}
+    conflicts = {"barefoot", "toes", "beret", "hair ribbon", "white socks", "black socks",
+                 "bikini", "swimsuit", "slingshot swimsuit"}
+    style = "artist:synthetic, " + ", ".join(f"3::{tag}::" for tag in kit | conflicts)
+    for item in result.items:
+        selected = choices(item)
+        tags = plain_tags(item.prompt)
+        if framing == "close-up":
+            assert "outfit-family" not in selected and "bunny-accessories" not in selected
+            assert not tags & kit
+            continue
+        expected = {"detached collar"}
+        if selected["fantasy"] != "demon-horns":
+            expected |= {"rabbit ears", "fake animal ears"}
+        else:
+            assert selected["bunny-accessories"] == "horn-compatible"
+            assert "demon horns" in tags
+        if direction != "back":
+            expected.add("bowtie")
+        if framing != "portrait":
+            expected.add("wrist cuffs")
+        if framing in {"full-body", "cowboy-shot"}:
+            expected.add("black pantyhose")
+            if direction == "back":
+                expected.add("rabbit tail")
+        if framing == "full-body":
+            expected.add("high heels")
+            assert selected["footwear-status"] == "bunny-heels"
+            assert selected["shoes"] == "high-heels"
+        else:
+            assert "footwear-status" not in selected and "shoes" not in selected
+        assert tags & kit == expected
+        assert "playboy bunny" in tags
+        assert selected.get("accessory") not in {"ribbon", "beret"}
+        resolved = plain_tags(resolve_style(style, item.style_edits))
+        assert not resolved & (kit - expected | conflicts)
+
+
+@pytest.mark.parametrize(("family", "framing"), [
+    ("bikini", "portrait"), ("slingshot-swimsuit", "upper-body"),
+    ("bunny-girl", "cowboy-shot"), ("bunny-girl", "portrait"),
+])
+def test_default_new_outfits_fit_item_limits_in_cropped_back_night_views(recipe, family, framing):
+    selected_recipe = select_template_options(
+        recipe, pose_group="ordinary", framing=framing, direction="back",
+        outfit_family=family, scene="forest", time="night", skin="none",
+    )
+    result = sample(selected_recipe, 32, 52)
+    assert result.stats.produced == 32 and result.stats.overflow == 0
+    assert result.stats.stale_dependency == 0
+    for item in result.items:
+        DatasetItem(id=item.id, prompt=item.prompt, draws=item.draws, style_edits=item.style_edits)
+
+
+@pytest.mark.parametrize("family", [
+    "maid", "miko", "gothic-lolita", "business-suit", "tracksuit", "witch", "knight",
+    "nurse", "nun",
+])
+@pytest.mark.parametrize("fantasy", ["none", "demon-horns"])
+def test_default_added_costumes_lock_compatible_parts_and_preserve_fantasy(recipe, family, fantasy):
+    forced = select_template_options(
+        recipe, pose_group="ordinary", framing="full-body", direction="front",
+        outfit_family=family, fantasy=fantasy,
+    )
+    result = sample(forced, 36, 519)
+    assert result.stats.produced == 36 and not result.stats.overflow
+    assert not result.stats.stale_dependency and not result.stats.warnings
+    assert all("conflict" not in stat.skips and not stat.quota_misses
+               for stat in result.stats.partitions)
+    for item in result.items:
+        selected, tags = choices(item), plain_tags(item.prompt)
+        assert selected["outfit-family"] == family
+        if family == "business-suit":
+            assert selected["bottom"] in {"pencil-skirt", "trousers"}
+        else:
+            assert "bottom" not in selected
+        if family in {"maid", "gothic-lolita", "witch", "nurse", "nun"}:
+            assert selected.get("accessory") not in {"beret", "ribbon"}
+        if fantasy == "demon-horns":
+            assert "demon horns" in tags and "costume-headwear" not in selected
+            assert not tags & set(COSTUME_HEADWEAR)
+        if family == "miko":
+            assert {"white kosode", "red hakama"} <= tags
+            assert selected.get("shoes") in {None, "geta", "zori"}
+            assert selected.get("legwear") in {None, "none", "tabi"}
+        elif family == "knight":
+            assert {"breastplate", "pauldrons", "gauntlets", "greaves", "armored boots"} <= tags
+            assert selected["footwear-status"] == "armor-boots"
+            assert selected["shoes"] == "armored-boots"
+            assert "barefoot" not in tags and "legwear" not in selected
+        elif family == "tracksuit":
+            assert selected.get("shoes") in {None, "sneakers"}
+        elif family == "nurse":
+            assert selected.get("shoes") in {None, "flats", "low-heels"}
+        DatasetItem(id=item.id, prompt=item.prompt, draws=item.draws, style_edits=item.style_edits)
+
+
+@pytest.mark.parametrize("family", [
+    "maid", "miko", "gothic-lolita", "business-suit", "tracksuit", "witch", "knight",
+    "nurse", "nun",
+])
+@pytest.mark.parametrize("framing", ["portrait", "upper-body", "cowboy-shot"])
+def test_default_added_costume_crops_fit_limits_and_remove_invisible_equipment(
+    recipe, family, framing,
+):
+    forced = select_template_options(
+        recipe, pose_group="ordinary", framing=framing, direction="back",
+        outfit_family=family, fantasy="none", scene="forest", time="night", skin="none",
+    )
+    result = sample(forced, 16, 633)
+    for item in result.items:
+        selected, tags = choices(item), plain_tags(item.prompt)
+        assert "shoes" not in selected and "footwear-status" not in selected
+        assert not tags & {"armored boots", "high heels", "low heels"}
+        if framing in {"portrait", "upper-body"}:
+            assert not any("skirt" in tag or "pants" in tag or "hakama" in tag for tag in tags)
+            assert "greaves" not in tags and "petticoat" not in tags
+        if framing == "portrait":
+            assert "gauntlets" not in tags
+        DatasetItem(id=item.id, prompt=item.prompt, draws=item.draws, style_edits=item.style_edits)
+    assert result.stats.produced == 16 and not result.stats.overflow
+    assert not result.stats.stale_dependency
+
+
+def test_default_nun_veil_suppresses_all_hidden_hair_details_in_content_and_style(recipe):
+    forced = select_template_options(
+        recipe, pose_group="ordinary", framing="portrait", direction="back",
+        outfit_family="nun", fantasy="long-ears", scene="forest", time="night", skin="none",
+    )
+    style = "artist:synthetic, " + ", ".join(f"3::{tag}::" for tag in HAIR_TAGS)
+    for item in sample(forced, 24, 52).items:
+        selected = choices(item)
+        assert {"nun veil", "wimple", "hair covered"} <= plain_tags(item.prompt)
+        assert not {"hairstyle", "bangs", "hair-color", "forehead-mark"} & selected.keys()
+        assert selected.get("accessory") != "earrings"
+        resolved = plain_tags(resolve_style(style, item.style_edits))
+        assert not (plain_tags(item.prompt) | resolved) & (set(HAIR_TAGS) | set(EAR_TAGS))
+        assert len(item.style_edits["remove"]) <= 192
+
+
+@pytest.mark.parametrize("socks", ["white-socks", "black-socks", "tabi"])
+def test_default_kimono_allows_socks_when_shod_but_never_when_barefoot(recipe, socks):
+    forced = select_template_options(
+        recipe, pose_group="ordinary", framing="full-body", outfit_family="kimono", legwear=socks,
+    )
+    result = sample(forced, 40, 516)
+    shod = barefoot = 0
+    for item in result.items:
+        selected = choices(item)
+        if selected["footwear-status"] == "barefoot":
+            barefoot += 1
+            assert "legwear" not in selected
+        else:
+            shod += 1
+            assert selected["legwear"] == socks and selected["shoes"] in {"geta", "zori"}
+    assert (barefoot, shod) == (28, 12)
+
+
+@pytest.mark.parametrize("pose", ["standing-prayer", "kneeling-prayer", "palms-together-prayer"])
+@pytest.mark.parametrize("family", ["nun", "school", "knight"])
+def test_default_prayer_is_universal_and_occupies_both_visible_hands(recipe, pose, family):
+    forced = select_template_options(
+        recipe, pose_group="ordinary", framing="full-body", pose=pose, outfit_family=family,
+    )
+    result = sample(forced, 12, 681)
+    for item in result.items:
+        selected, tags = choices(item), plain_tags(item.prompt)
+        assert selected["pose"] == pose and selected["outfit-family"] == family
+        assert {"praying", "hands in frame"} <= tags
+        assert "hands" not in selected
+        assert not tags & {"holding cup", "waving", "hands on own hips"}
+    assert all("conflict" not in stat.skips for stat in result.stats.partitions)
+
+
+@pytest.mark.parametrize("framing", ["close-up", "portrait"])
+def test_default_prayer_requires_hands_in_the_frame(recipe, framing):
+    forced = select_template_options(recipe, pose_group="ordinary", framing=framing)
+    assert all("praying" not in plain_tags(item.prompt) for item in sample(forced, 40, 23).items)
+
+
+def test_default_color_attributes_keep_prompts_clean_and_coordinate_matching_clothes(recipe):
+    assert all("{color}" not in option.tags + option.label
+               for part in recipe.partitions for option in part.options)
+    for family, outfit, targets in [
+        ("tracksuit", "tracksuit", ["tracksuit jacket", "track pants"]),
+        ("nurse", "nurse-separates", ["nurse shirt", "nurse pants"]),
+    ]:
+        forced = select_template_options(
+            recipe, pose_group="ordinary", framing="full-body", outfit_family=family, outfit=outfit,
+        )
+        for item in sample(forced, 16, 852).items:
+            draw = next(draw for draw in item.draws if draw["partition"] == "outfit")
+            color = next(tag for id, tag, _label in COLORS if id == draw["values"]["color"])
+            assert {f"{color} {target}" for target in targets} <= plain_tags(item.prompt)

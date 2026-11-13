@@ -30,7 +30,13 @@ from pydantic import (
 )
 
 from .prompt_weights import strip_prompt_weights
-from .recipe_style import StyleEdits, split_style_pieces, style_tag_key, unclosed_style_suffix
+from .recipe_style import (
+    StyleEdits,
+    split_style_pieces,
+    split_style_tags,
+    style_tag_key,
+    unclosed_style_suffix,
+)
 
 RECIPE_VERSION = 1
 MAX_PROMPT = 1000
@@ -39,6 +45,8 @@ ID_PATTERN = r"^[a-z0-9][a-z0-9-]*$"
 _ID = re.compile(ID_PATTERN)
 _PLACEHOLDER = re.compile(r"\{([a-z0-9][a-z0-9-]*)\}")
 _SPACES = re.compile(r"\s+")
+_ATTRIBUTE_PREFIX = re.compile(r"^(?:\s*(?:[\[{]|[+-]?(?:\d+(?:\.\d+)?|\.\d+)::))*\s*")
+ORIGINAL_PROMPT = "{原提示词}"
 NONE_ID = "none"
 CHILD_STATE = ("age", "child")
 # Never combinable with a child subject (also see CHILD_UNSAFE_STYLE in DatasetRun.tsx).
@@ -109,6 +117,10 @@ class WeightMod(_Model):
     when: Condition
     factor: float = Field(ge=0, le=1000, allow_inf_nan=False)
 
+class AttributeBinding(_Model):
+    slot: Id
+    target: Tag
+
 def _tag_list(value: list[str]) -> list[str]:
     tags: list[str] = []
     for text in value:
@@ -161,10 +173,21 @@ class Option(_Model):
     needs: list[Id] = Field(default_factory=list, max_length=32)
     effects: Effects = Field(default_factory=Effects)
     slots: dict[Id, SlotUse] = Field(default_factory=dict)
+    attributes: list[AttributeBinding] = Field(default_factory=list, max_length=32)
+    style_add_templates: list[Tag] = Field(default_factory=list, max_length=32)
     none: bool = False
     child: bool = False
     disabled: bool = False
     size: Literal["portrait", "square", "landscape"] | None = None
+
+    @field_validator("style_add_templates")
+    @classmethod
+    def valid_style_templates(cls, value: list[str]) -> list[str]:
+        for template in value:
+            if ORIGINAL_PROMPT not in template:
+                raise ValueError(f"Style templates must contain {ORIGINAL_PROMPT}")
+            StyleEdits(add=[template.replace(ORIGINAL_PROMPT, "original prompt")])
+        return value
 
 class Partition(_Model):
     id: Id
@@ -397,13 +420,53 @@ def _effect_refs(
             raise RecipeError(path, "an option cannot restrict its own partition")
         option = next(o for o in parts[partition_id].options if o.id == pieces[1])
         slot = next((slot for slot in recipe.slots if slot.id == pieces[2]), None)
-        if slot is None or pieces[2] not in _placeholders(option.tags):
+        if slot is None or pieces[2] not in _option_slots(option):
             raise RecipeError(f"{path}.allow_values.{key}", "option does not use that slot")
         if not value_ids or set(value_ids) - {value.id for value in slot.values}:
             raise RecipeError(f"{path}.allow_values.{key}", "needs existing value ids")
 
 def _placeholders(text: str) -> list[str]:
     return _PLACEHOLDER.findall(text)
+
+def _option_slots(option: Option) -> list[str]:
+    """A slot is sampled once, even when several attributes bind to it."""
+    return list(dict.fromkeys([
+        *_placeholders(option.tags), *(binding.slot for binding in option.attributes),
+    ]))
+
+def _attribute_targets(option: Option, path: str) -> dict[int, str]:
+    """Resolve immutable tag positions before any color values are substituted."""
+    if not option.attributes:
+        return {}
+    try:
+        tags = split_style_tags(option.tags)
+    except ValueError as exception:
+        raise RecipeError(f"{path}.tags", str(exception)) from exception
+    result: dict[int, str] = {}
+    for index, binding in enumerate(option.attributes):
+        target_path = f"{path}.attributes[{index}].target"
+        try:
+            target_tags = split_style_tags(binding.target)
+        except ValueError as exception:
+            raise RecipeError(target_path, str(exception)) from exception
+        if len(target_tags) != 1:
+            raise RecipeError(target_path, "an attribute targets one prompt tag")
+        key = style_tag_key(target_tags[0])
+        matches = [position for position, tag in enumerate(tags) if style_tag_key(tag) == key]
+        if len(matches) != 1:
+            raise RecipeError(target_path, "target must match exactly one prompt tag")
+        position = matches[0]
+        if position in result:
+            raise RecipeError(target_path, "a prompt tag may have only one attribute binding")
+        if _placeholders(tags[position]):
+            raise RecipeError(target_path, "target already uses a slot placeholder")
+        result[position] = binding.slot
+    return result
+
+def _prefix_attribute(tag: str, value: str) -> str:
+    match = _ATTRIBUTE_PREFIX.match(tag)
+    assert match is not None
+    return f"{match.group()}{value} {tag[match.end():]}"
 
 def _validate(recipe: DatasetRecipe) -> None:
     parts = recipe.partitions
@@ -471,8 +534,9 @@ def _validate(recipe: DatasetRecipe) -> None:
         for option in part.options:
             opath = f"{path}.options.{option.id}"
             if option.none:
-                if option.tags.strip() or option.slots or _placeholders(option.label):
-                    raise RecipeError(opath, "the none option has no tags or slots")
+                if (option.tags.strip() or option.slots or option.attributes
+                        or option.style_add_templates or _placeholders(option.label)):
+                    raise RecipeError(opath, "the none option has no tags, slots or templates")
                 if option.id != NONE_ID:
                     raise RecipeError(opath, f"the none option must use id '{NONE_ID}'")
             elif not option.tags.strip():
@@ -489,11 +553,18 @@ def _validate(recipe: DatasetRecipe) -> None:
             names = _placeholders(option.tags)
             if len(names) != len(set(names)):
                 raise RecipeError(f"{opath}.tags", "each slot may appear once per option")
-            for name in [*names, *option.slots]:
+            for index, binding in enumerate(option.attributes):
+                if binding.slot not in slots:
+                    raise RecipeError(
+                        f"{opath}.attributes[{index}].slot", f"unknown slot '{binding.slot}'",
+                    )
+            _attribute_targets(option, opath)
+            used_slots = _option_slots(option)
+            for name in [*used_slots, *option.slots]:
                 if name not in slots:
                     raise RecipeError(f"{opath}.tags", f"unknown slot '{name}'")
-            if set(option.slots) - set(names):
-                raise RecipeError(f"{opath}.slots", "slot settings for a slot not in tags")
+            if set(option.slots) - set(used_slots):
+                raise RecipeError(f"{opath}.slots", "slot settings for an unused slot")
             for name, use in option.slots.items():
                 values = {value.id for value in slots[name].values}
                 listed = set(use.exclude) | set(use.only or []) | set(use.weight_mods)
@@ -509,7 +580,7 @@ def _validate(recipe: DatasetRecipe) -> None:
                 raise RecipeError(opath, "child options must set state age = child")
             if has_child and not option.child:
                 words = " ".join([option.tags, *option.effects.content_add,
-                                  *option.effects.style_add])
+                                  *option.effects.style_add, *option.style_add_templates])
                 if CHILD_UNSAFE.search(words) and not (
                     _guards_adult(option.when) or _guards_adult(part.when)
                 ):
@@ -594,7 +665,7 @@ class _Item:
     removed: list[tuple[_Draw, str]] = field(default_factory=list)
     rule_hits: list[Rule] = field(default_factory=list)
     content_ops: list[tuple[str, str, str]] = field(default_factory=list)
-    style_ops: list[tuple[str, str]] = field(default_factory=list)
+    style_ops: list[tuple[str, str, _Draw | None]] = field(default_factory=list)
     stale: bool = False
 
     @property
@@ -809,7 +880,7 @@ class Sampler:
             if any(capacity[res] < amount for res, amount in option.effects.consume.items()):
                 continue
             if any(not self._value_choices(item, part.id, option, name)
-                   for name in _placeholders(option.tags)):
+                   for name in _option_slots(option)):
                 continue
             weight = option.weight * self._mods(item, option)
             if weight > 0:
@@ -826,18 +897,30 @@ class Sampler:
 
     def _fill(self, rng: random.Random, item: _Item, part: Partition, option: Option) -> _Draw:
         values: dict[str, str] = {}
+        attributes: dict[str, str] = {}
         text, label = option.tags, option.label
-        for name in _placeholders(option.tags):
+        for name in _option_slots(option):
             # Drawn one by one so a later slot's exclude_state can see the earlier value.
             value_id = self._slot_value(
                 rng, name, self._value_choices(item, part.id, option, name),
             )
             value = next(v for v in self.slots[name].values if v.id == value_id)
             values[name] = value_id
+            attributes[name] = value.tag
             text = text.replace("{" + name + "}", value.tag)
             label = label.replace("{" + name + "}", value.label or value.tag)
+        tags = split_tags(text)
+        if option.attributes:
+            targets = _attribute_targets(option, f"partitions.{part.id}.{option.id}")
+            tags = [
+                _PLACEHOLDER.sub(lambda match: attributes[match.group(1)], tag)
+                for tag in split_style_tags(option.tags)
+            ]
+            for position, name in targets.items():
+                tags[position] = _prefix_attribute(tags[position], attributes[name])
+            text = ", ".join(tags)
         label = label or text or "无"
-        return _Draw(part.id, option, values, split_tags(text),
+        return _Draw(part.id, option, values, tags,
                      f"{part.label or part.id}：{label}")
 
     def _skip_reason(self, item: _Item, part: Partition) -> str | None:
@@ -880,9 +963,11 @@ class Sampler:
             for tag in option.effects.remove_tags:
                 item.content_ops.append(("remove", tag, part.id))
             for tag in option.effects.style_add:
-                item.style_ops.append(("add", tag))
+                item.style_ops.append(("add", tag, None))
+            for template in option.style_add_templates:
+                item.style_ops.append(("template", template, draw))
             for tag in option.effects.style_remove:
-                item.style_ops.append(("remove", tag))
+                item.style_ops.append(("remove", tag, None))
             if option.effects.structural():
                 item.withdraw(f"{part.id}.{option.id}", draw.label)
             count += 1
@@ -900,9 +985,9 @@ class Sampler:
             for tag in rule.effects.remove_tags:
                 item.content_ops.append(("remove", tag, "-rule"))
             for tag in rule.effects.style_add:
-                item.style_ops.append(("add", tag))
+                item.style_ops.append(("add", tag, None))
             for tag in rule.effects.style_remove:
-                item.style_ops.append(("remove", tag))
+                item.style_ops.append(("remove", tag, None))
 
     def assemble(self, item: _Item) -> tuple[str, dict[str, list[str]], list[str]]:
         groups: dict[str, list[str]] = {part_id: [] for part_id in self.recipe.output_order}
@@ -930,8 +1015,15 @@ class Sampler:
                         ordered.append(tag)
         # Invisible-region requirements are final, including after explicit additions.
         edits: dict[str, tuple[str, str]] = {}
-        for op, tag in item.style_ops:
-            edits[style_tag_key(tag)] = (op, tag)
+        for op, tag, source in item.style_ops:
+            if op == "template":
+                if source is None or source.withdrawn_by is not None:
+                    continue
+                expanded = tag.replace(ORIGINAL_PROMPT, ", ".join(source.tags))
+                for addition in StyleEdits(add=[expanded]).add:
+                    edits[style_tag_key(addition)] = ("add", addition)
+            else:
+                edits[style_tag_key(tag)] = (op, tag)
         region_removed: list[str] = []
         for style_tag in self.recipe.style_tags:
             if style_tag.needs in hidden:

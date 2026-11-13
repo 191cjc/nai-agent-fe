@@ -7,7 +7,7 @@
  * reference that the merged recipe cannot satisfy is removed and reported so the
  * result saves cleanly (the server still validates on save).
  */
-import { clone, findReferences, type Condition, type Effects, type Partition, type Recipe, type Region, type Slot, type WeightMod } from './recipe'
+import { ORIGINAL_PROMPT_PLACEHOLDER, clone, findReferences, normalizeStyleTags, optionSlotIds, type Condition, type Effects, type Partition, type Recipe, type Region, type Slot, type WeightMod } from './recipe'
 
 export const PARTITION_BUNDLE_FORMAT = 'nai-recipe-partitions'
 
@@ -89,14 +89,17 @@ export function exportPartitions(recipe: Recipe, ids: readonly string[]): Partit
       for (const id of Object.keys(option.effects?.consume ?? {})) {
         if (recipe.resources?.[id] !== undefined) resources[id] = recipe.resources[id]
       }
-      placeholders(option.tags).forEach(id => slotIds.add(id))
-      Object.keys(option.slots ?? {}).forEach(id => slotIds.add(id))
+      optionSlotIds(option).forEach(id => slotIds.add(id))
       for (const use of Object.values(option.slots ?? {})) {
         if (use.set_state) stateIds.add(use.set_state)
         if (use.exclude_state) stateIds.add(use.exclude_state)
       }
-      for (const tag of [option.tags ?? '', ...(option.effects?.content_add ?? []), ...(option.effects?.remove_tags ?? []), ...(option.effects?.style_add ?? []), ...(option.effects?.style_remove ?? [])]) {
-        tag.split(/[,，\r\n]+/).map(item => item.trim()).filter(Boolean).forEach(item => tags.add(item))
+      for (const tag of [option.tags ?? '', ...(option.effects?.content_add ?? []), ...(option.effects?.remove_tags ?? []), ...(option.effects?.style_add ?? []), ...(option.effects?.style_remove ?? []), ...(option.style_add_templates ?? [])]) {
+        const vocabulary = tag.replace(PLACEHOLDER, '').replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, '')
+        normalizeStyleTags([vocabulary], true).forEach(item => {
+          tags.add(item)
+          tags.add(item.replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase())
+        })
       }
     }
   }
@@ -201,6 +204,7 @@ function renameSlot(part: Partition, from: string, to: string): void {
     if (option.tags) option.tags = option.tags.replaceAll(`{${from}}`, `{${to}}`)
     if (option.label) option.label = option.label.replaceAll(`{${from}}`, `{${to}}`)
     if (option.slots?.[from]) { option.slots[to] = option.slots[from]; delete option.slots[from] }
+    for (const binding of option.attributes ?? []) if (binding.slot === from) binding.slot = to
   }
 }
 
@@ -254,7 +258,7 @@ export function planPartitionImport(target: Recipe, bundle: PartitionBundle, act
   const slots = recipe.slots ?? (recipe.slots = [])
   const slotTaken = new Set(slots.map(slot => slot.id))
   for (const slot of bundle.slots) {
-    const users = chosen.filter(part => part.options.some(option => placeholders(option.tags).includes(slot.id) || option.slots?.[slot.id]))
+    const users = chosen.filter(part => part.options.some(option => optionSlotIds(option).includes(slot.id)))
     if (!users.length) continue
     const current = slots.find(item => item.id === slot.id)
     if (current && sameSlot(current, slot)) continue
@@ -383,7 +387,7 @@ function pruneDangling(recipe: Recipe, part: Partition, notes: string[]): void {
       const [partition, optionId, slotId] = key.split('.')
       const owner = parts.get(partition)?.options.find(item => item.id === optionId)
       const slot = slots.get(slotId)
-      const usable = partition !== part.id && owner && slot && placeholders(owner.tags).includes(slotId)
+      const usable = partition !== part.id && owner && slot && (placeholders(owner.tags).includes(slotId) || owner.attributes?.some(binding => binding.slot === slotId))
       const known = new Set(slot?.values.map(value => value.id) ?? [])
       const next = usable ? list.filter(id => known.has(id)) : []
       if (next.length === list.length) continue

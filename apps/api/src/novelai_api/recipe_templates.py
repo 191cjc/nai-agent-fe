@@ -13,6 +13,13 @@ def _o(id: str, label: str, tags: str, weight: float = 1, **extra: Any) -> dict:
     return {"id": id, "label": label, "tags": tags, "weight": weight, **extra}
 
 
+def _colored(
+    id: str, label: str, tags: str, *targets: str, **extra: Any,
+) -> dict:
+    return _o(id, label, tags,
+              attributes=[{"slot": "color", "target": target} for target in targets], **extra)
+
+
 def _none(label: str, weight: float = 1, **extra: Any) -> dict:
     return {"id": "none", "none": True, "label": label, "weight": weight, **extra}
 
@@ -31,15 +38,17 @@ def _not(condition: dict) -> dict:
 
 def _pose(
     id: str, label: str, tags: str, group: str, *, floor: bool = False, hide_face: bool = False,
+    occupied_hands: bool = False,
 ) -> dict:
     complex_pose = group != "ordinary"
     effects: dict[str, Any] = {"set": {"ground-pose": "yes" if floor else "no"}}
-    if complex_pose:
+    if complex_pose or occupied_hands:
         effects["consume"] = {"hands": 2}
-        tags += ", hands and feet in frame"
+        tags += ", hands and feet in frame" if complex_pose else ", hands in frame"
     if hide_face:
         effects["hide"] = ["face"]
     return _o(id, label, tags, when=_state("pose-group", group), effects=effects,
+              **({"needs": ["hands"]} if occupied_hands else {}),
               **({"size": "landscape"} if group in {"lying", "fold", "ground"} else {}))
 
 
@@ -93,10 +102,43 @@ EYE_TAGS = [
 ]
 GAZE_TAGS = ["looking at viewer", "looking away", "looking up", "looking down", "looking ahead"]
 SHOE_TAGS = [
-    "shoes", "socks", "boots", "sneakers", "loafers", "sandals", "geta", "flats",
+    "shoes", "socks", "boots", "sneakers", "loafers", "sandals", "geta", "zori", "flats",
+    "high heels",
     *(f"{color} {kind}" for _id, color, _label in COLORS
       for kind in ["boots", "sneakers", "loafers", "sandals", "flats"]),
-    "white socks", "black socks",
+    "white socks", "black socks", "tabi", "armored boots", "low heels",
+]
+BUNNY_ACCESSORIES = {
+    "head": ["rabbit ears", "fake animal ears"],
+    "upper": ["detached collar", "bowtie"],
+    "hands": ["wrist cuffs"],
+    "lower": ["rabbit tail", "black pantyhose"],
+}
+COSTUME_HEADWEAR = [
+    "maid headdress", "bonnet", "witch hat", "nurse cap", "nun veil", "wimple", "hair covered",
+    "beret", "hair ribbon",
+]
+COSTUME_DETAILS = {
+    "maid": {"upper": ["white apron", "frilled sleeves"]},
+    "miko": {"lower": ["red hakama"]},
+    "gothic-lolita": {"upper": ["lace trim", "frills"], "lower": ["petticoat"]},
+    "tracksuit": {"lower": [f"{color} track pants" for _id, color, _label in COLORS]},
+    "nurse": {"lower": [f"{color} nurse pants" for _id, color, _label in COLORS]},
+    "knight": {
+        "upper": ["breastplate", "pauldrons"], "hands": ["gauntlets"],
+        "lower": ["armored skirt", "greaves"],
+    },
+}
+HAIR_TAGS = list(dict.fromkeys([
+    *(tag.strip() for _id, _label, tags in HAIRSTYLES for tag in tags.split(",")),
+    *(tag for _id, _label, tag in BANGS),
+    *(tag for _id, tag, _label in HAIR_COLORS),
+    "hair ribbon",
+]))
+SWIMWEAR_CLEANUP = [
+    "skirt", "pleated skirt", "pelvic curtain", "harem pants",
+    "socks", "white socks", "black socks", "pantyhose", "black pantyhose",
+    "white pantyhose", "thighhighs", "fishnet pantyhose", "garter belt", "tabi",
 ]
 EAR_TAGS = ["pointy ears", "long ears", "elf ears"]
 HORN_TAGS = ["horns", "demon horns"]
@@ -107,6 +149,10 @@ BODY_TAGS = ["large breasts", "small breasts", "medium breasts", "flat chest"]
 ORDINARY = _state("pose-group", "ordinary")
 SHOD = _state("footwear", "shod")
 OUTDOOR = _state("place", "outdoor")
+ADULT = _state("age", "adult")
+BUNNY = _state("outfit-family", "bunny-girl")
+PRAYING = {"any": [{"chosen": f"pose.{id}"} for id in
+                   ["standing-prayer", "kneeling-prayer", "palms-together-prayer"]]}
 
 POSES = [
     _pose("standing", "自然站立", "standing", "ordinary"),
@@ -116,6 +162,14 @@ POSES = [
     _pose("floor-sitting", "地坐", "sitting, on floor", "ordinary", floor=True),
     _pose("seiza", "跪坐", "seiza", "ordinary", floor=True),
     _pose("squatting", "蹲姿", "squatting", "ordinary"),
+    _pose("standing-prayer", "站立交握祷告",
+          "standing, praying, hands clasped at chest, interlaced fingers", "ordinary",
+          occupied_hands=True),
+    _pose("kneeling-prayer", "跪姿交握祷告",
+          "kneeling, praying, hands clasped at chest, interlaced fingers", "ordinary",
+          floor=True, occupied_hands=True),
+    _pose("palms-together-prayer", "站立合掌祷告",
+          "standing, praying, palms together at chest", "ordinary", occupied_hands=True),
     _pose("tree", "树式", "yoga, standing on one leg, sole against inner calf, hands together",
           "yoga"),
     _pose("warrior-one", "战士一式",
@@ -153,6 +207,10 @@ POSES = [
           "yoga, sitting, seated twist, one knee bent, torso turned", "yoga", floor=True),
     _pose("gate", "门闩式",
           "yoga, kneeling, one leg extended to side, leaning to side, one arm overhead", "yoga"),
+    _pose("dancer-two-hands", "双手后抓脚舞王式",
+          "yoga, natarajasana, dancer pose, standing on one leg, one foot grounded, "
+          "other knee bent, raised foot behind back, both hands holding the same raised foot, "
+          "arms reaching behind, chest lifted, backbend, balancing", "yoga"),
     _pose("fighting-ready", "格斗准备",
           "fighting stance, feet apart, knees bent, fists raised", "combat"),
     _pose("punch", "出拳",
@@ -260,18 +318,18 @@ PARTITIONS = [
            effects={"set": {"fantasy": "horns"}}),
     ], quota=True, needs=["head"]),
     _p("hairstyle", "发型", [_o(id, label, tags) for id, label, tags in HAIRSTYLES],
-       quota=True, needs=["head"]),
+       quota=True, needs=["hair"]),
     _p("bangs", "刘海", [
         _o(id, label, f"6::{tag}::", effects={
             "set": {"eye-view": "one" if id == "over-one-eye" else "both"},
             **({"hide": ["forehead"]} if id not in {"parted", "double-parted"} else {}),
         }) for id, label, tag in BANGS
-    ], quota=True, needs=["face"]),
+    ], quota=True, needs=["face", "hair"]),
     _p("hair-color", "发色", [
         _o(id, label, tag if id in {"white", "black"} else f"3::{tag}::",
            effects={"style_remove": [other for _id, other, _label in HAIR_COLORS if other != tag]})
         for id, tag, label in HAIR_COLORS
-    ], quota=True, needs=["head"]),
+    ], quota=True, needs=["hair"]),
     _p("skin", "肤色", [_none("不填肤色", 90, effects={
         "style_remove": ["dark skin", "dark-skinned female"],
     }), _o("dark", "深色肤色", "dark skin", 10)],
@@ -316,84 +374,197 @@ PARTITIONS = [
         _o("down", "向下看", "looking down"), _o("ahead", "看前方", "looking ahead"),
     ], quota=True, needs=["eyes"]),
     _p("outfit-family", "服装类别", [
-        _o("kimono", "和服", "kimono", effects={"set": {"outfit-family": "kimono"}}),
-        _o("chinese", "中国服装", "chinese clothes",
-           effects={"set": {"outfit-family": "chinese"}}),
-        _o("dress", "连衣裙", "dress", effects={"set": {"outfit-family": "dress"}}),
-        _o("arabian", "阿拉伯服装", "harem outfit",
-           effects={"set": {"outfit-family": "arabian"}}),
-        _o("school", "校服", "school uniform", effects={"set": {"outfit-family": "school"}}),
-        _o("cheer", "啦啦队服", "cheerleader", effects={"set": {"outfit-family": "cheer"}}),
+        *[_o(id, label, tag, effects={"set": {"outfit-family": id}})
+          for id, label, tag in [
+              ("kimono", "和服", "kimono"), ("chinese", "中国服装", "chinese clothes"),
+              ("dress", "连衣裙", "dress"), ("arabian", "阿拉伯服装", "harem outfit"),
+              ("school", "校服", "school uniform"), ("cheer", "啦啦队服", "cheerleader"),
+              ("maid", "女仆装", "maid"), ("miko", "巫女服", "miko"),
+              ("gothic-lolita", "哥特洛丽塔", "gothic lolita"),
+              ("business-suit", "职业套装", "business suit"),
+              ("tracksuit", "运动套装", "tracksuit"), ("witch", "魔女服", "witch"),
+              ("knight", "轻甲骑士", "knight"), ("nurse", "护士服", "nurse"),
+              ("nun", "修女服", "nun"),
+          ]],
+        *[_o(id, label, tag, when=ADULT, effects={"set": {"outfit-family": id}})
+          for id, label, tag in [
+              ("bikini", "比基尼", "bikini"),
+              ("slingshot-swimsuit", "吊带泳衣", "slingshot swimsuit"),
+              ("bunny-girl", "兔女郎", "playboy bunny"),
+          ]],
     ], quota=True, needs=["upper"]),
     _p("outfit", "服装款式", [
-        _o("kimono", "{color}和服", "{color} kimono, obi", when=_state("outfit-family", "kimono"),
-           effects={"consume": {"top": 1, "bottom": 1},
-                    "allow_options": {"shoes": ["geta"]},
-                    "remove_partitions": ["bottom", "legwear"]}),
-        _o("hanfu", "{color}汉服", "{color} hanfu", when=_state("outfit-family", "chinese"),
-           effects={"consume": {"top": 1, "bottom": 1},
-                    "remove_partitions": ["bottom", "legwear"]}),
-        _o("china-dress", "{color}旗袍", "{color} china dress",
-           when=_state("outfit-family", "chinese"), slots={"color": {"exclude": ["green"]}},
-           effects={"consume": {"top": 1, "bottom": 1}, "remove_partitions": ["bottom"]}),
-        _o("dress", "{color}连衣裙", "{color} dress", when=_state("outfit-family", "dress"),
-           effects={"consume": {"top": 1, "bottom": 1}, "remove_partitions": ["bottom"]}),
-        _o("long-dress", "{color}长连衣裙", "{color} dress, long dress",
-           when=_state("outfit-family", "dress"),
-           effects={"consume": {"top": 1, "bottom": 1},
-                    "remove_partitions": ["bottom", "legwear"]}),
-        _o("sundress", "{color}吊带连衣裙", "{color} sundress",
-           when=_state("outfit-family", "dress"),
-           effects={"consume": {"top": 1, "bottom": 1}, "remove_partitions": ["bottom"]}),
-        _o("arabian", "{color}阿拉伯风格上装", "{color} harem outfit",
-           when=_state("outfit-family", "arabian"),
-           slots={"color": {"set_state": "top-color"}},
-           effects={"consume": {"top": 1},
-                    "allow_options": {"bottom": ["pelvic-curtain", "harem-pants"]}}),
-        _o("serafuku", "{color}水手服", "{color} serafuku",
-           when=_state("outfit-family", "school"),
-           slots={"color": {"set_state": "top-color"}},
-           effects={"consume": {"top": 1}, "allow_options": {"bottom": ["pleated-skirt"]}}),
-        _o("school-shirt", "{color}校服衬衫", "{color} collared shirt",
-           when=_state("outfit-family", "school"),
-           slots={"color": {"set_state": "top-color"}},
-           effects={"consume": {"top": 1}, "allow_options": {"bottom": ["pleated-skirt"]}}),
-        _o("cheer", "{color}啦啦队服", "{color} cheerleader uniform",
-           when=_state("outfit-family", "cheer"),
-           slots={"color": {"set_state": "top-color"}},
-           effects={"consume": {"top": 1}, "allow_options": {"bottom": ["pleated-skirt"]}}),
+        _colored("kimono", "和服", "kimono, obi", "kimono",
+                 when=_state("outfit-family", "kimono"),
+                 effects={"consume": {"top": 1, "bottom": 1},
+                          "allow_options": {"shoes": ["geta", "zori"]},
+                          "remove_partitions": ["bottom"]}),
+        _colored("hanfu", "汉服", "hanfu", "hanfu", when=_state("outfit-family", "chinese"),
+                 effects={"consume": {"top": 1, "bottom": 1},
+                          "remove_partitions": ["bottom", "legwear"]}),
+        _colored("china-dress", "旗袍", "china dress", "china dress",
+                 when=_state("outfit-family", "chinese"),
+                 slots={"color": {"exclude": ["green"]}},
+                 effects={"consume": {"top": 1, "bottom": 1}, "remove_partitions": ["bottom"]}),
+        *[_colored(id, label, tags, target, when=_state("outfit-family", "dress"),
+                   effects={"consume": {"top": 1, "bottom": 1},
+                            "remove_partitions": removed})
+          for id, label, tags, target, removed in [
+              ("dress", "连衣裙", "dress", "dress", ["bottom"]),
+              ("long-dress", "长连衣裙", "dress, long dress", "dress", ["bottom", "legwear"]),
+              ("sundress", "吊带连衣裙", "sundress", "sundress", ["bottom"]),
+          ]],
+        *[_colored(id, label, tag, tag, when=_state("outfit-family", family),
+                   slots={"color": {"set_state": "top-color"}},
+                   effects={"consume": {"top": 1}, "allow_options": {"bottom": bottoms}})
+          for id, label, tag, family, bottoms in [
+              ("arabian", "阿拉伯风格上装", "harem outfit", "arabian",
+               ["pelvic-curtain", "harem-pants"]),
+              ("serafuku", "水手服", "serafuku", "school", ["pleated-skirt"]),
+              ("school-shirt", "校服衬衫", "collared shirt", "school", ["pleated-skirt"]),
+              ("cheer", "啦啦队服", "cheerleader uniform", "cheer", ["pleated-skirt"]),
+          ]],
+        *[_colored(id, label, tag, tag, when={"all": [_state("outfit-family", id), ADULT]},
+                   effects={"consume": {"top": 1, "bottom": 1},
+                            "remove_partitions": ["bottom", "legwear"],
+                            "allow_options": {"shoes": ["sandals"]},
+                            "style_remove": SWIMWEAR_CLEANUP})
+          for id, label, tag in [
+              ("bikini", "比基尼", "bikini"),
+              ("slingshot-swimsuit", "吊带泳衣", "slingshot swimsuit"),
+          ]],
+        _colored("bunny-girl", "兔女郎连体服", "leotard", "leotard",
+                 when={"all": [BUNNY, ADULT]},
+                 effects={"consume": {"top": 1, "bottom": 1},
+                          "remove_partitions": ["bottom", "legwear"],
+                          "remove_options": ["accessory.ribbon", "accessory.beret"],
+                          "allow_options": {"shoes": ["high-heels"]},
+                          "style_remove": ["bikini", "slingshot swimsuit", "swimsuit",
+                                           "beret", "hair ribbon", "socks", "white socks",
+                                           "black socks"]}),
+        _colored("maid", "女仆连衣裙与围裙", "maid dress, white apron, frilled sleeves",
+                 "maid dress", when=_state("outfit-family", "maid"),
+                 effects={"consume": {"top": 1, "bottom": 1},
+                          "remove_partitions": ["bottom"],
+                          "remove_options": ["accessory.ribbon", "accessory.beret"]}),
+        _o("miko", "白衣红袴巫女服", "white kosode, red hakama, wide sleeves",
+           when=_state("outfit-family", "miko"),
+           effects={"consume": {"top": 1, "bottom": 1}, "remove_partitions": ["bottom"],
+                    "allow_options": {"shoes": ["geta", "zori"], "legwear": ["none", "tabi"]}}),
+        _colored("gothic-lolita", "哥特洛丽塔连衣裙", "lolita dress, lace trim, frills, petticoat",
+                 "lolita dress", when=_state("outfit-family", "gothic-lolita"),
+                 effects={"consume": {"top": 1, "bottom": 1}, "remove_partitions": ["bottom"],
+                          "remove_options": ["accessory.ribbon", "accessory.beret"]}),
+        _colored("business-suit", "西装外套与衬衫", "suit jacket, white shirt", "suit jacket",
+                 when=_state("outfit-family", "business-suit"),
+                 effects={"consume": {"top": 1},
+                          "allow_options": {"bottom": ["pencil-skirt", "trousers"]}},
+                 slots={"color": {"set_state": "top-color"}}),
+        _colored("tracksuit", "同色运动套装", "tracksuit jacket, track pants",
+                 "tracksuit jacket", "track pants", when=_state("outfit-family", "tracksuit"),
+                 effects={"consume": {"top": 1, "bottom": 1}, "remove_partitions": ["bottom"],
+                          "allow_options": {"shoes": ["sneakers"]}}),
+        *[_colored(id, label, tag, tag, when=_state("outfit-family", "witch"),
+                   effects={"consume": {"top": 1, "bottom": 1}, "remove_partitions": removed,
+                            "remove_options": ["accessory.ribbon", "accessory.beret"]})
+          for id, label, tag, removed in [
+              ("witch-dress", "魔女连衣裙", "witch dress", ["bottom"]),
+              ("witch-robe", "魔女长袍", "robe", ["bottom", "legwear"]),
+          ]],
+        _colored("knight", "轻甲", "light armor", "light armor",
+                 when=_state("outfit-family", "knight"),
+                 effects={"consume": {"top": 1, "bottom": 1},
+                          "remove_partitions": ["bottom", "legwear"],
+                          "allow_options": {"shoes": ["armored-boots"]}}),
+        _colored("nurse-dress", "护士连衣裙", "nurse dress", "nurse dress",
+                 when=_state("outfit-family", "nurse"),
+                 effects={"consume": {"top": 1, "bottom": 1}, "remove_partitions": ["bottom"],
+                          "allow_options": {"shoes": ["flats", "low-heels"]},
+                          "remove_options": ["accessory.ribbon", "accessory.beret"]}),
+        _colored("nurse-separates", "同色护士上衣与长裤", "nurse shirt, nurse pants",
+                 "nurse shirt", "nurse pants", when=_state("outfit-family", "nurse"),
+                 effects={"consume": {"top": 1, "bottom": 1},
+                          "remove_partitions": ["bottom", "legwear"],
+                          "allow_options": {"shoes": ["flats", "low-heels"]},
+                          "remove_options": ["accessory.ribbon", "accessory.beret"]}),
+        _colored("nun", "修女长袍", "nun habit, long sleeves", "nun habit",
+                 when=_state("outfit-family", "nun"),
+                 effects={"consume": {"top": 1, "bottom": 1},
+                          "remove_partitions": ["bottom", "legwear"],
+                          "remove_options": ["accessory.ribbon", "accessory.beret"]}),
     ], quota=True, needs=["upper"]),
+    _p("costume-headwear", "服饰配套头饰", [
+        _o("maid-headdress", "女仆头饰", "maid headdress", when=_state("outfit-family", "maid")),
+        _o("lolita-bonnet", "洛丽塔软帽", "bonnet", when=_state("outfit-family", "gothic-lolita"),
+           effects={"hide": ["forehead"]}),
+        _o("witch-hat", "魔女帽", "witch hat", when=_state("outfit-family", "witch"),
+           effects={"hide": ["forehead"]}),
+        _none("不加可选帽饰", when=_state("outfit-family", "gothic-lolita", "witch")),
+        _o("nurse-cap", "护士帽", "nurse cap", when=_state("outfit-family", "nurse")),
+        _o("nun-veil", "遮发修女头纱与围巾", "nun veil, wimple, hair covered",
+           when=_state("outfit-family", "nun"), effects={"hide": ["hair", "forehead", "ears"]}),
+    ], when={"all": [_state("outfit-family", "maid", "gothic-lolita", "witch", "nurse", "nun"),
+                     _not(_state("fantasy", "horns"))]}, needs=["head"]),
+    _p("costume-details", "服饰配套护甲与披风", [
+        _o("light-armor", "胸甲、肩甲、护手与护胫",
+           ", ".join(tag for tags in COSTUME_DETAILS["knight"].values() for tag in tags),
+           when=_state("outfit-family", "knight")),
+        _o("witch-cape", "魔女披风", "cape", when=_state("outfit-family", "witch")),
+        _none("不加披风", when=_state("outfit-family", "witch")),
+    ], when=_state("outfit-family", "knight", "witch"), needs=["upper"]),
+    _p("bunny-accessories", "兔女郎配饰", [
+        _o("classic", "兔耳、领结领圈、袖口、兔尾与裤袜",
+           ", ".join(tag for tags in BUNNY_ACCESSORIES.values() for tag in tags),
+           when=_not(_state("fantasy", "horns"))),
+        _o("horn-compatible", "保留角，搭配领结领圈、袖口、兔尾与裤袜",
+           ", ".join(tag for region, tags in BUNNY_ACCESSORIES.items()
+                     if region != "head" for tag in tags),
+           when=_state("fantasy", "horns"),
+           effects={"style_remove": BUNNY_ACCESSORIES["head"]}),
+    ], when={"all": [BUNNY, ADULT]}, needs=["upper"]),
     _p("bottom", "下装", [
-        _o("pleated-skirt", "{color}百褶裙", "{color} pleated skirt",
-           effects={"consume": {"bottom": 1}},
-           slots={"color": {"exclude_state": "top-color"}}),
-        _o("pelvic-curtain", "{color}帘状裙", "{color} pelvic curtain",
-           effects={"consume": {"bottom": 1}},
-           slots={"color": {"exclude_state": "top-color"}}),
-        _o("harem-pants", "{color}灯笼裤", "{color} harem pants",
-           effects={"consume": {"bottom": 1}, "remove_partitions": ["legwear"]},
-           slots={"color": {"exclude_state": "top-color"}}),
+        *[_colored(id, label, tag, tag, effects={"consume": {"bottom": 1},
+                                              **({"remove_partitions": ["legwear"]}
+                                                 if id in {"harem-pants", "trousers"} else {})},
+                   slots={"color": {"exclude_state": "top-color"}})
+          for id, label, tag in [
+              ("pleated-skirt", "百褶裙", "pleated skirt"),
+              ("pelvic-curtain", "帘状裙", "pelvic curtain"),
+              ("harem-pants", "灯笼裤", "harem pants"),
+              ("pencil-skirt", "铅笔裙", "pencil skirt"),
+              ("trousers", "西装长裤", "trousers"),
+          ]],
     ], quota=True, needs=["lower"]),
     _p("footwear-status", "鞋袜状态", [
-        _o("barefoot", "赤脚", "barefoot", 70, effects={
-            "set": {"footwear": "barefoot"}, "remove_partitions": ["shoes", "legwear"],
-        }),
-        _none("穿鞋", 30, effects={"set": {"footwear": "shod"}}),
+        _o("barefoot", "赤脚", "barefoot", 70,
+           when=_not(_state("outfit-family", "bunny-girl", "knight")), effects={
+               "set": {"footwear": "barefoot"}, "remove_partitions": ["shoes", "legwear"],
+           }),
+        _none("穿鞋", 30, when=_not(_state("outfit-family", "bunny-girl", "knight")),
+              effects={"set": {"footwear": "shod"}}),
+        _o("bunny-heels", "兔女郎配套高跟鞋", "high heels", when=BUNNY,
+           effects={"set": {"footwear": "shod"}}),
+        _o("armor-boots", "骑士配套护甲靴", "armored boots",
+           when=_state("outfit-family", "knight"), effects={"set": {"footwear": "shod"}}),
     ], quota=True, needs=["feet"]),
     _p("shoes", "鞋子", [
-        _o("geta", "木屐", "geta", when=_state("outfit-family", "kimono")),
-        *[_o(id, label, f"{{color}} {tag}", when=_not(_state("outfit-family", "kimono")))
+        _o("geta", "木屐", "geta", when=_state("outfit-family", "kimono", "miko")),
+        _o("zori", "草履", "zori", when=_state("outfit-family", "kimono", "miko")),
+        _o("high-heels", "高跟鞋", "high heels", when=BUNNY),
+        _o("armored-boots", "护甲靴", "armored boots", when=_state("outfit-family", "knight")),
+        _o("low-heels", "低跟鞋", "low heels", when=_state("outfit-family", "nurse")),
+        *[_colored(id, label, tag, tag,
+                   when=_not(_state("outfit-family", "kimono", "miko", "bunny-girl", "knight")))
           for id, label, tag in [
-              ("loafers", "{color}乐福鞋", "loafers"),
-              ("sneakers", "{color}运动鞋", "sneakers"),
-              ("sandals", "{color}凉鞋", "sandals"),
-              ("boots", "{color}短靴", "boots"),
-              ("flats", "{color}平底鞋", "flats"),
+              ("loafers", "乐福鞋", "loafers"), ("sneakers", "运动鞋", "sneakers"),
+              ("sandals", "凉鞋", "sandals"), ("boots", "短靴", "boots"),
+              ("flats", "平底鞋", "flats"),
           ]],
     ], quota=True, needs=["feet"], when=SHOD),
     _p("legwear", "袜子", [
         _none("不写袜子"), _o("white-socks", "白袜", "white socks"),
         _o("black-socks", "黑袜", "black socks"),
+        _o("tabi", "足袋", "tabi", when=_state("outfit-family", "kimono", "miko")),
     ], quota=True, needs=["feet"], when=SHOD),
     _p("hands", "额外手部动作", [
         _none("不加手势", 4),
@@ -401,13 +572,17 @@ PARTITIONS = [
         _o("together", "双手合拢", "hands together", effects={"consume": {"hands": 2}}),
         _o("hips", "双手叉腰", "hands on own hips", effects={"consume": {"hands": 2}}),
         _o("cup", "拿杯子", "holding cup", effects={"consume": {"hands": 1}}),
-    ], mode="fill", max_draws=2, needs=["hands"], when=ORDINARY),
+    ], mode="fill", max_draws=2, needs=["hands"],
+       when={"all": [ORDINARY, _not(PRAYING)]}),
     _p("accessory", "饰品", [
-        _none("无饰品", 4), _o("ribbon", "{color}发带", "{color} hair ribbon"),
+        _none("无饰品", 4), _colored("ribbon", "发带", "hair ribbon", "hair ribbon",
+                                    needs=["hair"]),
         _o("earrings", "耳环", "earrings", needs=["ears"]),
         _o("glasses", "眼镜", "glasses", needs=["face"]),
-        _o("beret", "{color}贝雷帽", "{color} beret",
-           when=_not(_state("fantasy", "horns")), effects={"hide": ["forehead"]}),
+        _colored("beret", "贝雷帽", "beret", "beret",
+                 when=_not(_state("fantasy", "horns")), effects={"hide": ["forehead"]}),
+        _o("cross", "十字架项链", "cross necklace", when=_state("outfit-family", "nun"),
+           needs=["upper"]),
     ], needs=["head"]),
     _p("forehead-mark", "额头印记", [
         _none("不加印记", 90, effects={"style_remove": FOREHEAD_TAGS}),
@@ -441,9 +616,21 @@ PARTITIONS = [
     ], when=OUTDOOR),
 ]
 
+# The selected costume supplies its own headwear; remove the generic accessories
+# that the template would otherwise permit. Costume hats share one partition.
+for _partition in PARTITIONS:
+    if _partition["id"] == "outfit":
+        for _option in _partition["options"]:
+            if _option["id"] in {
+                "maid", "gothic-lolita", "witch-dress", "witch-robe", "nurse-dress",
+                "nurse-separates", "nun",
+            }:
+                _option["effects"].setdefault("style_remove", []).extend(["beret", "hair ribbon"])
+
 REGIONS = [
     {"id": "person", "label": "人物"},
     {"id": "head", "label": "头部", "parent": "person"},
+    {"id": "hair", "label": "头发", "parent": "head"},
     {"id": "face", "label": "脸", "parent": "head"},
     {"id": "forehead", "label": "额头", "parent": "face"},
     {"id": "eyes", "label": "眼球", "parent": "face"},
@@ -455,11 +642,14 @@ REGIONS = [
     {"id": "feet", "label": "脚", "parent": "lower"},
     {"id": "hands", "label": "手", "parent": "person"},
 ]
-DRAW_ORDER = [part["id"] for part in PARTITIONS]
+# Costume coverage must be known before hair and bangs are selected.
+COSTUME_ORDER = ["outfit-family", "outfit", "costume-headwear"]
+DRAW_ORDER = [part["id"] for part in PARTITIONS if part["id"] not in COSTUME_ORDER]
+DRAW_ORDER[DRAW_ORDER.index("hairstyle"):DRAW_ORDER.index("hairstyle")] = COSTUME_ORDER
 PROMPT_ORDER = [
     "subject", "framing", "direction", "elevation", "roll", "fantasy", "hairstyle", "bangs",
     "hair-color", "skin", "body-type", "forehead-mark", "expression", "eye-color", "gaze",
-    "outfit-family", "outfit", "bottom",
+    "outfit-family", "outfit", "costume-headwear", "costume-details", "bunny-accessories", "bottom",
     "footwear-status", "shoes", "legwear", "pose-group", "pose", "hands", "accessory", "scene",
     "time", "weather",
 ]
@@ -479,6 +669,7 @@ STYLE_TAGS = [
       for tag in ["detailed feet", "toes", "toenail polish", "barefoot", *SHOE_TAGS]],
     *[{"tag": tag, "needs": "ears"} for tag in EAR_TAGS],
     *[{"tag": tag, "needs": "horns"} for tag in HORN_TAGS],
+    {"tag": "earrings", "needs": "ears"},
 ]
 
 GLOSSARY = {
@@ -486,6 +677,33 @@ GLOSSARY = {
     "facing left": "朝左", "facing right": "朝右", "overhead view": "正上方俯视",
     "harem outfit": "阿拉伯风格服装", "harem pants": "灯笼裤", "hanfu": "汉服",
     "cheerleader uniform": "啦啦队服", "long dress": "长连衣裙", "flats": "平底鞋",
+    "bikini": "比基尼", "slingshot swimsuit": "吊带泳衣", "playboy bunny": "兔女郎",
+    "leotard": "连体紧身衣", "rabbit ears": "兔耳", "fake animal ears": "仿制兽耳发箍",
+    "detached collar": "独立领圈", "bowtie": "领结", "wrist cuffs": "腕部袖口",
+    "rabbit tail": "兔尾", "black pantyhose": "黑色裤袜",
+    "high heels": "高跟鞋",
+    "maid": "女仆", "maid dress": "女仆连衣裙", "white apron": "白围裙",
+    "maid headdress": "女仆头饰", "frilled sleeves": "荷叶边袖子", "miko": "巫女",
+    "white kosode": "白色小袖上衣", "red hakama": "红袴", "wide sleeves": "宽袖",
+    "gothic lolita": "哥特洛丽塔", "lolita dress": "洛丽塔连衣裙", "bonnet": "软帽",
+    "lace trim": "蕾丝饰边", "frills": "褶边", "petticoat": "衬裙",
+    "business suit": "职业套装", "suit jacket": "西装外套", "white shirt": "白衬衫",
+    "pencil skirt": "铅笔裙", "trousers": "西装长裤", "tracksuit": "运动套装",
+    "tracksuit jacket": "运动外套", "track pants": "运动长裤", "witch": "魔女",
+    "witch dress": "魔女连衣裙", "robe": "长袍", "witch hat": "魔女帽", "cape": "披风",
+    "knight": "骑士", "light armor": "轻甲", "breastplate": "胸甲",
+    "pauldrons": "肩甲", "gauntlets": "护手", "armored skirt": "甲裙", "greaves": "护胫",
+    "armored boots": "护甲靴", "nurse": "护士", "nurse dress": "护士连衣裙",
+    "nurse shirt": "护士上衣", "nurse pants": "护士长裤", "nurse cap": "护士帽",
+    "low heels": "低跟鞋", "nun": "修女", "nun habit": "修女长袍",
+    "nun veil": "修女头纱", "wimple": "修女围巾", "hair covered": "遮住头发",
+    "cross necklace": "十字架项链", "tabi": "足袋", "zori": "草履",
+    "praying": "祷告", "hands clasped at chest": "胸前双手交握",
+    "interlaced fingers": "十指交扣", "palms together at chest": "胸前合掌",
+    "hands in frame": "双手入镜", "natarajasana": "舞王式", "dancer pose": "舞王式",
+    "other knee bent": "另一侧膝盖弯曲", "raised foot behind back": "抬起的脚在背后",
+    "both hands holding the same raised foot": "双手抓住同一只抬起的脚",
+    "arms reaching behind": "双臂向后伸", "backbend": "后弯", "balancing": "保持平衡",
     "practice room": "练习室", "japanese garden": "日式庭院",
     "chinese courtyard": "中式庭院", "desert courtyard": "沙漠庭院",
     "detailed eyes": "精细眼睛", "beautiful detailed eyes": "精致眼睛",
@@ -519,7 +737,15 @@ GLOSSARY = {
     "torso aligned with legs": "躯干与双腿保持直线",
     **{f"{color} {kind}": f"{label}{zh}" for _id, color, label in COLORS
        for kind, zh in [("boots", "靴子"), ("sneakers", "运动鞋"), ("loafers", "乐福鞋"),
-                        ("sandals", "凉鞋"), ("flats", "平底鞋")]},
+                        ("sandals", "凉鞋"), ("flats", "平底鞋"), ("bikini", "比基尼"),
+                        ("slingshot swimsuit", "吊带泳衣"), ("leotard", "连体紧身衣"),
+                        ("maid dress", "女仆连衣裙"), ("lolita dress", "洛丽塔连衣裙"),
+                        ("suit jacket", "西装外套"), ("pencil skirt", "铅笔裙"),
+                        ("trousers", "西装长裤"), ("tracksuit jacket", "运动外套"),
+                        ("track pants", "运动长裤"), ("witch dress", "魔女连衣裙"),
+                        ("robe", "长袍"), ("light armor", "轻甲"), ("nurse dress", "护士连衣裙"),
+                        ("nurse shirt", "护士上衣"), ("nurse pants", "护士长裤"),
+                        ("nun habit", "修女长袍")]},
 }
 
 BASIC_TEMPLATE: dict[str, Any] = {
@@ -547,6 +773,9 @@ BASIC_TEMPLATE: dict[str, Any] = {
         {"id": "horn-features", "label": "有角外貌移除长耳",
          "when": _state("fantasy", "horns"),
          "effects": {"remove_tags": EAR_TAGS, "style_remove": EAR_TAGS}},
+        {"id": "covered-hair", "label": "头发被完全遮挡时移除发型发色与刘海",
+         "when": _not({"visible": "hair"}),
+         "effects": {"remove_tags": HAIR_TAGS, "style_remove": HAIR_TAGS}},
         {"id": "one-eye", "label": "单眼可见时不描述双眼特征",
          "when": {"any": [_state("eye-view", "one"), _state("view", "side")]},
          "effects": {"remove_tags": ["heterochromia"], "style_remove": ["heterochromia"]}},
@@ -564,6 +793,26 @@ BASIC_TEMPLATE: dict[str, Any] = {
          "when": SHOD,
          "effects": {"remove_tags": ["barefoot", "toes", "toenail polish"],
                      "style_remove": ["barefoot", "toes", "toenail polish"]}},
+        {"id": "bunny-front-tail", "label": "正面不描述背后的兔尾",
+         "when": {"all": [BUNNY, _state("view", "front")]},
+         "effects": {"remove_tags": ["rabbit tail"], "style_remove": ["rabbit tail"]}},
+        {"id": "bunny-back-bowtie", "label": "背面不描述胸前领结",
+         "when": {"all": [BUNNY, _state("view", "back")]},
+         "effects": {"remove_tags": ["bowtie"], "style_remove": ["bowtie"]}},
+        *[{"id": f"bunny-hidden-{region['id']}",
+           "label": f"{region['label']}不入镜时移除兔女郎配饰",
+           "when": {"all": [BUNNY, _not({"visible": region["id"]})]},
+           "effects": {"remove_tags": BUNNY_ACCESSORIES[region["id"]],
+                       "style_remove": BUNNY_ACCESSORIES[region["id"]]}}
+          for region in REGIONS if region["id"] in BUNNY_ACCESSORIES],
+        *[{"id": f"{family}-hidden-{region}",
+           "label": f"{family}配套细节不入镜时移除",
+           "when": {"all": [_state("outfit-family", family), _not({"visible": region})]},
+           "effects": {"remove_tags": tags, "style_remove": tags}}
+          for family, regions in COSTUME_DETAILS.items() for region, tags in regions.items()],
+        {"id": "nun-back-cross", "label": "背面不描述胸前十字架项链",
+         "when": {"all": [_state("outfit-family", "nun"), _state("view", "back")]},
+         "effects": {"remove_tags": ["cross necklace"], "style_remove": ["cross necklace"]}},
         {"id": "night-no-sunlight", "label": "夜晚移除阳光",
          "when": _state("time", "night"),
          "effects": {"remove_tags": SUNLIGHT_TAGS,

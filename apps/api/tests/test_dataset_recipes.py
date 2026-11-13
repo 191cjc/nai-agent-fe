@@ -216,7 +216,7 @@ def test_sampled_clothing_style_prefix_can_enter_the_queue(
         assert provider.calls[0].experiment.item.prompt == item["prompt"]
 
 
-@pytest.mark.parametrize(("field", "count"), [("style_add", 17), ("style_remove", 65)])
+@pytest.mark.parametrize(("field", "count"), [("style_add", 17), ("style_remove", 97)])
 def test_aggregate_style_overflow_fails_sampling_before_queue(
     database: Database, field: str, count: int,  # noqa: F811
 ) -> None:
@@ -267,7 +267,7 @@ def test_weighted_style_edits_are_accepted_and_normalized(edits, expected) -> No
 
 @pytest.mark.parametrize("edits", [
     {"add": [" "]}, {"add": ["x::"]}, {"add": ["{x]"]}, {"add": ["x // y"]},
-    {"add": ["x" * 301]}, {"add": ["x"] * 33}, {"remove": ["x"] * 129}, {"other": []},
+    {"add": ["x" * 301]}, {"add": ["x"] * 33}, {"remove": ["x"] * 193}, {"other": []},
 ])
 def test_invalid_style_edits_are_rejected(edits) -> None:
     with pytest.raises(ValidationError):

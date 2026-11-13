@@ -18,7 +18,7 @@ The fixed 322-item style library was retired with this feature (2026-11-12).
 - Recipe validation errors on these routes return 422 `recipe_invalid` with
   `"<json path>: <message>"`; every other route keeps the generic validation body.
 - `DatasetItem` gains optional `draws[]` (≤128 `{partition, option, label, values?, reason?}`),
-  `style_edits {add[], remove[]}` (≤32 additions, ≤128 removals, ≤300 characters per
+  `style_edits {add[], remove[]}` (≤32 additions, ≤192 removals, ≤300 characters per
   normalized tag) and `recipe {id, name}`; all are
   excluded when empty so legacy items stay byte-identical.
 
@@ -111,13 +111,47 @@ legacy item byte-identity, rollback tolerance). Web: lint + build + source revie
   otherwise eligible. Child pose hides the face because its forehead rests on the
   floor. Include forced close-up/back/night combinations when checking the combined
   style-removal bound after extending the template.
-- Barefoot is 70% of feet-visible items, with no socks. Clothing families constrain
+- Outside locked costume footwear, barefoot is 70% of feet-visible items, with no socks.
+  Clothing families constrain
   bottoms and shoes (school: pleated skirt; Arabian: pelvic curtain/harem pants;
-  kimono: geta or barefoot). Head/ears/horns are separate from face visibility.
+  kimono: geta/zori or barefoot). Kimono permits socks and tabi when shod; barefoot
+  still excludes legwear. Head/ears/horns are separate from face visibility.
+- The eighteen outfit families have equal weights among upper-body-visible adult items,
+  including bikini, slingshot swimsuit (`slingshot_swimsuit` uses the normal space
+  spelling in template tags), and playboy bunny. Both swimsuits consume top and bottom,
+  suppress separate bottoms/socks, allow only sandals when shod, and remove baseline
+  socks/pantyhose. Each uses one color slot for the complete outfit.
+- Playboy bunny consumes top/bottom and binds fake rabbit ears, detached collar,
+  bowtie, wrist cuffs, rabbit tail, black pantyhose and high heels. Random hair ribbons
+  and berets are excluded; compatible earrings/glasses remain optional. Its feet-visible
+  items always choose the dedicated shod option and high heels, never barefoot.
+  The 70% barefoot quota applies to the remaining feet-visible items. Crops suppress
+  invisible kit details in content and style; front views omit the rear tail and rear
+  views omit the front bowtie. Kit region cleanup is conditional on the bunny family.
+  Aggregate frozen removals allow 192 selectors in both the API and web preflight,
+  covering cropped/rear/night combinations with the complete costume and covered-hair cleanup. Publish
+  this API before the web change and retain it during any frontend fallback.
+  A horned bunny keeps its demon horns and uses the same locked kit without fake
+  rabbit/animal ears, removing conflicting baseline ear accessories.
+- Added families are maid, miko, gothic lolita, business suit, tracksuit, witch,
+  light knight armor, nurse and nun. Whole outfits consume both clothing resources;
+  business tops restrict their separate bottoms. Tracksuit/nurse separates share one
+  color draw across both garments. Miko retains white kosode/red hakama. Knight
+  footwear is locked to armor boots; other kits restrict optional shoes as needed.
+- Draw costume headwear before hair/bangs/color. A nun veil/wimple hides hair,
+  forehead and ears; their partitions and bound style details are suppressed. Skip
+  incompatible costume hats/veils when horns are selected. Locked headwear excludes
+  competing random ribbon/beret accessories; compatible glasses remain possible.
+- Standing clasped-hand, kneeling clasped-hand and palms-together prayers are available
+  to every clothing family when hands are visible. Each occupies both hands and
+  suppresses extra hand gestures/held props. The two-handed dancer/Natarajasana pose
+  requires full-body framing: one support foot grounded, the other leg raised/bent
+  behind, both hands holding that same foot, chest lifted and back arched. It shares
+  the existing yoga quota; prayer variants share the ordinary group.
 - Default cleanup uses explicit exact tag aliases, including the default palette's
   colored shoes/socks. Skin, hair and fantasy choices also remove contradictory
   baseline style tags. Region bindings and each style-removal effect allow 128 tags;
-  generated items allow 128 removals and 32 additions. Validate the combined default
+  generated items allow 192 removals and 32 additions. Validate the combined default
   removals across different seeds when extending the vocabulary.
 - Browser previews sample the configured full N and show its first 20 items. Append
   and replace reuse that result; recipe, identity, N, seed or dialog-state changes
@@ -151,3 +185,36 @@ legacy item byte-identity, rollback tolerance). Web: lint + build + source revie
   with a missing reference is dropped whole.
 - `findReferences` removing the last condition of a rule deletes the rule (a rule
   needs `when`; an unconditional rule would fire on every item).
+
+## Option attributes and style templates (2026-11-13)
+
+- `Option.attributes[] = {slot, target}` binds a shared slot value to one exact base
+  tag in `Option.tags`. Canonical comparisons ignore weight/case/underscore spelling;
+  missing, ambiguous or multiply bound targets are invalid. Insert the value inside
+  the target's original emphasis, without coloring adjacent tags (`kimono, obi`
+  becomes `red kimono, obi`). One slot draw is reused across targets, labels, state
+  and templates. Existing `slots` settings retain only/exclude/weight multipliers,
+  state storage/exclusion and upstream `allow_values` semantics.
+- Legacy `{color}` expressions remain supported. The editor migrates simple prefix
+  uses losslessly to attributes on load/import, removing only migrated label markers.
+  Compound/weighted legacy expressions stay intact. Attributes and a legacy use on
+  a different tag can share a slot. Partition transfer discovers and renames explicit
+  attribute slots alongside placeholders/settings and `allow_values` keys.
+- `Option.style_add_templates[]` stores up to 32 templates of at most 300 characters.
+  Each requires exact `{原提示词}`; expansion uses that option's resolved content and
+  shares its actual attribute draw. Preserve original prompt/caption. Reuse weighted
+  `StyleEdits` normalization before and after expansion; enforce aggregate item limits
+  and return `recipe_invalid` on overflow. Withdrawn sources contribute no template
+  additions; later removals/rules retain their usual precedence.
+- Bulk templates append by default; replace clears existing template and literal
+  style additions for selected nonempty/non-none options. Preview each option's own
+  content, report errors/skips, and apply as one undoable history change. Preview
+  colors are illustrative; the server performs actual sampling.
+- Recipe checkboxes use native controlled change events without canceling clicks.
+  Show selected row styling and a sticky count/action bar, including hidden selected
+  count. Filtering and partition switches retain selection; selecting visible results
+  adds them to the existing set. Support keyboard toggles and Shift ranges.
+- Validate with synthetic attribute/template save/sample/queue fixtures, costume and
+  pose constraints, plus web lint/type-check and an environment-free production
+  build. Review browser attribute/template editing and selection behavior from
+  source; do not add frontend/helper/browser automated tests or inspect real data.

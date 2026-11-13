@@ -5,7 +5,7 @@ import { ApiFailure, errorText, type SearchResults, type WorkspaceApi } from './
 import {
   DEFAULT_REGIONS, EFFECT_LABELS, LIST_EFFECTS, SKIP_REASONS, bulkAllowOptions, bulkCondition, bulkListEffect, bulkWeight,
   clone, deleteOption, deletePartition, describeCondition, describeEffects, emptyRecipe, findReferences, glossOption, glossTag,
-  missingGlosses, moveOrCopy, newId, normalizeStyleTags, optionLabel, optionRef, previewStyle, splitStyleTags, splitTags, targetOptions,
+  attributeIssues, bulkStyleTemplates, missingGlosses, moveOrCopy, newId, normalizeRecipeAttributes, normalizeStyleTags, optionAttributeTargets, optionLabel, optionRef, optionSlotIds, previewStyle, resolveOptionPreview, resolveStyleTemplatePreview, splitStyleTags, splitTags, styleTagKey, styleTemplateIssues, targetOptions, validateStyleTemplate,
   type BulkTarget, type Condition, type Effects, type ListEffect, type Partition, type Recipe, type RecipeOption, type RecipeSummary,
   type Rule, type SampleItem, type SampleResult,
 } from './recipe'
@@ -95,7 +95,7 @@ export function RecipeEditor({ api, open, onClose, style, onGenerate }: {
     setError('')
     try {
       const next = blank ? emptyRecipe() : await api.basicRecipeTemplate()
-      history.reset(next)
+      history.reset(normalizeRecipeAttributes(next))
       setCurrentId(crypto.randomUUID())
       setName(blank ? '新配方' : '基础模板')
       setLoadedAt(undefined)
@@ -123,12 +123,13 @@ export function RecipeEditor({ api, open, onClose, style, onGenerate }: {
     setError('')
     try {
       const stored = await api.getRecipe(id)
-      history.reset(stored.recipe)
+      const normalized = normalizeRecipeAttributes(stored.recipe)
+      history.reset(normalized)
       setCurrentId(stored.id)
       setName(stored.name)
       setLoadedAt(stored.updated_at)
       setSaved(JSON.stringify({ recipe: stored.recipe, name: stored.name }))
-      setMessage('')
+      setMessage(JSON.stringify(normalized) !== JSON.stringify(stored.recipe) ? '已将可转换的旧颜色占位符整理为属性，请保存此配方。' : '')
     } catch (failure) { setError(errorText(failure)) }
   }
 
@@ -143,7 +144,7 @@ export function RecipeEditor({ api, open, onClose, style, onGenerate }: {
       setName(stored.name)
       setLoadedAt(stored.updated_at)
       setSaved(JSON.stringify({ recipe: stored.recipe, name: stored.name }))
-      history.reset(stored.recipe)
+      history.reset(normalizeRecipeAttributes(stored.recipe))
       setMessage(asNew ? '已另存为新配方。' : '已保存。')
       await refreshList()
     } catch (failure) {
@@ -174,7 +175,7 @@ export function RecipeEditor({ api, open, onClose, style, onGenerate }: {
     ['partitions', '分区与选项', '每个分区抽一个（或几个）选项，组合成一条提示词'],
     ['order', '顺序', '抽取顺序决定谁影响谁；输出顺序决定提示词怎么排'],
     ['rules', '规则', '全部抽完后，满足条件就增删 tag 或画风'],
-    ['slots', '属性槽', '颜色等共享取值，填进 {color} 这样的占位'],
+    ['slots', '属性槽', '管理颜色等属性的共享取值，在选项的「属性与规则」里绑定'],
     ['regions', '部位与资源', '看不见的部位不写；手等资源有容量'],
     ['glossary', `翻译${missingCount ? `（缺 ${missingCount}）` : ''}`, '中文释义只用于显示'],
     ['json', '导入导出', '备份或分享配方 JSON'],
@@ -215,7 +216,7 @@ export function RecipeEditor({ api, open, onClose, style, onGenerate }: {
       </nav>
       <div className="recipe-body">
         <div className="recipe-main">
-          {tab === 'partitions' && <PartitionsTab history={history} />}
+          {tab === 'partitions' && <PartitionsTab key={currentId} history={history} />}
           {tab === 'order' && <OrderTab history={history} />}
           {tab === 'rules' && <RulesTab history={history} />}
           {tab === 'slots' && <SlotsTab history={history} />}
@@ -239,6 +240,7 @@ function PartitionsTab({ history }: { history: History }) {
   const [filter, setFilter] = useState('')
   const [allPartitions, setAllPartitions] = useState(false)
   const anchor = useRef<string | null>(null)
+  const bulkPanel = useRef<HTMLDivElement>(null)
   const part = recipe.partitions.find(item => item.id === active) ?? recipe.partitions[0]
 
   useEffect(() => {
@@ -252,12 +254,15 @@ function PartitionsTab({ history }: { history: History }) {
       .some(text => text?.toLowerCase().includes(needle))).map(option => ({ part: p, option, key: optionRef(p.id, option.id) })))
   }, [recipe, part, filter, allPartitions])
 
-  const targets: BulkTarget[] = [...selected].map(key => { const [partition, option] = key.split('.'); return { partition, option } })
+  const existingKeys = new Set(recipe.partitions.flatMap(p => p.options.map(o => optionRef(p.id, o.id))))
+  const liveSelected = new Set([...selected].filter(key => existingKeys.has(key)))
+  const targets: BulkTarget[] = [...liveSelected].map(key => { const [partition, option] = key.split('.'); return { partition, option } })
+  const visibleSelected = rows.filter(row => liveSelected.has(row.key)).length
 
   function toggle(key: string, shift: boolean) {
     // Computed outside the state updater: React may run updaters twice, and the anchor ref
     // must be read before it moves.
-    const next = new Set(selected)
+    const next = new Set(liveSelected)
     const keys = rows.map(row => row.key)
     const from = anchor.current ? keys.indexOf(anchor.current) : -1
     if (shift && from >= 0) {
@@ -323,20 +328,24 @@ function PartitionsTab({ history }: { history: History }) {
         <span className="recipe-toolbar-actions">
           {!allPartitions && <button className="secondary small" type="button" onClick={addOption}><Plus size={13} aria-hidden="true" /> 新增选项</button>}
           {!allPartitions && part && !part.options.some(option => option.none) && <button className="text-action" type="button" title="抽到「无」时这一分区不写任何内容" onClick={addNone}><Plus size={13} aria-hidden="true" /> 添加「无」</button>}
-          <button className="text-action" type="button" onClick={() => setSelected(new Set(rows.map(row => row.key)))}>全选（{rows.length}）</button>
-          {selected.size > 0 && <button className="text-action" type="button" onClick={() => setSelected(new Set())}>取消选择</button>}
+          <button className="text-action" type="button" onClick={() => setSelected(new Set([...liveSelected, ...rows.map(row => row.key)]))}>选择当前结果（{rows.length}）</button>
         </span>
       </div>
-      {selected.size > 0 && <BulkPanel history={history} targets={targets} onDone={() => setSelected(new Set())} />}
+      {liveSelected.size > 0 && <div className="recipe-selection-bar" role="status" aria-live="polite">
+        <strong>已选 {liveSelected.size} 项</strong><span>当前可见 {visibleSelected} 项{liveSelected.size > visibleSelected ? ` · 另有 ${liveSelected.size - visibleSelected} 项在其他分区或筛选外` : ''}</span>
+        <button className="text-action" type="button" onClick={() => bulkPanel.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>批量修改</button>
+        <button className="text-action" type="button" onClick={() => setSelected(new Set())}>取消选择</button>
+      </div>}
+      {liveSelected.size > 0 && <div ref={bulkPanel} className="recipe-bulk-anchor"><BulkPanel history={history} targets={targets} onDone={() => setSelected(new Set())} /></div>}
       <div className="recipe-option-head" aria-hidden="true">
         <span /><span>英文 tag（进提示词和 caption）</span><span>中文名</span><span>占比</span><span>概率</span><span />
       </div>
       <ul className="recipe-options">
         {rows.map(row => <OptionRow key={row.key} history={history} part={row.part} option={row.option} showPartition={allPartitions}
-          checked={selected.has(row.key)} onToggle={shift => toggle(row.key, shift)} />)}
+          checked={liveSelected.has(row.key)} onToggle={shift => toggle(row.key, shift)} />)}
         {!rows.length && <li className="recipe-empty">没有选项。</li>}
       </ul>
-      <p className="recipe-footnote">勾选左侧方框可多选（按住 Shift 连选），然后在上方批量修改。点「规则」展开某个选项的条件和效果。</p>
+      <p className="recipe-footnote">勾选左侧方框可多选（按住 Shift 连选，空格键切换），然后在上方批量修改。点「属性与规则」设置颜色、条件和效果。</p>
     </section>
   </div>
 }
@@ -408,22 +417,26 @@ function OptionRow({ history, part, option, checked, onToggle, showPartition }: 
   const effects = describeEffects(recipe, option.effects)
   const condition = describeCondition(recipe, option.when)
   const references = findReferences(recipe, part.id, option.id)
-  const ruleCount = effects.length + (condition ? 1 : 0) + (option.needs?.length ? 1 : 0) + (option.weight_mods?.length ?? 0) + Object.keys(option.slots ?? {}).length
+  const slotIds = optionSlotIds(option)
+  const ruleCount = effects.length + (condition ? 1 : 0) + (option.needs?.length ? 1 : 0) + (option.weight_mods?.length ?? 0) + slotIds.length + (option.style_add_templates?.length ?? 0)
+  const shiftSelection = useRef(false)
 
   function remove() {
     if (references.length && !window.confirm(`选项被 ${references.length} 处引用：\n${references.map(r => `· ${r.where} 的${r.text}`).join('\n')}\n删除选项并同时删除这些引用？`)) return
     history.change(draft => deleteOption(draft, part.id, option.id))
   }
 
-  return <li className={`recipe-option${option.disabled ? ' muted' : ''}${option.none ? ' none' : ''}${expanded ? ' expanded' : ''}`}>
+  return <li className={`recipe-option${option.disabled ? ' muted' : ''}${option.none ? ' none' : ''}${expanded ? ' expanded' : ''}${checked ? ' selected' : ''}`}>
     <div className="recipe-option-grid">
       <input type="checkbox" checked={checked} aria-label={`选择 ${option.label || option.tags || option.id}`}
-        onClick={event => { event.preventDefault(); onToggle(event.shiftKey) }} onChange={() => {}} />
+        onClick={event => { shiftSelection.current = event.shiftKey }}
+        onKeyDown={event => { shiftSelection.current = event.shiftKey }}
+        onChange={() => { onToggle(shiftSelection.current); shiftSelection.current = false }} />
       <div className="recipe-cell">
         {showPartition && <span className="recipe-badge">{part.label || part.id}</span>}
         {option.none
           ? <span className="recipe-none">无 <small>抽到时这一分区不写</small></span>
-          : <input className="recipe-tags" value={option.tags ?? ''} placeholder="例如 upper body，可写 {color} skirt" spellCheck={false} aria-label="英文 tag"
+          : <input className="recipe-tags" value={option.tags ?? ''} placeholder="例如 kimono, obi；颜色在属性中设置" spellCheck={false} aria-label="英文 tag"
             onChange={event => update(o => { o.tags = event.target.value })} />}
       </div>
       <input className="recipe-label" value={option.label ?? ''} placeholder={glosses.map(g => g.zh ?? g.tag).join('，') || '中文名'} maxLength={100} aria-label="中文名"
@@ -433,7 +446,7 @@ function OptionRow({ history, part, option, checked, onToggle, showPartition }: 
       <span className="recipe-share" title="同一分区内被抽到的大致概率">{(share * 100).toFixed(1)}%</span>
       <span className="recipe-row-buttons">
         <button className={`recipe-rule-toggle${ruleCount ? ' has' : ''}`} type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-          规则{ruleCount ? ` ${ruleCount}` : ''} {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</button>
+          属性与规则{ruleCount ? ` ${ruleCount}` : ''} {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</button>
         <button className="icon-button danger" type="button" title="删除选项" aria-label="删除选项" onClick={remove}><Trash2 size={13} /></button>
       </span>
     </div>
@@ -443,7 +456,8 @@ function OptionRow({ history, part, option, checked, onToggle, showPartition }: 
       {option.needs?.length ? <span className="recipe-cond">需要 {option.needs.map(id => recipe.regions?.find(r => r.id === id)?.label || id).join('、')} 可见</span> : null}
       {condition && <span className="recipe-cond">只在 {condition} 时可抽</span>}
       {effects.map(text => <span key={text} className="recipe-effect">{text}</span>)}
-      {option.slots && Object.entries(option.slots).map(([slotId, use]) => <span key={slotId} className="recipe-effect">{slotSummary(recipe, slotId, use)}</span>)}
+      {slotIds.map(slotId => <span key={slotId} className="recipe-attribute">{slotSummary(recipe, slotId, option.slots?.[slotId] ?? {})}</span>)}
+      {!!option.style_add_templates?.length && <span className="recipe-effect">画风模板 {option.style_add_templates.length} 条</span>}
       {references.length > 0 && <span className="recipe-ref-count">被 {references.length} 处引用</span>}
     </div>}
     {expanded && <OptionDetail history={history} part={part} option={option} update={update} />}
@@ -453,7 +467,7 @@ function OptionRow({ history, part, option, checked, onToggle, showPartition }: 
 function slotSummary(recipe: Recipe, slotId: string, use: NonNullable<RecipeOption['slots']>[string]): string {
   const slot = recipe.slots?.find(item => item.id === slotId)
   const name = (id: string) => slot?.values.find(value => value.id === id)?.label || id
-  const parts = [slot?.label || slotId]
+  const parts = [slot?.label || slotId, use.only?.length === 1 ? '指定值' : '随机']
   if (use.only?.length) parts.push(`只用 ${use.only.map(name).join('、')}`)
   if (use.exclude?.length) parts.push(`不用 ${use.exclude.map(name).join('、')}`)
   if (use.exclude_state) parts.push(`不同于${recipe.states?.[use.exclude_state] || use.exclude_state}`)
@@ -463,8 +477,8 @@ function slotSummary(recipe: Recipe, slotId: string, use: NonNullable<RecipeOpti
 
 function OptionDetail({ history, part, option, update }: { history: History; part: Partition; option: RecipeOption; update: (mutate: (o: RecipeOption) => void) => void }) {
   const { recipe } = history
-  const placeholders = [...(option.tags ?? '').matchAll(/\{([a-z0-9-]+)\}/g)].map(match => match[1])
   return <div className="recipe-option-detail">
+    {!option.none && <AttributesEditor recipe={recipe} option={option} update={update} />}
     <section className="recipe-group">
       <h5>什么时候可以抽到它</h5>
       {!option.none && <Row label="需要部位可见" hint="例如「挥手」需要手可见；构图看不见时这个选项不会被抽到。">
@@ -477,10 +491,13 @@ function OptionDetail({ history, part, option, update }: { history: History; par
         <WeightModsField recipe={recipe} option={option} update={update} />
       </Row>
     </section>
-    {placeholders.map(slotId => <SlotUseEditor key={slotId} recipe={recipe} slotId={slotId} option={option} update={update} />)}
+    {optionSlotIds(option).map(slotId => <SlotUseEditor key={slotId} recipe={recipe} slotId={slotId} option={option} update={update} />)}
     <section className="recipe-group">
       <h5>抽到它之后</h5>
       <EffectsEditor recipe={recipe} effects={option.effects ?? {}} ownPartition={part.id} allowStructural onChange={effects => update(o => { o.effects = effects })} />
+      {!option.none && <Row label="画风模板" hint="用 {原提示词} 引用本选项抽样后的内容（含实际颜色）。例如 xxxtype {原提示词}；画风新增内容不进入 caption。">
+        <StyleTemplateField value={option.style_add_templates ?? []} onChange={value => update(o => { o.style_add_templates = value })} />
+      </Row>}
     </section>
     <section className="recipe-group">
       <h5>其他</h5>
@@ -512,6 +529,64 @@ function WeightModsField({ recipe, option, update }: { recipe: Recipe; option: R
   </div>
 }
 
+function AttributesEditor({ recipe, option, update }: { recipe: Recipe; option: RecipeOption; update: (mutate: (o: RecipeOption) => void) => void }) {
+  const attributes = option.attributes ?? []
+  const targets = optionAttributeTargets(option)
+  const unboundTargets = targets.filter(tag => !attributes.some(a => styleTagKey(a.target) === styleTagKey(tag)))
+  const issues = attributeIssues(recipe, option)
+  return <section className="recipe-group">
+    <h5>属性</h5>
+    <p className="recipe-help">为指定的 tag 添加颜色等属性。例如给 kimono 绑定颜色，obi 保持独立。同一属性槽在本选项内共用一次抽样。</p>
+    {attributes.map((attribute, index) => <div className="recipe-attribute-binding" key={index}>
+      <select aria-label="属性槽" value={attribute.slot} onChange={event => update(o => {
+        o.attributes![index].slot = event.target.value
+        if (!optionSlotIds({ ...o, slots: {} }).includes(attribute.slot) && o.slots) delete o.slots[attribute.slot]
+      })}>
+        {!recipe.slots?.some(slot => slot.id === attribute.slot) && <option value={attribute.slot}>{attribute.slot}（缺失）</option>}
+        {recipe.slots?.map(slot => <option key={slot.id} value={slot.id}>{slot.label || slot.id}</option>)}
+      </select>
+      <span className="recipe-muted">作用于</span>
+      <select aria-label="属性目标 tag" value={targets.find(tag => styleTagKey(tag) === styleTagKey(attribute.target)) ?? attribute.target} onChange={event => update(o => { o.attributes![index].target = event.target.value })}>
+        {!targets.some(tag => styleTagKey(tag) === styleTagKey(attribute.target)) && <option value={attribute.target}>{attribute.target}（请重新选择）</option>}
+        {targets.map(tag => <option key={tag} value={tag}>{tag}</option>)}
+      </select>
+      <button type="button" className="icon-button" title="删除属性绑定" aria-label="删除属性绑定" onClick={() => update(o => {
+        o.attributes = o.attributes!.filter((_, i) => i !== index)
+        if (!optionSlotIds({ ...o, slots: {} }).includes(attribute.slot) && o.slots) delete o.slots[attribute.slot]
+      })}><X size={13} /></button>
+    </div>)}
+    <div className="recipe-builder-actions">
+      <button type="button" className="text-action" disabled={!recipe.slots?.length || !unboundTargets.length}
+        onClick={() => update(o => { o.attributes = [...(o.attributes ?? []), { slot: recipe.slots![0].id, target: unboundTargets[0] }] })}><Plus size={13} aria-hidden="true" /> 添加属性</button>
+      {!recipe.slots?.length && <span className="recipe-help">先在「属性槽」页添加颜色等取值。</span>}
+    </div>
+    {issues.map(issue => <p className="recipe-help warn" key={issue}>{issue}</p>)}
+    {/\{[a-z0-9][a-z0-9-]*\}/.test(option.tags ?? '') && <p className="recipe-help">旧属性表达式已保留，可继续编辑；复杂表达式沿用原有抽样方式。</p>}
+    {!!attributes.length && <p className="recipe-attribute-preview">示例：<code>{resolveOptionPreview(recipe, option)}</code><span>实际颜色在抽样时确定</span></p>}
+  </section>
+}
+
+function StyleTemplateField({ value, onChange }: { value: string[]; onChange: (value: string[]) => void }) {
+  const [text, setText] = useState('')
+  const issues = text ? validateStyleTemplate(text) : []
+  const add = () => {
+    if (!text.trim() || issues.length || value.length >= 32) return
+    onChange([...value, text.trim()])
+    setText('')
+  }
+  return <div className="recipe-template-field">
+    {value.map((template, index) => <div className="recipe-template-entry" key={index}>
+      <input value={template} aria-label={`画风模板 ${index + 1}`} spellCheck={false} onChange={event => onChange(value.map((item, i) => i === index ? event.target.value : item))} />
+      <button className="icon-button" type="button" title="删除画风模板" aria-label="删除画风模板" onClick={() => onChange(value.filter((_, i) => i !== index))}><X size={13} /></button>
+      {validateStyleTemplate(template).map(issue => <p key={issue} className="recipe-help warn">{issue}</p>)}
+    </div>)}
+    <div className="recipe-template-entry"><input value={text} aria-label="新增画风模板" placeholder="xxxtype {原提示词}" spellCheck={false} onChange={event => setText(event.target.value)}
+      onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); add() } }} />
+      <button type="button" className="text-action" disabled={!text.trim() || !!issues.length || value.length >= 32} onClick={add}>新增</button></div>
+    {issues.map(issue => <p key={issue} className="recipe-help warn">{issue}</p>)}
+  </div>
+}
+
 function SlotUseEditor({ recipe, slotId, option, update }: { recipe: Recipe; slotId: string; option: RecipeOption; update: (mutate: (o: RecipeOption) => void) => void }) {
   const slot = recipe.slots?.find(item => item.id === slotId)
   if (!slot) return <p className="alert">属性槽 {`{${slotId}}`} 不存在，请在「属性槽」页新建。</p>
@@ -524,7 +599,17 @@ function SlotUseEditor({ recipe, slotId, option, update }: { recipe: Recipe; slo
     o.slots[slotId] = next
   })
   return <section className="recipe-group">
-    <h5>{slot.label || slot.id}（tag 里的 {`{${slot.id}}`}）</h5>
+    <h5>{slot.label || slot.id}设置</h5>
+    <Row label="取值方式">
+      <select aria-label={`${slot.label || slot.id}取值方式`} disabled={!slot.values.length} value={use.only?.length === 1 ? 'fixed' : 'random'} onChange={event => set(u => {
+        const fixed = slot.values.find(v => !u.exclude?.includes(v.id) && v.weight * (u.weight_mods?.[v.id] ?? 1) > 0) ?? slot.values[0]
+        u.only = event.target.value === 'fixed' && fixed ? [fixed.id] : null
+        if (u.only) u.exclude = (u.exclude ?? []).filter(id => !u.only!.includes(id))
+      })}><option value="random">随机</option><option value="fixed">指定一个值</option></select>
+      {use.only?.length === 1 && <select aria-label={`指定${slot.label || slot.id}`} value={use.only[0]} onChange={event => set(u => { u.only = [event.target.value]; u.exclude = (u.exclude ?? []).filter(id => id !== event.target.value) })}>
+        {slot.values.map(value => <option key={value.id} value={value.id}>{value.label || value.tag}</option>)}
+      </select>}
+    </Row>
     <Row label="可用的值" hint="点一下切换：普通 → ✓ 只用这些 → × 不用。全部普通表示都可以用。">
       <div className="recipe-chips">{slot.values.map(value => {
         const state = use.exclude?.includes(value.id) ? 'exclude' : use.only?.includes(value.id) ? 'only' : ''
@@ -537,6 +622,12 @@ function SlotUseEditor({ recipe, slotId, option, update }: { recipe: Recipe; slo
             u.exclude = [...exclude]
           })}>{state === 'exclude' ? '× ' : state === 'only' ? '✓ ' : ''}{value.label || value.tag}</button>
       })}</div>
+    </Row>
+    <Row label="局部权重" hint="乘以属性槽原有占比；0 表示不使用，1 表示不调整。">
+      <details className="recipe-advanced"><summary>调整各取值的抽取权重</summary><div className="recipe-attribute-weights">
+        {slot.values.map(value => <label key={value.id}>{value.label || value.tag}<input type="number" min={0} step="any" aria-label={`${value.label || value.tag}权重系数`} value={use.weight_mods?.[value.id] ?? 1}
+          onChange={event => set(u => { u.weight_mods = { ...u.weight_mods, [value.id]: Math.max(0, Number(event.target.value) || 0) } })} /></label>)}
+      </div></details>
     </Row>
     <Row label="不能和…相同" hint="例如下装颜色不能和上衣颜色相同。">
       <select value={use.exclude_state ?? ''} onChange={event => set(u => { u.exclude_state = event.target.value || null })}>
@@ -741,22 +832,47 @@ function KeyValueField({ value, keyPlaceholder, valuePlaceholder, onChange, keys
 function TagListField({ value, placeholder = '输入 tag，回车添加', split = splitTags, onChange }: {
   value: string[]; placeholder?: string; split?: (text: string) => string[]; onChange: (value: string[]) => void
 }) {
+  const input = useRef<HTMLInputElement>(null)
+  const [editing, setEditing] = useState<string | null>(null)
   const [text, setText] = useState('')
   const [error, setError] = useState('')
-  const add = () => {
+  const cancel = () => { setEditing(null); setText(''); setError('') }
+  const apply = () => {
     try {
-      const tags = split(text).filter(tag => !value.includes(tag))
-      if (tags.length) onChange([...value, ...tags])
-      setText('')
-      setError('')
+      const tags = [...new Set(split(text))]
+      if (editing !== null) {
+        if (!tags.length) throw new Error('tag 不能为空，请填写内容或取消编辑。')
+        const index = value.indexOf(editing)
+        if (index !== -1) {
+          const replacements = tags.filter(tag => tag === editing || !value.includes(tag))
+          const next = [...value.slice(0, index), ...replacements, ...value.slice(index + 1)]
+          if (next.length !== value.length || next.some((tag, i) => tag !== value[i])) onChange(next)
+        }
+      } else {
+        const additions = tags.filter(tag => !value.includes(tag))
+        if (additions.length) onChange([...value, ...additions])
+      }
+      cancel()
     } catch (error) {
       setError(error instanceof Error ? error.message : 'tag 格式无效。')
     }
   }
   return <div className="recipe-taglist">
-    {value.map(tag => <button key={tag} type="button" className="recipe-chip only" title="点击删除" onClick={() => onChange(value.filter(item => item !== tag))}>{tag} ×</button>)}
-    <input value={text} placeholder={placeholder} spellCheck={false} aria-invalid={!!error} onChange={event => { setText(event.target.value); setError('') }}
-      onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); add() } }} onBlur={add} />
+    {value.map(tag => <span key={tag} className={`recipe-chip only recipe-tag${editing === tag ? ' editing' : ''}`}>
+      <button type="button" title="点击编辑" aria-label={`编辑 ${tag}`} onClick={() => { setEditing(tag); setText(tag); setError(''); input.current?.focus() }}>{tag}</button>
+      <button type="button" title="删除" aria-label={`删除 ${tag}`} onClick={() => { onChange(value.filter(item => item !== tag)); if (editing === tag) cancel() }}><X size={12} aria-hidden="true" /></button>
+    </span>)}
+    <input ref={input} value={text} placeholder={editing === null ? placeholder : '修改 tag，回车确认'} spellCheck={false}
+      aria-label={editing === null ? '新增 tag' : '编辑 tag'} aria-invalid={!!error} onChange={event => { setText(event.target.value); setError('') }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return
+        if (event.key === 'Enter') { event.preventDefault(); apply() }
+        if (event.key === 'Escape' && editing !== null) { event.preventDefault(); event.stopPropagation(); cancel() }
+      }} onBlur={() => { if (editing === null) apply() }} />
+    {editing !== null && <>
+      <button className="text-action" type="button" onClick={apply}>确认修改</button>
+      <button className="text-action" type="button" onClick={cancel}>取消</button>
+    </>}
     {error && <span className="alert" role="alert">{error}</span>}
   </div>
 }
@@ -765,7 +881,7 @@ function TagListField({ value, placeholder = '输入 tag，回车添加', split 
 
 function BulkPanel({ history, targets, onDone }: { history: History; targets: BulkTarget[]; onDone: () => void }) {
   const { recipe } = history
-  const [kind, setKind] = useState<'effect' | 'allow' | 'condition' | 'weight' | 'move' | 'state'>('effect')
+  const [kind, setKind] = useState<'effect' | 'allow' | 'condition' | 'weight' | 'move' | 'template'>('effect')
   const [effect, setEffect] = useState<ListEffect>('remove_tags')
   const [value, setValue] = useState('')
   const [partition, setPartition] = useState(recipe.draw_order[0] ?? '')
@@ -773,8 +889,20 @@ function BulkPanel({ history, targets, onDone }: { history: History; targets: Bu
   const [weightMode, setWeightMode] = useState<'set' | 'multiply' | 'normalize'>('set')
   const [weight, setWeight] = useState('1')
   const [result, setResult] = useState('')
+  const [template, setTemplate] = useState('xxxtype {原提示词}')
+  const [templateMode, setTemplateMode] = useState<'append' | 'replace'>('append')
   const options = targetOptions(recipe, targets)
   const part = recipe.partitions.find(item => item.id === partition)
+  const templateErrors = validateStyleTemplate(template)
+  const templateOptionErrors = kind !== 'template' ? [] : options.filter(option => !option.none && option.tags?.trim()).flatMap(option => [...attributeIssues(recipe, option), ...styleTemplateIssues(recipe, option, [template], templateMode)].map(issue => `${option.label || option.id}：${issue}`))
+  const templateDraft = clone(options)
+  const templateCounts = kind !== 'template' || templateErrors.length || templateOptionErrors.length ? [0, options.length] : bulkStyleTemplates(templateDraft, [template], templateMode)
+  const templateExamples = kind !== 'template' ? [] : options.filter(option => !option.none && option.tags?.trim()).slice(0, 4).map(option => {
+    const original = resolveOptionPreview(recipe, option)
+    let after = template.replaceAll('{原提示词}', original)
+    try { after = resolveStyleTemplatePreview(recipe, option, template).join(', ') } catch { /* Validation errors are shown below for every selected option. */ }
+    return { option, original, after }
+  })
 
   function preview(mode: 'add' | 'remove'): string {
     const copy = clone(recipe)
@@ -798,12 +926,29 @@ function BulkPanel({ history, targets, onDone }: { history: History; targets: Bu
   return <div className="recipe-bulk" role="region" aria-label="批量编辑">
     <div className="recipe-bulk-head"><strong>批量修改已选的 {options.length} 个选项</strong>
       <div className="recipe-segment" role="group" aria-label="批量操作">
-        {([['effect', '加 / 删效果'], ['allow', '只允许'], ['condition', '条件'], ['weight', '占比'], ['move', '移动 / 删除']] as const).map(([id, label]) =>
+        {([['effect', '加 / 删效果'], ['template', '画风模板'], ['allow', '只允许'], ['condition', '条件'], ['weight', '占比'], ['move', '移动 / 删除']] as const).map(([id, label]) =>
           <button key={id} type="button" className={kind === id ? 'active' : ''} onClick={() => setKind(id)}>{label}</button>)}
       </div>
       <button className="icon-button" type="button" aria-label="关闭批量编辑" title="取消选择" onClick={onDone}><X size={14} /></button>
     </div>
     <div className="recipe-bulk-body">
+    {kind === 'template' && <div className="recipe-template-bulk">
+      <label>画风新增模板<input aria-label="批量画风模板" value={template} spellCheck={false} placeholder="xxxtype {原提示词}" onChange={event => setTemplate(event.target.value)} /></label>
+      <p className="recipe-help">{'{原提示词}'}引用每个选项自己的内容，抽样时会带入实际颜色。支持 xxxtype {'{原提示词}'}、3::{'{原提示词}'}::。</p>
+      <label className="recipe-inline">处理方式 <select value={templateMode} onChange={event => setTemplateMode(event.target.value as typeof templateMode)}>
+        <option value="append">追加到已有画风新增</option><option value="replace">替换已有画风新增（含固定 tag）</option></select></label>
+      {!!templateErrors.length && <div className="recipe-notice" role="alert">{templateErrors.map(issue => <p key={issue}>{issue}</p>)}</div>}
+      <div className="recipe-template-preview">
+        {templateExamples.map(({ option, original, after }, index) => <div key={index}>
+          <strong>{option.label || option.id}</strong><code>{original}</code><span>画风新增 →</span><code>{after}</code>
+        </div>)}
+      </div>
+      {!!templateOptionErrors.length && <div className="recipe-notice" role="alert">{templateOptionErrors.slice(0, 6).map((issue, index) => <p key={index}>{issue}</p>)}{templateOptionErrors.length > 6 && <p>另有 {templateOptionErrors.length - 6} 个问题</p>}</div>}
+      <p className="recipe-help">将修改 {templateCounts[0]} 项，跳过 {templateCounts[1]} 项（「无」、空内容或已有相同模板）。预览颜色仅作示例；原内容和 caption 保留。</p>
+      <button type="button" className="secondary small" disabled={!!templateErrors.length || !templateCounts[0] || !!templateOptionErrors.length} onClick={() => {
+        history.change(draft => { const [changed, skipped] = bulkStyleTemplates(targetOptions(draft, targets), [template], templateMode); setResult(`已为 ${changed} 项设置画风模板，跳过 ${skipped} 项；可撤销。`) })
+      }}>应用到已选项</button>
+    </div>}
     {kind === 'effect' && <>
       <select value={effect} aria-label="效果" onChange={event => setEffect(event.target.value as ListEffect)}>
         {LIST_EFFECTS.map(key => <option key={key} value={key}>{EFFECT_LABELS[key]}</option>)}</select>
@@ -852,7 +997,7 @@ function BulkPanel({ history, targets, onDone }: { history: History; targets: Bu
       }}>删除</button>
     </>}
     </div>
-    {result && <p className="recipe-muted">{result}</p>}
+    {result && <p className="recipe-muted" role="status">{result}</p>}
   </div>
 }
 
@@ -1116,7 +1261,7 @@ function JsonTab({ history, name, setName }: { history: History; name: string; s
       if ('format' in parsed && parsed.format === 'nai-recipe-partitions') throw new Error('这是分区文件，请用下面的「导入分区」。')
       const recipe = 'recipe' in parsed && parsed.recipe ? parsed.recipe : parsed as Recipe
       if (!Array.isArray(recipe.partitions) || !Array.isArray(recipe.draw_order)) throw new Error('不是配方 JSON：缺少 partitions 或 draw_order。')
-      history.change(draft => { Object.keys(draft).forEach(key => delete (draft as unknown as Record<string, unknown>)[key]); Object.assign(draft, recipe) })
+      history.change(draft => { Object.keys(draft).forEach(key => delete (draft as unknown as Record<string, unknown>)[key]); Object.assign(draft, normalizeRecipeAttributes(recipe)) })
       if ('name' in parsed && typeof parsed.name === 'string') setName(parsed.name)
       setError('')
       setText('')
