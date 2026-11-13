@@ -644,3 +644,14 @@ This release migrates schema 10 → 11 at `ExecStartPre` (adds the nullable
 concurrency in the web and may change it while it runs; the server never
 exceeds `NAI_GPT_IMAGE_CONCURRENCY`. Same backup / idle-restart / API-before-web
 rules as above; rolling back below schema 11 requires the pre-upgrade backup.
+
+## Consistent four-view character preparation (schema17)
+
+Publish this API before its matching Web bundle. The pre-start migration extends
+workflow revision views to explicit left/right while retaining all legacy side
+revisions, immutable jobs and histories. Existing three-view workflows remain
+legacy mode until explicitly upgraded. New four-view workflows require a
+confirmed front and unified design notes before dependent views are submitted.
+Back up privately and preserve the existing idle/configuration/count/media
+checks. After schema17 startup has been attempted, retain the compatible API
+and fix forward; do not automatically downgrade API or restore the database.

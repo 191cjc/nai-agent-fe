@@ -1,9 +1,10 @@
 import type { DatasetItem, ExperimentRunState, GenerationRequest, ReferenceImageUse, TraitAdviceResult } from './api'
 import type { DatasetEntry } from './dataset-run'
 
-export const WORKFLOW_VIEWS = ['front', 'side', 'back'] as const
-export type WorkflowView = typeof WORKFLOW_VIEWS[number]
-export const VIEW_LABELS: Record<WorkflowView, string> = { front: '正面', side: '侧面', back: '背面' }
+export const WORKFLOW_VIEWS = ['front', 'left', 'back', 'right'] as const
+export const LEGACY_WORKFLOW_VIEWS = ['front', 'side', 'back'] as const
+export type WorkflowView = typeof WORKFLOW_VIEWS[number] | 'side'
+export const VIEW_LABELS: Record<WorkflowView, string> = { front: '正面', left: '角色左侧', back: '背面', right: '角色右侧', side: '原侧面' }
 export type WorkflowStatus = 'queued' | 'claimed' | 'succeeded' | 'failed'
 /** Pydantic restores omitted editor metadata as null; normalize before editor use. */
 export type WorkflowEditorEntry = Omit<DatasetEntry, 'characters' | 'draws' | 'styleEdits' | 'negativeEdits' | 'recipe'> & {
@@ -26,8 +27,10 @@ export interface WorkflowProviderConfig {
 }
 export interface WorkflowDraft {
   source_reference_ids: string[]
-  selected_views: Record<WorkflowView, string | null>
-  corrections: Record<WorkflowView, string>
+  view_mode?: 'three' | 'four'
+  design_notes?: string
+  selected_views: Record<typeof LEGACY_WORKFLOW_VIEWS[number], string | null> & Partial<Record<'left' | 'right', string | null>>
+  corrections: Record<typeof LEGACY_WORKFLOW_VIEWS[number], string> & Partial<Record<'left' | 'right', string>>
   traits: string
   translations: TraitAdviceResult['translations']
   traits_reviewed_fingerprint: string | null
@@ -48,6 +51,7 @@ export interface WorkflowRevision {
   id: string; workflow_id: string; operation_id: string; view: WorkflowView
   parent_revision_id: string | null; status: WorkflowStatus; job_id: string | null
   instruction: string; source_references: ReferenceImageUse[]; sha256: string | null
+  front_reference?: ReferenceImageUse | null; design_notes?: string
   error_code: string | null; created_at: number; updated_at: number
   image_url: string | null; thumbnail_url: string | null
 }
@@ -71,3 +75,19 @@ export interface WorkflowPreparation extends WorkflowOperation {
 }
 export interface WorkflowPreparationResult { operation_id: string; revisions: WorkflowRevision[] }
 export function workflowActive(status: WorkflowStatus): boolean { return status === 'queued' || status === 'claimed' }
+
+export function workflowViews(draft: Pick<WorkflowDraft, 'view_mode'>): readonly WorkflowView[] {
+  return draft.view_mode === 'four' ? WORKFLOW_VIEWS : LEGACY_WORKFLOW_VIEWS
+}
+
+/** Keep new empty defaults out of legacy operation/save identities. */
+export function workflowDraftPayload(draft: WorkflowDraft): WorkflowDraft {
+  const result = { ...draft, selected_views: { ...draft.selected_views }, corrections: { ...draft.corrections } }
+  if (result.view_mode !== 'four') delete result.view_mode
+  if (!result.design_notes) delete result.design_notes
+  for (const view of ['left', 'right'] as const) {
+    if (result.selected_views[view] == null) delete result.selected_views[view]
+    if (!result.corrections[view]) delete result.corrections[view]
+  }
+  return result
+}

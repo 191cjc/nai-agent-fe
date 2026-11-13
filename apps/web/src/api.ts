@@ -1,6 +1,6 @@
 import { isSnapshot, isSnapshotPage, validRequestSections, type PromptSections, type PromptSnapshot, type PromptSnapshotCreate, type PromptSnapshotPage } from './prompt-sections'
 import type { DatasetDraw, Recipe, RecipeSummary, SampleResult, StoredRecipe, StyleEdits } from './recipe'
-import type { WorkflowAdvice, WorkflowDetail, WorkflowDraft, WorkflowLaunch, WorkflowOperation, WorkflowPage, WorkflowPreparation, WorkflowPreparationResult, WorkflowRevision, WorkflowSave, WorkflowSummary } from './character-workflow-types'
+import { workflowDraftPayload, type WorkflowAdvice, type WorkflowDetail, type WorkflowDraft, type WorkflowLaunch, type WorkflowOperation, type WorkflowPage, type WorkflowPreparation, type WorkflowPreparationResult, type WorkflowRevision, type WorkflowSave, type WorkflowSummary, type WorkflowView } from './character-workflow-types'
 export type { PromptSections, PromptSnapshot, PromptSnapshotCreate, PromptSnapshotEntry, PromptSnapshotSummary, PromptSnapshotPage } from './prompt-sections'
 
 export interface UserInfo {
@@ -157,8 +157,9 @@ export interface GenerationRequest {
   prompt_sections?: PromptSections | null
   reference?: ReferenceUse | null
   preparation?: {
-    workflow_id: string; revision_id: string; view: 'front' | 'side' | 'back'
+    workflow_id: string; revision_id: string; view: WorkflowView
     source_references: ReferenceImageUse[]; base_reference: ReferenceImageUse | null; instruction: string
+    front_reference?: ReferenceImageUse | null; design_notes?: string
     quality: 'low' | 'medium' | 'high'
   } | null
 }
@@ -391,11 +392,18 @@ function checkedWorkflowDetail(value: WorkflowDetail, id?: string): WorkflowDeta
     || !['front', 'side', 'back'].every(key => {
       const view = key as 'front' | 'side' | 'back'
       return (draft.selected_views[view] === null || workflowUuid(draft.selected_views[view])) && typeof draft.corrections[view] === 'string'
-    }) || typeof draft.traits !== 'string' || !Array.isArray(draft.translations) || !draft.preparation
+    }) || !['left', 'right'].every(key => {
+      const view = key as 'left' | 'right'
+      return (draft.selected_views[view] == null || workflowUuid(draft.selected_views[view]))
+        && (draft.corrections[view] === undefined || typeof draft.corrections[view] === 'string')
+    }) || draft.view_mode !== undefined && !['three', 'four'].includes(draft.view_mode)
+    || draft.design_notes !== undefined && (typeof draft.design_notes !== 'string' || draft.design_notes.length > 4000)
+    || typeof draft.traits !== 'string' || !Array.isArray(draft.translations) || !draft.preparation
     || !Array.isArray(value.selected_revisions) || !Array.isArray(value.active_revisions)
     || !(value.selection_fingerprint === null || typeof value.selection_fingerprint === 'string')) {
     throw new ApiFailure(0, 'invalid_response', '工作流响应无效，请重新载入核对。')
   }
+  for (const revision of [...value.selected_revisions, ...value.active_revisions]) checkedWorkflowOperation(revision, value.id)
   return value
 }
 
@@ -404,6 +412,12 @@ function checkedWorkflowOperation<T extends WorkflowAdvice | WorkflowRevision | 
     || !Number.isFinite(value.created_at)) throw new ApiFailure(0, 'invalid_response', '工作流操作响应无效，请核对同一操作。')
   if ('status' in value && !['queued', 'claimed', 'succeeded', 'failed'].includes(value.status)) {
     throw new ApiFailure(0, 'invalid_response', '工作流状态无效，请刷新核对。')
+  }
+  if ('view' in value && (!['front', 'left', 'back', 'right', 'side'].includes(value.view)
+    || value.design_notes !== undefined && typeof value.design_notes !== 'string'
+    || value.front_reference != null && (value.front_reference.origin !== 'workflow'
+      || !workflowUuid(value.front_reference.id) || !/^[0-9a-f]{64}$/.test(value.front_reference.sha256)))) {
+    throw new ApiFailure(0, 'invalid_response', '视图的方向或正面参考信息无效，请重新载入核对。')
   }
   if ('gpt_run' in value) {
     if (!workflowUuid(value.gpt_run_id) || !workflowUuid(value.novelai_run_id)) throw new ApiFailure(0, 'invalid_response', '训练集编号无效。')
@@ -501,15 +515,17 @@ export function errorText(error: unknown): string {
       reference_in_use: '这张参考图正被进行中的批跑使用，结束后才能删除。',
       workflow_version_conflict: '工作流已在其他窗口修改，请重新载入后再操作。',
       workflow_operation_conflict: '这个操作编号已用于其他内容，请先核对已保存的记录。',
-      workflow_view_invalid: '请选择本视图已成功生成的版本。',
-      workflow_views_incomplete: '请先分别确认正面、侧面和背面的一个版本。',
-      workflow_traits_unreviewed: '请根据当前三视图检查并确认角色特征。',
+      workflow_view_invalid: '请使用当前模式的视图及其成功版本；四视图需先单独生成正面。',
+      workflow_views_incomplete: '请先确认当前模式所需的全部视图；四视图还需与当前正面版本及设计说明一致。',
+      workflow_front_required: '请先确认一个可用的正面版本，再生成其他方向。',
+      workflow_design_notes_required: '请先填写统一设计说明，明确角色自身左右、配饰位置及服装前后结构。',
+      workflow_traits_unreviewed: '请根据当前确认的视图检查并确认角色特征。',
       workflow_advice_stale: '这份建议对应先前的视图选择，请使用当前视图的建议或手动确认特征。',
       workflow_preparation_active: '此视图已有排队或执行中的任务，请等待完成。',
       workflow_advice_active: '已有排队或执行中的角色建议，请等待完成。',
       workflow_configuration_invalid: '请检查并填写两套训练集的内容、画风池和生成设置。',
       workflow_reference_in_use: '这张参考图由已保存的工作流保留，暂时不能删除。',
-      workflow_generation_in_use: '这张三视图由已保存的工作流保留，暂时不能清理。',
+      workflow_generation_in_use: '这张角色视图由已保存的工作流保留，暂时不能清理。',
       reference_not_found: '参考图不存在或已删除，请重新选择。',
       reference_unavailable: '参考图已被删除或内容变化，本条已跳过。',
       unsupported_reference_mode: 'NovelAI 服务不支持该参考图模式（MCP 服务未提供精准参考参数），本组未付费。',
@@ -784,15 +800,18 @@ export class WorkspaceApi {
   }
 
   async createCharacterWorkflow(value: { id: string; name: string; draft: WorkflowDraft }, signal?: AbortSignal): Promise<WorkflowDetail> {
-    return checkedWorkflowDetail(await this.request<WorkflowDetail>('/api/character-workflows', { method: 'POST', body: JSON.stringify(value), signal }), value.id)
+    return checkedWorkflowDetail(await this.request<WorkflowDetail>('/api/character-workflows', { method: 'POST', body: JSON.stringify({ ...value, draft: workflowDraftPayload(value.draft) }), signal }), value.id)
   }
 
   async saveCharacterWorkflow(id: string, value: WorkflowSave, signal?: AbortSignal): Promise<WorkflowDetail> {
-    return checkedWorkflowDetail(await this.request<WorkflowDetail>(`/api/character-workflows/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(value), signal }), id)
+    return checkedWorkflowDetail(await this.request<WorkflowDetail>(`/api/character-workflows/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ ...value, draft: workflowDraftPayload(value.draft) }), signal }), id)
   }
 
-  workflowRevisions(id: string, offset = 0, signal?: AbortSignal): Promise<WorkflowPage<WorkflowRevision>> {
-    return this.request(`/api/character-workflows/${encodeURIComponent(id)}/revisions?limit=20&offset=${offset}`, { signal })
+  async workflowRevisions(id: string, offset = 0, signal?: AbortSignal): Promise<WorkflowPage<WorkflowRevision>> {
+    const page = await this.request<WorkflowPage<WorkflowRevision>>(`/api/character-workflows/${encodeURIComponent(id)}/revisions?limit=20&offset=${offset}`, { signal })
+    if (!Array.isArray(page?.items)) throw new ApiFailure(0, 'invalid_response', '视图记录响应无效，请重新载入核对。')
+    page.items.forEach(item => checkedWorkflowOperation(item, id))
+    return page
   }
 
   async workflowRevision(id: string, revisionId: string, signal?: AbortSignal): Promise<WorkflowRevision> {
@@ -802,7 +821,7 @@ export class WorkspaceApi {
   async prepareWorkflow(id: string, value: WorkflowPreparation, signal?: AbortSignal): Promise<WorkflowPreparationResult> {
     const result = await this.request<WorkflowPreparationResult>(`/api/character-workflows/${encodeURIComponent(id)}/preparations`, { method: 'POST', body: JSON.stringify(value), signal })
     if (result?.operation_id !== value.operation_id || !Array.isArray(result.revisions) || result.revisions.length !== value.views.length
-      || !value.views.every(view => result.revisions.some(revision => revision.view === view && revision.operation_id === value.operation_id))) throw new ApiFailure(0, 'invalid_response', '三视图操作响应不匹配，请核对同一操作。')
+      || !value.views.every(view => result.revisions.some(revision => revision.view === view && revision.operation_id === value.operation_id))) throw new ApiFailure(0, 'invalid_response', '视图操作响应不匹配，请核对同一操作。')
     result.revisions.forEach(revision => checkedWorkflowOperation(revision, id))
     return result
   }

@@ -73,6 +73,10 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
         raise ValueError("Preparation metadata is required")
     direction = {
         "front": "Strict front view: head, torso, pelvis and feet face directly toward the camera.",
+        "left": "Strict 90-degree left view: show the character's anatomical LEFT side, "
+                "with the face pointing image-left and the head aligned with the torso.",
+        "right": "Strict 90-degree right view: show the character's anatomical RIGHT side, "
+                 "with the face pointing image-right and the head aligned with the torso.",
         "side": "Strict 90-degree side profile facing image-left, with the head aligned with "
                 "the torso. The T-pose arms may naturally overlap in this projection; "
                 "do not twist the body or move the arms to reveal both hands.",
@@ -85,6 +89,20 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
         "preserve the original rendering, linework and colouring technique.",
         "Use the references for character identity, design and art style only. "
         "Do not copy their pose, gesture, expression, gaze, camera angle or composition.",
+        "Left and right always mean the character's anatomical left and right, not the "
+        "viewer's. Keep each asymmetric feature attached to the same anatomical side and "
+        "body part when rotating the view. Never mirror, swap sides, duplicate or relocate "
+        "an accessory to make it visible; do not invent a matching counterpart.",
+        "Respect occlusion: far-side accessories may be partly or completely hidden by the "
+        "head, hair, body or clothing. Do not turn the body or move a hidden decoration to "
+        "the near side. A band may wrap around a limb, but its front-facing ornament must "
+        "not be copied onto the rear of that limb.",
+        "Preserve garment construction: attachment points, front/back hem lengths, layers, "
+        "openings and the silhouette seen from each side. Keep any established long rear "
+        "hem or train behind the body and preserve its coverage in back view. Do not "
+        "repeat a front opening on the back, turn a rear train into side-only panels, "
+        "or invent symmetry or unseen garment details unsupported by the references "
+        "and confirmed design notes.",
         f"Draw exactly one full-body {purpose.view} view as an orthographic character reference.",
         "Use a neutral standing T-pose: body and head upright, both arms straight and extended "
         "horizontally at shoulder height, legs straight and feet planted naturally. "
@@ -99,15 +117,32 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
         "place it beside the character instead of reproducing the reference action.",
         "No turnaround sheet, multiple panels, text, watermark, signature or extra characters.",
     ]
+    if purpose.view in ("left", "right", "side"):
+        lines.append("In a pure side projection the T-pose arms point into and out of the "
+                     "image plane; the arms may naturally overlap and hands may be occluded "
+                     "or foreshortened. Do not spread both arms sideways across the image "
+                     "or rotate the chest toward the camera to show both hands.")
+    if purpose.front_reference is not None:
+        lines.append(
+            f"Attached image {len(purpose.source_references) + 1} is the confirmed front view. "
+            "Use it together with the original references to keep identity, proportions, "
+            "anatomical attachment sides and garment construction consistent. Rotate this "
+            "same design to the requested view; do not copy its front-facing pose or camera."
+        )
+    if purpose.design_notes:
+        lines.append(f"Confirmed shared design notes: {purpose.design_notes}")
     if purpose.base_reference is not None:
         lines.append("The last attached image is the selected base version to correct; "
-                     "the preceding images are the original character/style references. "
+                     "the preceding images are the original character/style references "
+                     "and the confirmed front view when provided above. "
                      "Correct any pose or view errors in the base to match the required "
                      "standing T-pose and exact view above.")
     if purpose.instruction.strip():
         lines.append(f"Requested correction: {purpose.instruction.strip()}")
         lines.append("Apply requested appearance corrections while preserving the required "
                      "standing T-pose, exact view and full-body framing above.")
+        lines.append("Corrections must also preserve the shared anatomical attachment sides, "
+                     "occlusion rules and confirmed garment construction above.")
     return "\n".join(lines)
 
 
@@ -133,9 +168,7 @@ class GptImageProvider:
     ) -> Sequence[GeneratedImage]:
         reference = parameters.reference
         preparation = parameters.preparation
-        pinned = (preparation.source_references + (
-            [preparation.base_reference] if preparation.base_reference else []
-        ) if preparation else reference.images if reference else [])
+        pinned = preparation.attachments if preparation else reference.images if reference else []
         if (
             (preparation is None and (reference is None or reference.mode != "gpt"))
             or not references or len(references) != len(pinned)

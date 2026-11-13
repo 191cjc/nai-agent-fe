@@ -1,6 +1,6 @@
 import { makeAutoObservable, runInAction, toJS } from 'mobx'
 import { ApiFailure, errorText, type Capabilities, type WorkspaceApi } from './api'
-import { workflowActive, type WorkflowAdvice, type WorkflowDetail, type WorkflowDraft, type WorkflowLaunch, type WorkflowOperation, type WorkflowPreparation, type WorkflowRevision, type WorkflowSave, type WorkflowSummary, type WorkflowView } from './character-workflow-types'
+import { workflowActive, workflowDraftPayload, workflowViews, type WorkflowAdvice, type WorkflowDetail, type WorkflowDraft, type WorkflowLaunch, type WorkflowOperation, type WorkflowPreparation, type WorkflowRevision, type WorkflowSave, type WorkflowSummary, type WorkflowView } from './character-workflow-types'
 
 type Pending =
   | { kind: 'create'; workflowId: string; body: { id: string; name: string; draft: WorkflowDraft } }
@@ -66,18 +66,65 @@ export class CharacterWorkflowStore {
   }
 
   get completeViews(): boolean {
-    return Boolean(this.draft && Object.values(this.draft.selected_views).every(Boolean))
-  }
-
-  get selectionSaved(): boolean {
-    return Boolean(this.detail && this.draft && Object.keys(this.draft.selected_views).every(key => {
-      const view = key as WorkflowView
-      return this.draft!.selected_views[view] === this.detail!.draft.selected_views[view]
+    return Boolean(this.draft && this.views.every(view => {
+      const revision = this.selectedRevision(view)
+      return revision?.status === 'succeeded' && revision.sha256 && !this.viewIssue(view, revision)
     }))
   }
 
+  get views(): readonly WorkflowView[] { return this.draft ? workflowViews(this.draft) : [] }
+
+  get viewLabel(): string { return this.draft?.view_mode === 'four' ? '四视图' : '三视图' }
+
+  selectedRevision(view: WorkflowView): WorkflowRevision | undefined {
+    const id = this.draft?.selected_views[view]
+    return [...this.revisions, ...(this.detail?.selected_revisions ?? [])].find(item => item.id === id && item.view === view)
+  }
+
+  get frontConfirmed(): boolean {
+    const front = this.selectedRevision('front')
+    return Boolean(front?.status === 'succeeded' && front.sha256)
+  }
+
+  viewIssue(view: WorkflowView, revision = this.selectedRevision(view)): string {
+    if (this.draft?.view_mode !== 'four' || view === 'front' || view === 'side') return ''
+    if (!this.frontConfirmed) return '请先确认正面版本。'
+    if (!this.draft.design_notes?.trim()) return '请先填写统一设计说明。'
+    if (!revision) return ''
+    const front = this.selectedRevision('front')!
+    if (revision.front_reference?.origin !== 'workflow' || revision.front_reference.id !== front.id || revision.front_reference.sha256 !== front.sha256) {
+      return '此版本依据的正面已变化，请重新生成或回改后确认。'
+    }
+    return (revision.design_notes ?? '') !== this.draft.design_notes
+      ? '此版本依据的设计说明已变化，请重新生成或回改后确认。' : ''
+  }
+
+  private preparationError(views: WorkflowView[]): ApiFailure | null {
+    if (!this.draft || !views.length || views.some(view => !this.views.includes(view))
+      || this.draft.view_mode === 'four' && views.includes('front') && views.length !== 1) {
+      return new ApiFailure(422, 'workflow_view_invalid', '请分别生成正面和其他方向。')
+    }
+    if (this.draft.view_mode === 'four' && !views.includes('front')) {
+      if (!this.frontConfirmed) return new ApiFailure(422, 'workflow_front_required', '请先确认正面版本。')
+      if (!this.draft.design_notes?.trim()) return new ApiFailure(422, 'workflow_design_notes_required', '请先填写统一设计说明。')
+    }
+    return null
+  }
+
+  preparationIssue(views: WorkflowView[]): string {
+    const error = this.preparationError(views)
+    return error ? message(error) : ''
+  }
+
+  get selectionSaved(): boolean {
+    return Boolean(this.detail && this.draft
+      && (this.draft.view_mode ?? 'three') === (this.detail.draft.view_mode ?? 'three')
+      && (this.draft.view_mode !== 'four' || (this.draft.design_notes ?? '') === (this.detail.draft.design_notes ?? ''))
+      && this.views.every(view => (this.draft!.selected_views[view] ?? null) === (this.detail!.draft.selected_views[view] ?? null)))
+  }
+
   get traitsReviewed(): boolean {
-    return this.selectionSaved && Boolean(this.detail?.selection_fingerprint && this.draft?.traits.trim()
+    return this.completeViews && this.selectionSaved && Boolean(this.detail?.selection_fingerprint && this.draft?.traits.trim()
       && this.draft.traits_reviewed_fingerprint === this.detail.selection_fingerprint)
   }
 
@@ -160,6 +207,7 @@ export class CharacterWorkflowStore {
     const previous = this.draft
     const next = change(toJS(previous))
     const selectionChanged = JSON.stringify(previous.selected_views) !== JSON.stringify(next.selected_views)
+      || (previous.view_mode ?? 'three') !== (next.view_mode ?? 'three') || (previous.design_notes ?? '') !== (next.design_notes ?? '')
     const updated = { ...next, traits_reviewed_fingerprint: selectionChanged || next.traits !== previous.traits ? null : next.traits_reviewed_fingerprint }
     if (JSON.stringify(previous) === JSON.stringify(updated)) return
     this.draft = updated
@@ -200,7 +248,7 @@ export class CharacterWorkflowStore {
           try {
             const remote = await this.api.characterWorkflow(id, controller.signal)
             if (epoch !== this.epoch) return false
-            if (remote.name !== body.name.trim() || JSON.stringify(normalized(remote.draft)) !== JSON.stringify(normalized(body.draft))) throw error
+            if (remote.name !== body.name.trim() || JSON.stringify(normalized(workflowDraftPayload(remote.draft))) !== JSON.stringify(normalized(workflowDraftPayload(body.draft)))) throw error
             result = remote
           } catch {
             if (epoch === this.epoch) runInAction(() => { this.saveError = `${message(error)} 草稿尚未确认保存；请重试保存或重新载入。` })
@@ -240,7 +288,11 @@ export class CharacterWorkflowStore {
   }
 
   async prepare(views: WorkflowView[], base?: string): Promise<void> {
-    await this.begin('preparation', (operation) => ({ ...operation, views, ...(base ? { base_revision_id: base } : {}), instruction: views.length === 1 ? this.draft!.corrections[views[0]] : '' }))
+    await this.begin('preparation', (operation) => {
+      const error = this.preparationError(views)
+      if (error) throw error
+      return { ...operation, views, ...(base ? { base_revision_id: base } : {}), instruction: views.length === 1 ? this.draft!.corrections[views[0]] ?? '' : '' }
+    })
   }
 
   async requestAdvice(): Promise<void> { await this.begin('advice', value => value) }
@@ -252,6 +304,10 @@ export class CharacterWorkflowStore {
     this.acting = true; this.error = ''
     try {
       if (!await this.flush() || epoch !== this.epoch || !this.detail) return
+      if (kind !== 'preparation' && (!this.completeViews || !this.selectionSaved || !this.detail.selection_fingerprint)) {
+        runInAction(() => { this.error = '请先确认与当前正面和设计说明一致的全部视图。' })
+        return
+      }
       const operation = { operation_id: crypto.randomUUID(), expected_version: this.detail.version }
       runInAction(() => {
         this.pending = kind === 'preparation'
@@ -313,6 +369,10 @@ export class CharacterWorkflowStore {
     const epoch = this.epoch
     try {
       if (!await this.flush() || epoch !== this.epoch || !this.detail || !this.draft) return
+      if (!this.completeViews || !this.selectionSaved || !this.detail.selection_fingerprint) {
+        runInAction(() => { this.error = '请先确认与当前正面和设计说明一致的全部视图。' })
+        return
+      }
       const edit = this.edits
       const controller = new AbortController(); this.writeController = controller
       const result = await this.api.saveCharacterWorkflow(this.detail.id, {

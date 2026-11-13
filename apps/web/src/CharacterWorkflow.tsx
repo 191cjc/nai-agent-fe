@@ -12,10 +12,10 @@ import { defaultCharacterEntries } from './dataset-defaults'
 import { defaultCharacterStyles, characterStylePresets } from './style-presets'
 import { characterCategories, type CharacterMode } from './character-prompts'
 import { datasetItems, GPT_SIZES, NAI_SHAPE_SIZES, MAX_STYLE_POOL, MAX_TRAITS_LENGTH, type DatasetEntry } from './dataset-run'
-import { VIEW_LABELS, WORKFLOW_VIEWS, workflowActive, type WorkflowAdvice, type WorkflowDraft, type WorkflowProviderConfig, type WorkflowView } from './character-workflow-types'
+import { VIEW_LABELS, workflowActive, type WorkflowAdvice, type WorkflowDraft, type WorkflowProviderConfig, type WorkflowView } from './character-workflow-types'
 import type { CharacterWorkflowStore } from './character-workflow-store'
 
-const STEPS = ['三视图', '角色特征', '双训练集']
+const STEPS = ['角色视图', '角色特征', '双训练集']
 const STATUS = { queued: '等待执行', claimed: '执行中', succeeded: '已完成', failed: '失败' }
 const RUN_STATUS_ORDER = { running: 0, stopping: 1, stopped: 2, completed: 2 }
 const time = (value: number) => new Date(value * 1000).toLocaleString()
@@ -35,7 +35,7 @@ function providerDefaults(mode: CharacterMode, model?: string | null): WorkflowP
 }
 
 function draftDefaults(model?: string | null): WorkflowDraft {
-  return { source_reference_ids: [], selected_views: { front: null, side: null, back: null }, corrections: { front: '', side: '', back: '' },
+  return { view_mode: 'four', design_notes: '', source_reference_ids: [], selected_views: { front: null, side: null, back: null }, corrections: { front: '', side: '', back: '' },
     traits: '', translations: [], traits_reviewed_fingerprint: null, preparation: { width: 1024, height: 1536, quality: 'high' },
     gpt: providerDefaults('gpt', model), novelai: providerDefaults('precise') }
 }
@@ -75,17 +75,18 @@ function configError(config: WorkflowProviderConfig | null, mode: CharacterMode,
 
 const SelectedViews = observer(({ app }: { app: AppStore }) => {
   const store = app.characterWorkflows
-  return <div className="workflow-selected" aria-label="已确认的三视图">
-    {WORKFLOW_VIEWS.map(view => {
+  return <div className="workflow-selected" aria-label={`已确认的${store.viewLabel}`}>
+    {store.views.map(view => {
       const id = store.draft?.selected_views[view]
+      const issue = id ? store.viewIssue(view) : ''
       return <div key={view}><strong>{VIEW_LABELS[view]}</strong>{id
         ? <ReferenceThumb key={id} api={app.api} id={id} origin="workflow" label={`已确认${VIEW_LABELS[view]}`} />
-        : <span className="subtle">尚未确认</span>}</div>
+        : <span className="subtle">尚未确认</span>}{issue && <p className="alert">{issue}</p>}</div>
     })}
   </div>
 })
 
-const ViewCard = observer(({ app, view }: { app: AppStore; view: WorkflowView }) => {
+const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; view: WorkflowView; historical?: boolean }) => {
   const store = app.characterWorkflows
   const draft = store.draft!
   const selected = draft.selected_views[view]
@@ -93,18 +94,24 @@ const ViewCard = observer(({ app, view }: { app: AppStore; view: WorkflowView })
     .filter((item, index, all) => item.view === view && all.findIndex(other => other.id === item.id) === index)
     .sort((a, b) => b.created_at - a.created_at || b.id.localeCompare(a.id))
   const active = revisions.some(item => workflowActive(item.status))
+  const preparationIssue = historical ? '' : store.preparationIssue([view])
+  const selectedIssue = selected ? store.viewIssue(view) : ''
   return <section className="workflow-view-card" aria-label={`${VIEW_LABELS[view]}版本`}>
     <header><h3>{VIEW_LABELS[view]}</h3><span>{selected ? '已确认一个版本' : '尚未确认'}</span></header>
     {selected && <ReferenceThumb key={selected} api={app.api} id={selected} origin="workflow" label={`已确认${VIEW_LABELS[view]}`} />}
-    <label className="field"><span>调整说明（只影响此视图）</span><textarea value={draft.corrections[view]} rows={3} maxLength={2000}
+    {selectedIssue && <p className="alert">{selectedIssue}</p>}
+    {historical ? <p className="prompt-hint">升级前的侧面版本仍保存在这里，不参与当前四视图。</p> : <>
+    <label className="field"><span>调整说明（只影响此视图）</span><textarea value={draft.corrections[view] ?? ''} rows={3} maxLength={2000}
       placeholder="例如：保留原画风，调整发型或衣服细节"
       onChange={event => store.update(current => ({ ...current, corrections: { ...current.corrections, [view]: event.target.value } }))} /></label>
     <div className="experiment-config-actions">
-      <button className="secondary" type="button" disabled={store.actionLocked || active || !draft.source_reference_ids.length || !store.capabilities?.gpt_image}
+      <button className="secondary" type="button" disabled={store.actionLocked || active || Boolean(preparationIssue) || !draft.source_reference_ids.length || !store.capabilities?.gpt_image}
         onClick={() => void store.prepare([view])}><Sparkles size={14} aria-hidden="true" /> {revisions.length ? '重新生成（付费）' : '生成（付费）'}</button>
-      <button className="text-action" type="button" disabled={store.actionLocked || active || !selected || !draft.corrections[view].trim() || !store.capabilities?.gpt_image}
+      <button className="text-action" type="button" disabled={store.actionLocked || active || Boolean(preparationIssue) || !selected || !draft.corrections[view]?.trim() || !store.capabilities?.gpt_image}
         onClick={() => { if (selected) void store.prepare([view], selected) }}>基于确认版本回改（付费）</button>
     </div>
+    {preparationIssue && <p className="prompt-hint">{preparationIssue}</p>}
+    </>}
     {active && <p className="subtle" role="status">此视图正在排队或执行，可继续编辑其他步骤。</p>}
     <details className="workflow-versions" open={!selected}><summary>版本记录（{revisions.length}）</summary>
       {!revisions.length && <p className="subtle">生成结果会保存在这里，请手动确认一个版本。</p>}
@@ -112,8 +119,9 @@ const ViewCard = observer(({ app, view }: { app: AppStore; view: WorkflowView })
         {item.status === 'succeeded' && <ReferenceThumb api={app.api} id={item.id} origin="workflow" label={`${VIEW_LABELS[view]}候选 ${time(item.created_at)}`} />}
         <div><span className="subtle">{time(item.created_at)} · {STATUS[item.status]}{item.parent_revision_id ? ' · 回改' : ''}</span>
           {item.instruction && <p>{item.instruction}</p>}
+          {item.status === 'succeeded' && store.viewIssue(view, item) && <p className="prompt-hint">{store.viewIssue(view, item)}</p>}
           {item.error_code && <p className="alert">{item.error_code === 'outcome_unknown' ? '上次执行结果未知；需要新的明确操作才会重试。' : '本次未生成成功，可明确重新生成。'}</p>}
-          {item.status === 'succeeded' && <button type="button" className="text-action" disabled={store.acting || selected === item.id}
+          {!historical && item.status === 'succeeded' && <button type="button" className="text-action" disabled={store.acting || selected === item.id || Boolean(store.viewIssue(view, item))}
             onClick={() => store.update(current => ({ ...current, selected_views: { ...current.selected_views, [view]: item.id } }))}>
             <Check size={14} aria-hidden="true" /> {selected === item.id ? '已确认使用' : '确认使用此版本'}</button>}</div>
       </article>)}
@@ -124,22 +132,42 @@ const ViewCard = observer(({ app, view }: { app: AppStore; view: WorkflowView })
 const PreparationStep = observer(({ app }: { app: AppStore }) => {
   const store = app.characterWorkflows
   const draft = store.draft!
+  const four = draft.view_mode === 'four'
   const hasActive = store.detail?.active_revisions.some(item => workflowActive(item.status)) || store.revisions.some(item => workflowActive(item.status))
+  const remaining: WorkflowView[] = ['left', 'back', 'right']
+  const remainingIssue = four ? store.preparationIssue(remaining) : ''
+  const disabled = store.actionLocked || Boolean(hasActive) || !draft.source_reference_ids.length || !store.capabilities?.gpt_image
   return <>
-    <p className="prompt-hint">保留原始角色设计和画风，以直立、双臂水平展开的标准 T-pose 分别生成正面、纯侧面、背面三张独立全身图。生成与回改均使用标准姿势，每次操作都会保留记录，新结果需要手动确认。</p>
+    <p className="prompt-hint">{four
+      ? '准备正面、角色左侧、背面、角色右侧四张独立全身图。先生成并确认正面，再填写统一设计说明，最后生成另外三个方向。左右均以角色自身为准；远侧配饰可被遮挡，不应换侧或复制。'
+      : '此工作流保留原来的正面、侧面、背面三视图。可继续使用，也可升级为先确认正面、再生成左右及背面的四视图。'}</p>
+    <p className="prompt-hint">生成与回改均保留原画风，使用直立、双臂水平展开的标准 T-pose。每次操作保留记录，新结果需要手动确认。</p>
+    {!four && <div className="experiment-config-actions"><button type="button" className="secondary" disabled={store.actionLocked || Boolean(hasActive)}
+      onClick={() => store.update(current => ({ ...current, view_mode: 'four' }))}>升级为四视图</button><span className="prompt-hint">保留原正面、背面和侧面历史；升级后需补齐左右侧面，并让背面依据当前正面和设计说明重新生成或回改。</span></div>}
     <ReferencePicker api={app.api} selected={draft.source_reference_ids} pruneMissing={false} onChange={update => store.update(current => ({ ...current, source_reference_ids: update(current.source_reference_ids) }))} />
     <div className="experiment-range-fields">
-      <label className="field"><span>三视图输出尺寸</span><select value={`${draft.preparation.width}x${draft.preparation.height}`}
+      <label className="field"><span>视图输出尺寸</span><select value={`${draft.preparation.width}x${draft.preparation.height}`}
         onChange={event => { const [width, height] = event.target.value.split('x').map(Number); store.update(current => ({ ...current, preparation: { ...current.preparation, width, height } })) }}>
         {Object.values(GPT_SIZES).map(size => <option key={size.label} value={`${size.width}x${size.height}`}>{size.label}</option>)}
       </select></label>
-      <label className="field"><span>三视图质量</span><select value={draft.preparation.quality} onChange={event => store.update(current => ({ ...current, preparation: { ...current.preparation, quality: event.target.value as WorkflowDraft['preparation']['quality'] } }))}>
+      <label className="field"><span>视图质量</span><select value={draft.preparation.quality} onChange={event => store.update(current => ({ ...current, preparation: { ...current.preparation, quality: event.target.value as WorkflowDraft['preparation']['quality'] } }))}>
         <option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>
     </div>
-    <button className="primary" type="button" disabled={store.actionLocked || hasActive || !draft.source_reference_ids.length || !store.capabilities?.gpt_image}
-      onClick={() => void store.prepare([...WORKFLOW_VIEWS])}><Sparkles size={15} aria-hidden="true" /> 生成三张独立视图（3 次付费请求）</button>
+    {four ? <>
+      <button className="primary" type="button" disabled={disabled} onClick={() => void store.prepare(['front'])}><Sparkles size={15} aria-hidden="true" /> 生成正面（1 次付费请求）</button>
+      <p className="prompt-hint">在正面版本记录中确认满意的版本，再进行下一项。后续方向始终参考该确认版本及原图。</p>
+      <label className="field"><span>统一设计说明（以角色自身左右为准）</span><textarea rows={4} maxLength={4000} value={draft.design_notes ?? ''}
+        placeholder="请注明配饰位于角色自身哪一侧、服装前后长度与层次，以及应被遮挡的细节；未明确的背面结构请先确认。"
+        onChange={event => store.update(current => ({ ...current, design_notes: event.target.value }))} /></label>
+      <p className="prompt-hint">此说明会完整保存，并用于后续各方向及回改。更换确认正面或修改说明后，旧视图仍保留，但需重新生成或回改至一致才能进入角色特征和训练集。</p>
+      <button className="primary" type="button" disabled={disabled || Boolean(remainingIssue)}
+        onClick={() => void store.prepare(remaining)}><Sparkles size={15} aria-hidden="true" /> 生成左侧、背面、右侧（3 次付费请求）</button>
+      {remainingIssue && <p className="prompt-hint">{remainingIssue}</p>}
+    </> : <button className="primary" type="button" disabled={disabled}
+      onClick={() => void store.prepare([...store.views])}><Sparkles size={15} aria-hidden="true" /> 生成三张独立视图（3 次付费请求）</button>}
     {store.capabilities && !store.capabilities.gpt_image && <p className="alert">GPT 生图尚未配置。</p>}
-    <div className="workflow-views">{WORKFLOW_VIEWS.map(view => <ViewCard key={view} app={app} view={view} />)}</div>
+    <div className="workflow-views">{store.views.map(view => <ViewCard key={view} app={app} view={view} />)}</div>
+    {four && <details className="workflow-versions"><summary>升级前的侧面历史</summary><ViewCard app={app} view="side" historical /></details>}
     {store.revisionsNext !== null && <button className="text-action" type="button" disabled={store.moreLoading} onClick={() => void store.loadMore('revisions')}>加载更早的视图版本</button>}
   </>
 })
@@ -181,13 +209,13 @@ const TraitsStep = observer(({ app }: { app: AppStore }) => {
       placeholder="保留角色身份、发型、眼睛、服装等特征，动作与画风放在各自内容库和画风池"
       onChange={event => store.update(current => ({ ...current, traits: event.target.value, translations: [] }))} /></label>
     {draft.translations.length > 0 && <div className="trait-translations"><strong>已保存的中文对照</strong><dl>{draft.translations.map((entry, index) => <div key={index}><dt>{entry.tag}</dt><dd>{entry.translation}</dd></div>)}</dl></div>}
-    <p className={store.traitsReviewed ? 'experiment-note' : 'prompt-hint'}>{store.traitsReviewed ? '当前三视图和角色特征已确认。' : '视图或特征更改后，需要明确检查并确认；手动文字会保留。'}</p>
+    <p className={store.traitsReviewed ? 'experiment-note' : 'prompt-hint'}>{store.traitsReviewed ? `当前${store.viewLabel}和角色特征已确认。` : '视图、设计说明或特征更改后，需要明确检查并确认；手动文字会保留。'}</p>
     <div className="experiment-config-actions">
       <button className="primary" type="button" disabled={store.actionLocked || !store.completeViews || !store.capabilities?.trait_advice || store.advice.some(item => workflowActive(item.status))}
-        onClick={() => void store.requestAdvice()}><Sparkles size={14} aria-hidden="true" /> 根据确认三视图获取建议（付费）</button>
+        onClick={() => void store.requestAdvice()}><Sparkles size={14} aria-hidden="true" /> 根据确认视图获取建议（付费）</button>
       <button className="secondary" type="button" disabled={store.actionLocked || !store.completeViews || !draft.traits.trim() || store.traitsReviewed} onClick={() => void store.reviewTraits()}><Check size={14} aria-hidden="true" /> 已检查，确认当前特征</button>
     </div>
-    <p className="prompt-hint">建议会把确认的三视图与当前特征交给已配置的 AI 服务。只在点击时请求，结果不会自动替换手动文字。</p>
+    <p className="prompt-hint">建议会把当前模式下全部确认视图与当前特征交给已配置的 AI 服务。只在点击时请求，结果不会自动替换手动文字。</p>
     {store.capabilities && !store.capabilities.trait_advice && <p className="subtle">AI 图片建议未配置，可直接手动编辑并确认特征。</p>}
     <div className="workflow-advice-history">{store.advice.map(item => <AdviceResult key={`${item.id}:${item.status}`} app={app} item={item} />)}</div>
     {store.adviceNext !== null && <button className="text-action" type="button" disabled={store.moreLoading} onClick={() => void store.loadMore('advice')}>加载更早的建议</button>}
@@ -280,9 +308,9 @@ const DatasetStep = observer(({ app }: { app: AppStore }) => {
   return <>
     <SelectedViews app={app} />
     <p className="workflow-traits"><strong>共用角色特征：</strong>{draft.traits || '尚未填写'}</p>
-    {!store.traitsReviewed && <p className="alert">请在第二步检查并确认当前三视图的角色特征。</p>}
+    {!store.traitsReviewed && <p className="alert">请在第二步检查并确认当前{store.viewLabel}的角色特征。</p>}
     <div className="workflow-providers"><ProviderEditor app={app} branch="gpt" /><ProviderEditor app={app} branch="novelai" /></div>
-    <p className="prompt-hint">一次操作会保存同一份三视图与角色特征，接受 GPT 和 NovelAI 两个关联任务。现有队列可能延后执行；两条分支各自继续、失败或停止。之后修改本工作流不会改变已启动的训练集。</p>
+    <p className="prompt-hint">一次操作会保存同一份{store.viewLabel}与角色特征，接受 GPT 和 NovelAI 两个关联任务。现有队列可能延后执行；两条分支各自继续、失败或停止。之后修改本工作流不会改变已启动的训练集。</p>
     <button className="primary" type="button" disabled={store.actionLocked || !store.traitsReviewed || !store.completeViews || Boolean(invalid) || !store.capabilities?.gpt_image || !store.capabilities.novelai_images}
       onClick={() => void store.launch()}><Layers size={15} aria-hidden="true" /> 同时创建 GPT 与 NovelAI 训练集（付费）</button>
     {store.capabilities && (!store.capabilities.gpt_image || !store.capabilities.novelai_images) && <p className="alert">双训练集需要同时配置 GPT 与 NovelAI 生图服务。</p>}
@@ -334,7 +362,7 @@ export const CharacterWorkflow = observer(({ app }: { app: AppStore }) => {
             {store.step === 0 ? <PreparationStep key={store.detail.id} app={app} /> : store.step === 1 ? <TraitsStep key={store.detail.id} app={app} /> : <DatasetStep key={store.detail.id} app={app} />}
           </fieldset>
           <footer className="workflow-step-footer"><button type="button" className="secondary" disabled={store.step === 0} onClick={() => { store.step -= 1 }}>上一步</button><button type="button" className="secondary" disabled={store.step === 2} onClick={() => { store.step += 1 }}>下一步</button></footer>
-        </> : !store.loading && <div className="workflow-empty"><Sparkles size={28} aria-hidden="true" /><p>创建或打开一个角色，依次准备三视图、确认特征并启动两套训练集。</p></div>}
+        </> : !store.loading && <div className="workflow-empty"><Sparkles size={28} aria-hidden="true" /><p>创建或打开一个角色，依次准备四视图、确认特征并启动两套训练集。已有三视图工作流可继续打开使用。</p></div>}
       </div></div>
       <footer className="snapshot-dialog-footer"><span className="prompt-hint">关闭仅离开界面，服务器继续执行。生成和建议只由明确按钮触发。</span><button className="secondary" type="button" onClick={store.close}>关闭</button></footer>
     </div>

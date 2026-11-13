@@ -1,6 +1,6 @@
 """Authenticated workflow routes; construction performs no storage or provider work."""
 
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, Query, Response
@@ -10,6 +10,7 @@ from .character_workflows import (
     LaunchPage,
     PreparationAccepted,
     RevisionPage,
+    View,
     WorkflowAdvice,
     WorkflowCreate,
     WorkflowDetail,
@@ -102,7 +103,7 @@ def register_workflow_routes(
         user: Annotated[object, Depends(require_user)],
         limit: int = Query(20, ge=1, le=100),
         offset: int = Query(0, ge=0, le=9_007_199_254_740_991),
-        view: Literal["front", "side", "back"] | None = None,
+        view: View | None = None,
     ):
         return store.revisions(user.id, str(workflow_id), limit=limit, offset=offset, view=view)
 

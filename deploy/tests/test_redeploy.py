@@ -128,7 +128,7 @@ class PrivacyAndFilesystemTests(SyntheticTest):
     def database(self):
         path = self.root / "synthetic.sqlite3"
         with contextlib.closing(sqlite3.connect(path)) as connection:
-            connection.execute("PRAGMA user_version=16")
+            connection.execute("PRAGMA user_version=17")
             for table in redeploy.ACTIVE_QUERIES:
                 connection.execute(
                     f"CREATE TABLE {table}(status TEXT, private_payload TEXT)"

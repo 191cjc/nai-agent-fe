@@ -85,16 +85,26 @@ class ReferenceImageUse(BaseModel):
 
 
 class PreparationPurpose(BaseModel):
-    """Server-owned, frozen preparation input; a base may supplement four originals."""
+    """Frozen originals, an optional confirmed front, and a correction base."""
 
     model_config = ConfigDict(extra="forbid")
     workflow_id: UUID
     revision_id: UUID
-    view: Literal["front", "side", "back"]
+    view: Literal["front", "left", "back", "right", "side"]
     source_references: list[ReferenceImageUse] = Field(min_length=1, max_length=4)
     base_reference: ReferenceImageUse | None = None
+    front_reference: ReferenceImageUse | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    design_notes: str = Field(default="", max_length=4000, exclude_if=lambda value: not value)
     quality: Literal["low", "medium", "high"] = "high"
     instruction: str = Field(default="", max_length=2000)
+
+    @property
+    def attachments(self) -> list[ReferenceImageUse]:
+        return self.source_references + (
+            [self.front_reference] if self.front_reference else []
+        ) + ([self.base_reference] if self.base_reference else [])
 
 
 class ReferenceUse(BaseModel):
@@ -1479,11 +1489,7 @@ class GenerationManager:
 
                 if parameters.reference is not None or parameters.preparation is not None:
                     preparation = parameters.preparation
-                    pinned = (
-                        preparation.source_references + (
-                            [preparation.base_reference] if preparation.base_reference else []
-                        ) if preparation else parameters.reference.images
-                    )
+                    pinned = preparation.attachments if preparation else parameters.reference.images
                     from .workflow_references import PinnedReferenceResolver
                     resolver = PinnedReferenceResolver(self.store.database, self.cache)
                     references = [

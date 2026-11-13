@@ -28,7 +28,7 @@ generated image bytes to it.
   directories or change the process-wide umask.
 - Admin migrations run before API readiness. DB schema lives in the ordered SQL
   files under `migrations/`, from `0001_auth.sql` through
-  `0016_character_workflows.sql`, with `PRAGMA user_version` and transactional scripts.
+  `0017_four_view_workflows.sql`, with `PRAGMA user_version` and transactional scripts.
   Store job parameters, effective
   seed, timestamps and outcome, including optional experiment metadata in
   settings_json. Durable compact run/cursor/seed/Stop state uses the schema3 run table; see
@@ -109,3 +109,15 @@ generated image bytes to it.
 - Correct: create the DB with exclusive restrictive mode, tighten existing
   DB/WAL/SHM before migration, and use SQLite's online backup API into an
   exclusively created file.
+
+## Four-view workflow preservation (schema17)
+
+Migration17 rebuilds only the workflow revision view constraint to accept
+`front,left,back,right` plus legacy `side`. Preserve explicit rowids, every
+existing column value, foreign keys, unique indexes and history/queue ordering.
+Existing workflow/job JSON is not rewritten: absent view mode remains legacy
+three mode, and newly optional empty fields stay omitted in canonical payloads
+so old operation identities can still reconcile after upgrade. Verify with
+synthetic schema16 rows, dependency records and retry operations, including
+repeated migration and foreign-key checks. No real records are read for format
+discovery or testing. Once schema17 has committed, keep its compatible API.

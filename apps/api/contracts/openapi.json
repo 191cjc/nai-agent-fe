@@ -2265,9 +2265,25 @@
       },
       "PreparationPurpose": {
         "additionalProperties": false,
-        "description": "Server-owned, frozen preparation input; a base may supplement four originals.",
+        "description": "Frozen originals, an optional confirmed front, and a correction base.",
         "properties": {
           "base_reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceImageUse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "design_notes": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Design Notes",
+            "type": "string"
+          },
+          "front_reference": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ReferenceImageUse"
@@ -2310,8 +2326,10 @@
           "view": {
             "enum": [
               "front",
-              "side",
-              "back"
+              "left",
+              "back",
+              "right",
+              "side"
             ],
             "title": "View",
             "type": "string"
@@ -4318,6 +4336,18 @@
             "title": "Front",
             "type": "string"
           },
+          "left": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Left",
+            "type": "string"
+          },
+          "right": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Right",
+            "type": "string"
+          },
           "side": {
             "default": "",
             "maxLength": 2000,
@@ -4425,6 +4455,12 @@
           "corrections": {
             "$ref": "#/components/schemas/WorkflowCorrections"
           },
+          "design_notes": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Design Notes",
+            "type": "string"
+          },
           "gpt": {
             "anyOf": [
               {
@@ -4485,6 +4521,15 @@
             "maxItems": 100,
             "title": "Translations",
             "type": "array"
+          },
+          "view_mode": {
+            "default": "three",
+            "enum": [
+              "three",
+              "four"
+            ],
+            "title": "View Mode",
+            "type": "string"
           }
         },
         "title": "WorkflowDraft",
@@ -4757,8 +4802,10 @@
             "items": {
               "enum": [
                 "front",
-                "side",
-                "back"
+                "left",
+                "back",
+                "right",
+                "side"
               ],
               "type": "string"
             },
@@ -4899,6 +4946,11 @@
             "title": "Created At",
             "type": "integer"
           },
+          "design_notes": {
+            "default": "",
+            "title": "Design Notes",
+            "type": "string"
+          },
           "error_code": {
             "anyOf": [
               {
@@ -4909,6 +4961,16 @@
               }
             ],
             "title": "Error Code"
+          },
+          "front_reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceImageUse"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "id": {
             "title": "Id",
@@ -5001,8 +5063,10 @@
           "view": {
             "enum": [
               "front",
-              "side",
-              "back"
+              "left",
+              "back",
+              "right",
+              "side"
             ],
             "title": "View",
             "type": "string"
@@ -5100,6 +5164,30 @@
               }
             ],
             "title": "Front"
+          },
+          "left": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left"
+          },
+          "right": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Right"
           },
           "side": {
             "anyOf": [
@@ -6996,8 +7084,10 @@
                 {
                   "enum": [
                     "front",
-                    "side",
-                    "back"
+                    "left",
+                    "back",
+                    "right",
+                    "side"
                   ],
                   "type": "string"
                 },

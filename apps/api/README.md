@@ -222,11 +222,15 @@ interrupted group. One active run per owner; logout detaches observation only.
 Run the explicit migration before readiness and keep this API after any web
 fallback. Restore drills must disable copied active runs and all providers.
 
-Saved character LoRA workflows require schema16
-(`0016_character_workflows.sql`) before readiness. `/api/character-workflows`
-provides owner-private named drafts, independent GPT front/side/back revision
-operations, persisted explicit bilingual trait advice and atomic GPT/NovelAI
-Precise dataset pairs. Draft writes use expected versions; paid operations use
+Saved character LoRA workflows require schema17
+(`0017_four_view_workflows.sql`) before readiness. `/api/character-workflows`
+provides owner-private named drafts, independent GPT front/left/back/right
+revision operations, persisted explicit bilingual trait advice and atomic
+GPT/NovelAI Precise dataset pairs. New browser drafts first confirm the front
+and unified design notes, then explicitly generate the other three views with
+a frozen front reference and notes. Changing either leaves history intact but
+requires compatible dependent views before advice/launch. Existing three-view
+workflows and side histories remain usable until explicitly upgraded. Draft writes use expected versions; paid operations use
 stable client operation ids for reconciliation. Preparation shares the bounded
 GPT executor and retained generation store. Claimed uncertain operations are
 never automatically replayed. Workflow references are pinned by revision/digest;

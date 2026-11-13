@@ -402,3 +402,16 @@ production service startup or real provider availability.
 - Correct: host Nginx serves only built web assets and proxies API paths to
   a loopback systemd service; keep the pinned CLI beside API source; use
   `novelai-admin backup` and a fresh private restore directory.
+
+## Consistent Four-view Workflow Rollout (Schema17)
+
+- Publish the schema17-compatible API before the four-view browser. Migration17
+  preserves workflow revisions and history while allowing explicit left/right
+  views. Keep old three-mode workflows and frozen datasets usable.
+- The redeployer accepts schema17 status metadata with the same owner/status-only
+  idle gates. Preserve private backup, configuration, row-count and retained-media
+  checksum checks. Do not inspect private prompts, payloads or images.
+- After new API startup/migration is attempted, retain its pointer/state and use
+  a forward fix even if Web validation fails; no automatic API downgrade or
+  database restore. Four-view notes/anchors must never be silently discarded by
+  falling back to a three-view API.

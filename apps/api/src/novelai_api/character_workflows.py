@@ -34,9 +34,11 @@ from .recipe_style import StyleEdits
 from .style_experiments import ReferenceMissing, RunConflict, RunState, RunStore
 from .workflow_references import PinnedReferenceResolver, reference_exists
 
-View = Literal["front", "side", "back"]
+View = Literal["front", "left", "back", "right", "side"]
 OperationStatus = Literal["queued", "claimed", "succeeded", "failed"]
-VIEWS = ("front", "side", "back")
+VIEWS = ("front", "left", "back", "right", "side")
+LEGACY_VIEWS = ("front", "side", "back")
+FOUR_VIEWS = ("front", "left", "back", "right")
 
 
 def canonical(value) -> str:
@@ -61,6 +63,8 @@ class WorkflowSelections(BaseModel):
     front: UUID | None = None
     side: UUID | None = None
     back: UUID | None = None
+    left: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
+    right: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class WorkflowCorrections(BaseModel):
@@ -68,6 +72,8 @@ class WorkflowCorrections(BaseModel):
     front: str = Field(default="", max_length=2000)
     side: str = Field(default="", max_length=2000)
     back: str = Field(default="", max_length=2000)
+    left: str = Field(default="", max_length=2000, exclude_if=lambda value: not value)
+    right: str = Field(default="", max_length=2000, exclude_if=lambda value: not value)
 
 
 class PreparationSettings(BaseModel):
@@ -131,6 +137,10 @@ class WorkflowProviderConfig(BaseModel):
 
 class WorkflowDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    view_mode: Literal["three", "four"] = Field(
+        default="three", exclude_if=lambda value: value == "three",
+    )
+    design_notes: str = Field(default="", max_length=4000, exclude_if=lambda value: not value)
     source_reference_ids: list[UUID] = Field(default_factory=list, max_length=4)
     selected_views: WorkflowSelections = Field(default_factory=WorkflowSelections)
     corrections: WorkflowCorrections = Field(default_factory=WorkflowCorrections)
@@ -148,6 +158,10 @@ class WorkflowDraft(BaseModel):
         if len(canonical(self)) > 12 * 1024 * 1024:
             raise ValueError("Workflow draft exceeds budget")
         return self
+
+    @property
+    def required_views(self) -> tuple[str, ...]:
+        return FOUR_VIEWS if self.view_mode == "four" else LEGACY_VIEWS
 
 
 class WorkflowCreate(BaseModel):
@@ -196,6 +210,8 @@ class WorkflowRevision(BaseModel):
     job_id: str | None
     instruction: str
     source_references: list[ReferenceImageUse]
+    front_reference: ReferenceImageUse | None = None
+    design_notes: str = ""
     sha256: str | None
     error_code: str | None
     created_at: int
@@ -307,6 +323,8 @@ class WorkflowStore:
             **fields,
             instruction=frozen["instruction"],
             source_references=frozen["source_references"],
+            front_reference=frozen.get("front_reference"),
+            design_notes=frozen.get("design_notes", ""),
             image_url=f"/api/character-workflow-references/{row['id']}/image" if success else None,
             thumbnail_url=(
                 f"/api/character-workflow-references/{row['id']}/thumbnail" if success else None
@@ -315,7 +333,7 @@ class WorkflowStore:
 
     def selections(self, connection, user_id, workflow_id, draft):
         selected = []
-        for view in VIEWS:
+        for view in draft.required_views:
             revision_id = getattr(draft.selected_views, view)
             if revision_id is None:
                 continue
@@ -328,11 +346,19 @@ class WorkflowStore:
                 fail(422, "workflow_view_invalid", "Select a successful revision for each view")
             selected.append(self.revision(row))
         fingerprint = None
-        if len(selected) == 3:
+        if len(selected) == len(draft.required_views):
+            view_ids = [{"id": r.id, "sha256": r.sha256, "view": r.view} for r in selected]
+            if draft.view_mode == "four":
+                front = selected[0]
+                anchor = ReferenceImageUse(id=front.id, sha256=front.sha256, origin="workflow")
+                if not draft.design_notes.strip() or any(
+                    r.front_reference != anchor or r.design_notes != draft.design_notes
+                    for r in selected[1:]
+                ):
+                    return selected, None
+                view_ids = {"views": view_ids, "design_notes": draft.design_notes}
             fingerprint = hashlib.sha256(
-                canonical(
-                    [{"id": r.id, "sha256": r.sha256, "view": r.view} for r in selected]
-                ).encode()
+                canonical(view_ids).encode()
             ).hexdigest()
         return selected, fingerprint
 
@@ -341,7 +367,7 @@ class WorkflowStore:
         selected, fingerprint = self.selections(connection, user_id, row["id"], draft)
         active = connection.execute(
             "SELECT * FROM character_workflow_revisions WHERE user_id = ? AND workflow_id = ? "
-            "AND status IN ('queued','claimed') ORDER BY created_at,id LIMIT 3",
+            "AND status IN ('queued','claimed') ORDER BY created_at,id LIMIT 5",
             (user_id, row["id"]),
         ).fetchall()
         return WorkflowDetail(
@@ -434,12 +460,15 @@ class WorkflowStore:
                 fail(422, "validation_error", "Workflow name cannot be blank")
             old = WorkflowDraft.model_validate_json(row["draft_json"])
             draft = payload.draft.model_copy(deep=True)
+            if old.view_mode == "four" and draft.view_mode != "four":
+                fail(422, "workflow_view_invalid", "A four-view workflow cannot be downgraded")
             selected, fingerprint = self.selections(connection, user_id, workflow_id, draft)
             sources = self._sources(connection, user_id, draft)
             # A client cannot forge the server's review marker or carry it across edited tags.
             draft.traits_reviewed_fingerprint = (
                 old.traits_reviewed_fingerprint
-                if (draft.selected_views == old.selected_views and draft.traits == old.traits)
+                if (draft.selected_views == old.selected_views and draft.traits == old.traits
+                    and draft.design_notes == old.design_notes and draft.view_mode == old.view_mode)
                 else None
             )
             if payload.apply_advice_id:
@@ -455,7 +484,7 @@ class WorkflowStore:
                 draft.traits_reviewed_fingerprint = fingerprint
             if payload.acknowledge_traits:
                 if fingerprint is None or not draft.traits.strip():
-                    fail(422, "workflow_traits_unreviewed", "Select three views and review traits")
+                    fail(422, "workflow_traits_unreviewed", "Confirm consistent views and traits")
                 draft.traits_reviewed_fingerprint = fingerprint
             self._dependencies(
                 connection,
@@ -523,6 +552,26 @@ class WorkflowStore:
                 fail(503, "gpt_image_unavailable", "GPT image generation is not configured")
             row = self.own(connection, user_id, workflow_id, payload.expected_version)
             draft = WorkflowDraft.model_validate_json(row["draft_json"])
+            if any(view not in draft.required_views for view in payload.views):
+                fail(422, "workflow_view_invalid", "View does not belong to this workflow mode")
+            front = None
+            if draft.view_mode == "four":
+                if "front" in payload.views and len(payload.views) != 1:
+                    fail(422, "workflow_view_invalid", "Confirm the front before other views")
+                if "front" not in payload.views:
+                    front_row = connection.execute(
+                        "SELECT id,sha256 FROM character_workflow_revisions WHERE user_id = ? "
+                        "AND workflow_id = ? AND id = ? AND view = 'front' "
+                        "AND status = 'succeeded'",
+                        (user_id, workflow_id, str(draft.selected_views.front)),
+                    ).fetchone()
+                    if front_row is None:
+                        fail(422, "workflow_front_required", "Confirm a successful front view")
+                    front = ReferenceImageUse(**dict(front_row), origin="workflow")
+                    if self.resolver.read(user_id, front) is None:
+                        fail(422, "workflow_front_required", "Confirmed front is unavailable")
+                    if not draft.design_notes.strip():
+                        fail(422, "workflow_design_notes_required", "Confirm shared design notes")
             sources = self._sources(connection, user_id, draft)
             if not sources:
                 fail(422, "reference_not_found", "Choose at least one original reference")
@@ -538,7 +587,10 @@ class WorkflowStore:
                 base = ReferenceImageUse(
                     id=base_row["id"], sha256=base_row["sha256"], origin="workflow"
                 )
-            self._dependencies(connection, user_id, workflow_id, sources + ([base] if base else []))
+            self._dependencies(
+                connection, user_id, workflow_id,
+                sources + ([front] if front else []) + ([base] if base else []),
+            )
             revisions = []
             for view in payload.views:
                 if connection.execute(
@@ -556,6 +608,8 @@ class WorkflowStore:
                     "base_reference": base.model_dump(mode="json") if base else None,
                     "instruction": payload.instruction,
                     "quality": draft.preparation.quality,
+                    **({"front_reference": front.model_dump(mode="json")} if front else {}),
+                    **({"design_notes": draft.design_notes} if draft.design_notes else {}),
                 }
                 parameters = GenerationRequest(
                     positive_prompt="Character reference preparation",
@@ -648,7 +702,7 @@ class WorkflowStore:
             draft = WorkflowDraft.model_validate_json(row["draft_json"])
             selected, fingerprint = self.selections(connection, user_id, workflow_id, draft)
             if fingerprint is None:
-                fail(422, "workflow_views_incomplete", "Confirm front, side and back views")
+                fail(422, "workflow_views_incomplete", "Confirm all consistent workflow views")
             if connection.execute(
                 "SELECT 1 FROM character_workflow_advice WHERE user_id = ? AND workflow_id = ? "
                 "AND status IN ('queued','claimed')",
@@ -754,7 +808,7 @@ class WorkflowStore:
             fail(409, "workflow_version_conflict", "Workflow changed; reload before launching")
         draft, fingerprint = detail.draft, detail.selection_fingerprint
         if fingerprint is None:
-            fail(422, "workflow_views_incomplete", "Confirm front, side and back views")
+            fail(422, "workflow_views_incomplete", "Confirm all consistent workflow views")
         if not draft.traits.strip() or draft.traits_reviewed_fingerprint != fingerprint:
             fail(422, "workflow_traits_unreviewed", "Review traits against selected views")
         refs = [

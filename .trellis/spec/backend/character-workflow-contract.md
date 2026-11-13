@@ -30,17 +30,27 @@ Origin. All reads are private/no-store. Route paths below exclude the web base.
 
 Collections use `{items, next_offset}`, default `limit=20`, bounds 1..100.
 Draft versions are integers. Operation identities are client-generated UUIDs.
-Timestamps use epoch seconds. Migration 16 adds owner-scoped workflow, revision,
-advice, launch and media dependency records; bytes remain outside SQLite.
+Timestamps use epoch seconds. Migration16 adds owner-scoped workflow, revision,
+advice, launch and media dependency records; migration17 extends revision views
+with `left` and `right`, retaining legacy `side` rows and every existing value.
+Bytes remain outside SQLite.
 
 ## 3. Contracts
 
 ### Draft and explicit actions
 
 The saved draft contains `source_reference_ids` (0..4 while drafting),
-`selected_views` and `corrections` keyed by `front`, `side`, `back`, editable
-`traits` and `translations`, `traits_reviewed_fingerprint`, preparation image
-settings, and independent `gpt` / `novelai` provider configurations. Draft traits
+`view_mode`, `selected_views`, per-view `corrections`, unified `design_notes`
+(up to 4000 characters), editable `traits` and `translations`,
+`traits_reviewed_fingerprint`, preparation image settings, and independent
+`gpt` / `novelai` provider configurations. New browser drafts explicitly use
+`view_mode=four`, with required order `front,left,back,right`. Missing mode
+means the existing `three` order `front,side,back`. The default three mode,
+empty notes, absent left/right selections and empty left/right corrections
+are omitted during serialization, preserving legacy canonical operation retry
+identities. Existing three-view workflows require an explicit upgrade; keep
+their historical `side` selection/corrections and never silently relabel it
+as `left`. Four-mode workflows cannot be saved back as three mode. Draft traits
 may be blank; launch traits must be nonblank. Provider configurations reuse
 `GenerationRequest`, existing dataset items and 1..12 styles. Initial defaults
 come from the existing web factories, not duplicated prompt strings.
@@ -56,8 +66,9 @@ While editing an empty first style, the browser may retain the last valid
 style pool remains authoritative; launch stays invalid until every style is
 nonblank and the first style is synchronized with the parameter snapshot.
 
-Detail responses add `selection_fingerprint`, up to three selected revisions
-and up to three active revisions. Saves compare `expected_version`; a stale
+Detail responses add `selection_fingerprint`, up to four required selected
+revisions and active revision summaries; historical legacy-side operations
+remain accessible through revision history. Saves compare `expected_version`; a stale
 tab cannot overwrite the newer draft. The client serializes debounced saves
 and waits for acknowledgment before paid actions. Opening, polling, navigation
 and reconnection submit no paid work. Closing the dialog does not stop work.
@@ -65,7 +76,11 @@ and reconnection submit no paid work. Closing the dialog does not stop work.
 ### Preparation and media
 
 Each view is a separate one-image GPT operation preserving original design
-and art style, with full-body front/side/back framing. New browser drafts use
+and art style. Four-view preparation first generates one front image. The user
+explicitly confirms a successful retained front revision and writes unified
+design notes before requesting any subset of left/back/right. A front request
+cannot be mixed with these dependent views. Legacy three mode retains its
+existing batch behavior. New browser drafts use
 `preparation.quality = 'high'`, matching both backend preparation defaults.
 Saved explicit quality choices remain authoritative; opening an existing
 workflow must not silently replace its settings.
@@ -75,20 +90,39 @@ held horizontally at shoulder height, straight legs and planted feet. Source
 images identify the character and rendering style; their action, expression,
 gaze, camera and composition do not determine the reference pose. Use neutral
 expression, plain background, even lighting and orthographic views: direct
-front, pure 90-degree profile facing image-left, and direct back without
-looking over the shoulder. A side view may naturally overlap the arms; do not
+front, pure 90-degree character-left profile facing image-left, character-right
+profile facing image-right, and direct back without looking over the shoulder.
+`side` retains the old image-left profile for legacy operations. A side view may naturally overlap the arms; do not
 twist the body to expose them. Keep head, hands and feet inside the image with
 clear margins. Worn accessories retain their design; handheld props must not
 force an action pose or obscure the character silhouette.
 
-Corrections attach the chosen base revision and original references, but still
+Use character anatomical left/right consistently across rotations: accessories
+retain attachment side, without mirroring, duplication or relocation merely
+to make them visible. Far-side details may be occluded. A ring/band may wrap
+around a limb while a front-mounted ornament remains on its front. Preserve
+reference-established garment attachment points, front/back hem lengths and
+layers; never copy a front opening onto the rear or invent symmetric details.
+These are general constraints, not a hardcoded character design. Pure profiles
+project T-pose arms into/out of the image; overlapping/hidden hands are valid.
+
+Each dependent four-mode operation freezes `front_reference` and `design_notes`.
+Attachment order is original references (1..4), confirmed front when present,
+then correction base when present (at most 6 images). One preparation projection
+owns that order for both manager resolution and GPT multipart recording. The
+confirmed front establishes identity and attachment layout; its camera is not
+copied into another view. Notes identify user-confirmed structural constraints.
+Dependencies protect originals, front and correction base against generic purge.
+
+Corrections attach the chosen base revision and original references, plus the
+confirmed front for dependent four-mode views, but still
 enforce the canonical pose and requested view even when the base is incorrectly
 posed. Appearance corrections must not override these reference constraints.
 These instructions belong only to `preparation_prompt`; ordinary GPT dataset
 generation continues to follow each requested scene and pose.
 
-Initial batch acceptance inserts
-all requested revision records atomically. At most one unfinished preparation
+Batch acceptance inserts all requested revision records atomically, only
+after mode/front/notes validation and retained reference checks. At most one unfinished preparation
 exists per workflow/view. Same operation identity/input returns the original
 attempts; changed input conflicts. Results never auto-select themselves.
 
@@ -119,9 +153,15 @@ results in private workflow storage. General `/api/advice` and library
 bounded image-capable runner and strict bilingual result validator; persist no
 SDK conversation/thread or temporary workspace.
 
-Advice freezes the selected trio fingerprint. It never mutates draft text on
-completion. Explicit `apply_advice_id` must match the current trio; old results
-remain visible in history. Changing the trio retains text and clears review.
+Advice freezes the active required-view fingerprint. Legacy trio fingerprints
+remain byte-identical. Four-view readiness requires all four successful
+revisions, each non-front revision bound to the selected front ID/digest/origin
+and exact unified notes. Four-mode fingerprints include the notes. Changing
+front, notes or mode preserves history/selected IDs but clears trait review
+and makes dependent selections stale until compatible revisions are chosen
+or explicitly regenerated. Incomplete/stale drafts remain saveable. It never mutates draft text on
+completion. Explicit `apply_advice_id` must match the current view set; old results
+remain visible in history. Changing the view set retains text and clears review.
 `acknowledge_traits: true` explicitly reviews current nonblank manual text;
 it requires no provider call. Claimed advice interrupted by restart records
 `outcome_unknown`, without automatic retry.
@@ -129,11 +169,13 @@ it requires no provider call. Claimed advice interrupted by restart records
 ### Atomic dataset pair
 
 The server builds both dataset definitions from the acknowledged draft. Check
-the selected successful trio, reviewed traits, both provider configurations,
+the coherent selected required views, reviewed traits, both provider configurations,
 NovelAI V4.5 Precise restrictions, provider configuration and two free slots in
 the per-owner ten-unfinished-run limit. Recheck under a write transaction and
 insert both frozen runs plus launch record, or none. Existing schedulers run
-the two lanes independently after commit; queue waits are allowed.
+the two lanes independently after commit; queue waits are allowed. GPT freezes
+all four selected references in new mode (three in legacy mode); Precise
+rotates the same frozen set one reference per item.
 
 An exact retry with the original operation id and draft version returns the
 original pair even after later draft edits or run progress. Changed id reuse
@@ -151,7 +193,9 @@ GPT flags. These report configuration, not upstream health or generated quality.
 The workflow owns a lazy native dialog and dedicated MobX store. The existing
 canvas, ordinary draft and standalone dataset flow remain mounted underneath.
 The dialog provides saved names and three stages, with independent per-view
-history/correction controls, explicitly applied bilingual advice and separate
+history/correction controls, confirmed-front then remaining-view actions,
+unified design notes and an explicit legacy upgrade, explicitly applied
+bilingual advice and separate
 provider content/style/settings editors. Defaults reuse
 `defaultCharacterStyles('gpt'|'precise')` and the existing 64/86-item libraries.
 
@@ -178,9 +222,10 @@ review/export views keep ownership of result actions.
 | Active preparation for the same view | 409; other views/history remain intact |
 | Linked source/result deletion or purge | 409; dependency remains usable |
 | Fewer than two available unfinished-run slots | 409; neither run inserted |
-| Incomplete selected trio / blank or unreviewed traits | 422; no pair inserted |
+| Incomplete/stale required views / blank or unreviewed traits | 422; no pair inserted |
+| Four-mode dependent preparation without front/notes or mixed front batch | 422 before any paid admission |
 | Invalid content/style/settings or unsupported Precise model | 422 before provider execution |
-| Advice application from another selected trio | Reject; preserve current draft and advice history |
+| Advice application from another selected view set | Reject; preserve current draft and advice history |
 | Missing provider/storage/readiness | 503; no newly accepted paid work |
 | Claimed operation interrupted after possible submission | Terminal `outcome_unknown`; no automatic replay |
 | Missing retained result or digest mismatch | Reference unavailable; no fallback to another image |
@@ -202,12 +247,17 @@ review/export views keep ownership of result actions.
 Use disposable synthetic SQLite/files, fake image/advice providers and existing
 offline HTTP boundaries. Never inspect real database/media/export content.
 
+- Synthetic schema16-to17 migration preserves revision rowids, all columns,
+  indexes, foreign keys, queued work, dependency/history links and legacy
+  create/preparation retry identities; repeat migration is idempotent.
 - Migration/readiness and save/restore preserve settings, revision selections,
   advice history and run links; stale saves and foreign-owner ids fail safely.
 - Atomic batch/idempotency and per-view active limits; correction affects only
   its requested view and never auto-selects a result.
-- Initial and corrected preparation prompts enforce the standing T-pose and
-  each strict view. Fake transport verifies the selected preparation quality
+- Initial and corrected preparation prompts enforce the standing T-pose,
+  anatomical left/right, true occlusion, garment front/back structure and
+  each strict view. Frozen original/front/base ordering and later draft
+  front/notes edits cannot alter queued or accepted operations. Fake transport verifies the selected preparation quality
   reaches the GPT request; saved non-default qualities remain usable.
 - Claim/restart and shutdown distinguish queued from uncertain claimed work;
   no uncertain paid operation is replayed.
@@ -218,7 +268,7 @@ offline HTTP boundaries. Never inspect real database/media/export content.
 - Queue/provider/configuration failures create zero runs; accepted launch and
   retries create exactly two; later edits and missing branches do not recreate.
 - Synthetic dual-lane execution must show GPT receives the complete frozen
-  trio and Precise receives its single-reference rotation; later draft changes
+  required view set and Precise receives its single-reference rotation; later draft changes
   cannot change accepted references, traits or styles. Nested editor draws and
   unselected rows must survive save/reentry.
 - Legacy JSON omission, ordinary request rejection, manual-only entry filter,
