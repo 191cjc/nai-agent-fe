@@ -132,6 +132,38 @@ def test_edits_request_is_multipart_with_all_references_and_redacted_snapshot() 
     assert b'name="quality"' not in calls[1].content  # automatic quality sends nothing
 
 
+@pytest.mark.parametrize("preparation", [False, True], ids=["dataset", "preparation"])
+def test_edits_requests_recorded_base64_instead_of_relay_default_url(preparation) -> None:
+    parameters = gpt_group(quality="high")
+    if preparation:
+        parameters = GenerationRequest.model_validate({
+            **parameters.model_dump(mode="json"), "reference": None, "experiment": None,
+            "preparation": {
+                "workflow_id": str(uuid4()), "revision_id": str(uuid4()), "view": "front",
+                "source_references": parameters.reference.images, "quality": "high",
+            },
+        })
+    recorded, calls = [], []
+
+    def handler(request: httpx.Request):
+        calls.append((request.method, str(request.url)))
+        assert calls == [("POST", "https://relay.example/v1/images/edits")]
+        assert len(recorded) == 1  # The complete request is recorded before sending it.
+        payload = {"data": [{"url": "https://download.example/synthetic.png"}]}
+        if b'name="response_format"\r\n\r\nb64_json\r\n' in request.read():
+            assert recorded[0]["response_format"] == "b64_json"
+            payload = {"data": [{"b64_json": base64.b64encode(png()).decode()}]}
+        return httpx.Response(200, json=payload)
+
+    provider = GptImageProvider(
+        "https://relay.example/v1", "synthetic-key", "synthetic-model",
+        transport=httpx.MockTransport(handler),
+    )
+    images = provider.generate_with_request(parameters, recorded.append, references=[png()])
+    assert len(images) == 1 and images[0].data == png()
+    assert calls == [("POST", "https://relay.example/v1/images/edits")]
+
+
 @pytest.mark.parametrize(
     ("status", "body", "code"),
     [
@@ -143,16 +175,18 @@ def test_edits_request_is_multipart_with_all_references_and_redacted_snapshot() 
         (402, {"error": {"message": "quota"}}, "insufficient_balance"),
         (502, {"error": {"message": "upstream"}}, "outcome_unknown"),
         (200, {"data": [{"b64_json": base64.b64encode(b"GIF89a").decode()}]}, "invalid_result"),
+        (200, {"data": [{"url": "https://download.example/synthetic.png"}]}, "invalid_result"),
         (200, {"data": []}, "invalid_result"),
     ],
 )
 def test_status_mapping_and_logged_error_text(status, body, code, caplog) -> None:
-    transport, _calls = relay(status, body)
+    transport, calls = relay(status, body)
     provider = GptImageProvider("https://relay.example/v1", "secret-key", "m", transport=transport)
     caplog.set_level("WARNING", logger="novelai_api.gpt_images")
     with pytest.raises(ProviderFailure) as failure:
         provider.generate_with_request(gpt_group(), lambda _arguments: None, references=[png()])
     assert failure.value.code == code
+    assert len(calls) == 1
     assert "secret-key" not in caplog.text
 
 

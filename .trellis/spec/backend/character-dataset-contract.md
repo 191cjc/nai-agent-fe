@@ -73,7 +73,15 @@ workflow revisions add `origin: 'workflow'` and use retained generation bytes.
   `NAI_GPT_IMAGE_MODEL` (default `gpt-image-2.5-flare`). Each group is one
   multipart `POST {base}/images/edits` with every pinned reference as
   `image[]`, the deterministic prompt from `gpt_images.gpt_prompt` (traits,
-  item, style), `size` ∈ 1024×1024 / 1024×1536 / 1536×1024, `n` 1–4. GPT groups
+  item, style), explicit `response_format: "b64_json"`,
+  `size` ∈ 1024×1024 / 1024×1536 / 1536×1024, `n` 1–4. The explicit response
+  format applies to preparation images too and is included in the pre-call
+  request snapshot. Some relays otherwise return only `data[].url` on HTTP200,
+  which the base64 PNG receiver rejects as `invalid_result`. Do not fetch
+  arbitrary returned URLs or retry a paid request automatically. An authorized
+  2026-11-13 comparison reproduced URL-only output by default and a valid
+  1024×1536 PNG after explicitly requesting base64, with quality kept high.
+  GPT groups
   pin neutral NAI fields (`sampler="gpt-image"`, steps 1, CFG 0, no quality,
   no negative) and are never sent to the NovelAI provider. 400 with
   moderation/safety wording → `content_policy`; transport failures after send

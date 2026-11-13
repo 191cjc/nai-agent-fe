@@ -146,6 +146,7 @@ class GptImageProvider:
                                           else gpt_prompt(parameters)),
             "size": f"{parameters.width}x{parameters.height}",
             "n": str(parameters.sample_count),
+            "response_format": "b64_json",
             **({"quality": preparation.quality} if preparation else
                {"quality": reference.gpt_quality} if reference.gpt_quality else {}),
         }
