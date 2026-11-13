@@ -140,3 +140,38 @@ Published verified combined commit 99d22c4 through the new redeployer with check
 ### Next Steps
 
 - Audit and backup retained privately under /var/lib/novelai/backups/20261113T131617Z-99d22c44b043; retain the schema17-compatible API and fix forward after migration.
+
+
+## Session 5: Add shared default NovelAI negative prompt
+<!-- trellis-session: v=2 fp=6aea254295509f06 -->
+
+**Date**: 2026-11-13
+**Task**: Add shared default NovelAI negative prompt
+**Branch**: `feat/character-lora-workflow`
+
+### Summary
+
+Initialized new/reset NovelAI generation drafts and new NovelAI character-workflow branches from a shared negative-prompt constant; preserved restored/manual/empty values and GPT behavior. Not deployed.
+
+### Main Changes
+
+- Shared generation-defaults.ts is used only by emptyDraft() and the non-GPT providerDefaults(); ordinary and standalone character datasets inherit the editable manual draft. Existing workflows and history remain authoritative.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b8eedfc` | feat: initialize NovelAI drafts with default negative prompts |
+
+### Testing
+
+- [OK] Independent source review and git diff --check passed; isolated frontend ESLint, TypeScript and /novelai/ production build passed.54 frontend source files matched the tested export and committed file set/SHA256.
+- [OK] No frontend/helper/browser automated tests, paid provider calls or real database/training-set inspections; all disposable verification material stayed under /var/tmp and was removed afterward.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Code committed as b8eedfc; production remains on the previously deployed combined release until a deployment is requested.
