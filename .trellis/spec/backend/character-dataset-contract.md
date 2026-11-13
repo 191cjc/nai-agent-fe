@@ -233,6 +233,18 @@ This replaces the shared character library and default style pool above.
 - Automatic canvases give horizontal ground poses (all fours, crawling, plank,
   side plank, downward dog and seated forward fold) landscape priority, like
   lying poses. Manual size mode remains explicit.
+- Precise action defaults use one clear pose, explicit supporting limbs and a
+  readable view; pose names supplement concrete geometry. Apply modest positive
+  numeric emphasis (1.2–1.35) to defining actions/support, not every tag. Keep
+  `full body` and the applicable horizontal/lying markers above as plain tags:
+  `library()` and `itemShape()` match comma-separated literals. For example,
+  `downward dog, 1.3::hips raised::, palms on floor` retains landscape framing.
+- Pose-default revisions keep all 86 Precise item IDs/order/selections, all
+  GPT prompts and the 12 Precise identity prompts unchanged. Saved editor
+  entries and frozen run text remain authoritative; use the existing
+  mode-specific Restore defaults action to adopt new text. Source review,
+  lint/type-check and clean builds verify compatibility only; they do not
+  establish paid-model pose accuracy.
 
 ## Bilingual trait advice (2026-11-12)
 
