@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 5
-- **Last Active**: 2026-11-13
+- **Total Sessions**: 6
+- **Last Active**: 2026-11-14
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~177 | Active |
+| `journal-1.md` | ~211 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 6 | 2026-11-14 | Clarify NovelAI character dataset poses | `bb6da79` | `feat/character-lora-workflow` |
 | 5 | 2026-11-13 | Add shared default NovelAI negative prompt | `b8eedfc` | `feat/character-lora-workflow` |
 | 4 | 2026-11-13 | Deploy combined four-view and recipe improvements | `99d22c4`, `aff15c8` | `feat/character-lora-workflow` |
 | 3 | 2026-11-13 | Consistent four-view character preparation | `aff15c8` | `feat/character-lora-workflow` |

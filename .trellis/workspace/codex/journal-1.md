@@ -175,3 +175,37 @@ Initialized new/reset NovelAI generation drafts and new NovelAI character-workfl
 ### Next Steps
 
 - Code committed as b8eedfc; production remains on the previously deployed combined release until a deployment is requested.
+
+
+## Session 6: Clarify NovelAI character dataset poses
+<!-- trellis-session: v=2 fp=cc96a83920d20286 -->
+
+**Date**: 2026-11-14
+**Task**: Clarify NovelAI character dataset poses
+**Branch**: `feat/character-lora-workflow`
+
+### Summary
+
+Refined 74 Precise action defaults with modest action emphasis, clear support geometry and simpler views while preserving saved workflow content.
+
+### Main Changes
+
+- Kept all 86 item IDs/order/default selections, GPT prompts, 12 identity prompts and plain canvas-shape markers unchanged; documented the default-library contract.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bb6da79` | fix: clarify NovelAI character dataset poses |
+
+### Testing
+
+- [OK] Independent source review and git diff --check passed. Isolated clean-environment ESLint/TypeScript and /novelai/ production build passed; all 52 build-input paths and SHA-256 hashes match bb6da79. No frontend/helper/browser tests, paid generation or private-content inspection.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Not deployed. Existing workflows can adopt updated text through NovelAI content library Restore defaults, which replaces edited/custom entries. Actual provider pose accuracy remains unverified. Leave parallel test-suite-simplification task untouched.
