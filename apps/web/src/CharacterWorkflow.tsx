@@ -36,7 +36,7 @@ function providerDefaults(mode: CharacterMode, model?: string | null): WorkflowP
 
 function draftDefaults(model?: string | null): WorkflowDraft {
   return { source_reference_ids: [], selected_views: { front: null, side: null, back: null }, corrections: { front: '', side: '', back: '' },
-    traits: '', translations: [], traits_reviewed_fingerprint: null, preparation: { width: 1024, height: 1536, quality: 'medium' },
+    traits: '', translations: [], traits_reviewed_fingerprint: null, preparation: { width: 1024, height: 1536, quality: 'high' },
     gpt: providerDefaults('gpt', model), novelai: providerDefaults('precise') }
 }
 
@@ -124,7 +124,7 @@ const PreparationStep = observer(({ app }: { app: AppStore }) => {
   const draft = store.draft!
   const hasActive = store.detail?.active_revisions.some(item => workflowActive(item.status)) || store.revisions.some(item => workflowActive(item.status))
   return <>
-    <p className="prompt-hint">以原始参考保留角色设计和画风，分别生成正面、侧面、背面三张独立图片。每次生成或回改都会保留记录，新结果需要手动确认。</p>
+    <p className="prompt-hint">保留原始角色设计和画风，以直立、双臂水平展开的标准 T-pose 分别生成正面、纯侧面、背面三张独立全身图。生成与回改均使用标准姿势，每次操作都会保留记录，新结果需要手动确认。</p>
     <ReferencePicker api={app.api} selected={draft.source_reference_ids} pruneMissing={false} onChange={update => store.update(current => ({ ...current, source_reference_ids: update(current.source_reference_ids) }))} />
     <div className="experiment-range-fields">
       <label className="field"><span>三视图输出尺寸</span><select value={`${draft.preparation.width}x${draft.preparation.height}`}

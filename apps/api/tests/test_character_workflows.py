@@ -221,6 +221,17 @@ def test_three_independent_views_retry_correction_and_old_selection(state):
         prompt = preparation_prompt(parameters)
         assert "original art style" in prompt and "full-body" in prompt
         assert f"{parameters.preparation.view} view" in prompt
+        assert "standing T-pose" in prompt and "horizontally at shoulder height" in prompt
+        assert "Do not copy their pose" in prompt and "orthographic" in prompt
+        assert "head, feet and extended hands inside the frame" in prompt
+        assert {
+            "front": "face directly toward the camera",
+            "side": "Strict 90-degree side profile facing image-left",
+            "back": "face 180 degrees away from the camera",
+        }[parameters.preparation.view] in prompt
+        if parameters.preparation.view == "side":
+            assert "arms may naturally overlap" in prompt
+        assert parameters.preparation.quality == "high"
         assert "No turnaround sheet" in prompt and parameters.sample_count == 1
         assert len(images) == 1
     operation = WorkflowPreparation(
@@ -251,7 +262,11 @@ def test_three_independent_views_retry_correction_and_old_selection(state):
         time.sleep(0.01)
     assert len(newest) == 2 and revised.revisions[0].id != front.id
     assert len(fake.calls[-1][1]) == 2
-    assert "Adjust the sleeves" in preparation_prompt(fake.calls[-1][0])
+    corrected_prompt = preparation_prompt(fake.calls[-1][0])
+    assert "Adjust the sleeves" in corrected_prompt
+    assert "Correct any pose or view errors in the base" in corrected_prompt
+    assert "standing T-pose, exact view and full-body framing" in corrected_prompt
+    assert "face directly toward the camera" in corrected_prompt
     draft = detail.draft.model_copy(deep=True)
     draft.selected_views.front = UUID(front.id)
     saved = store.save(
@@ -266,6 +281,32 @@ def test_three_independent_views_retry_correction_and_old_selection(state):
     assert store.resolver.read(owner(database, "foreign"), pinned) is None
     assert store.resolver.read(user, pinned.model_copy(update={"sha256": "0" * 64})) is None
     assert "origin" not in ReferenceImageUse(id=str(uuid4()), sha256="0" * 64).model_dump()
+
+
+@pytest.mark.parametrize("quality", ["low", "medium"])
+def test_preparation_preserves_explicit_saved_quality(state, quality):
+    database, user, manager, store, service, detail, fake = state
+    draft = detail.draft.model_copy(deep=True)
+    draft.preparation.quality = quality
+    saved = store.save(
+        user, detail.id,
+        WorkflowSave(expected_version=detail.version, name=detail.name, draft=draft),
+    )
+    restored = WorkflowStore(database, manager, RunStore(database)).get(user, detail.id)
+    assert restored.draft.preparation.quality == quality
+    store.prepare(
+        user, detail.id,
+        WorkflowPreparation(operation_id=uuid4(), expected_version=saved.version, views=["front"]),
+        model="synthetic-gpt",
+    )
+    for _ in range(100):
+        service.tick()
+        revisions = store.revisions(user, detail.id, limit=100, offset=0).items
+        if all(revision.status == "succeeded" for revision in revisions):
+            break
+        time.sleep(0.01)
+    assert len(fake.calls) == 1
+    assert fake.calls[0][0].preparation.quality == quality
 
 
 def test_interrupted_claim_never_replays_and_unclaimed_queue_resumes(state):
@@ -748,7 +789,8 @@ def test_api_background_preparation_images_auth_origin_and_deletion_guards(tmp_p
         assert client.get("/api/character-workflows").json()["items"] == []
 
 
-def test_gpt_preparation_transport_accepts_four_sources_and_one_base():
+@pytest.mark.parametrize("quality", ["low", "medium", "high"])
+def test_gpt_preparation_transport_accepts_four_sources_and_one_base(quality):
     import base64
 
     import httpx
@@ -779,7 +821,7 @@ def test_gpt_preparation_transport_accepts_four_sources_and_one_base():
             "source_references": references,
             "base_reference": base,
             "instruction": "Adjust sleeves",
-            "quality": "high",
+            "quality": quality,
         },
     )
     snapshots = []
@@ -789,6 +831,8 @@ def test_gpt_preparation_transport_accepts_four_sources_and_one_base():
         assert body.count(b'name="image[]"') == 5
         assert b"original art style" in body and b"back view" in body
         assert b"Adjust sleeves" in body
+        assert b"standing T-pose" in body
+        assert f'name="quality"\r\n\r\n{quality}\r\n'.encode() in body
         return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(png()).decode()}]})
 
     provider = GptImageProvider(
@@ -800,4 +844,5 @@ def test_gpt_preparation_transport_accepts_four_sources_and_one_base():
     result = provider.generate_with_request(parameters, snapshots.append, references=[png()] * 5)
     assert len(result) == 1 and result[0].data == png()
     assert snapshots[0]["n"] == "1" and len(snapshots[0]["images"]) == 5
+    assert snapshots[0]["quality"] == quality
     assert "synthetic-key" not in json.dumps(snapshots)

@@ -71,19 +71,43 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
     purpose = parameters.preparation
     if purpose is None:
         raise ValueError("Preparation metadata is required")
+    direction = {
+        "front": "Strict front view: head, torso, pelvis and feet face directly toward the camera.",
+        "side": "Strict 90-degree side profile facing image-left, with the head aligned with "
+                "the torso. The T-pose arms may naturally overlap in this projection; "
+                "do not twist the body or move the arms to reveal both hands.",
+        "back": "Strict back view: head and body face 180 degrees away from the camera. "
+                "Do not turn the head or look over the shoulder.",
+    }[purpose.view]
     lines = [
         "Preserve the original art style and character design of the attached source images.",
         "Keep the same facial features, hair, eyes, outfit, accessories, props and colours; "
         "preserve the original rendering, linework and colouring technique.",
-        f"Draw exactly one full-body {purpose.view} view of this character, "
-        "head and feet fully visible, on a simple plain background.",
+        "Use the references for character identity, design and art style only. "
+        "Do not copy their pose, gesture, expression, gaze, camera angle or composition.",
+        f"Draw exactly one full-body {purpose.view} view as an orthographic character reference.",
+        "Use a neutral standing T-pose: body and head upright, both arms straight and extended "
+        "horizontally at shoulder height, legs straight and feet planted naturally. "
+        "Use a neutral expression and keep the head aligned with the body.",
+        direction,
+        "Use an eye-level orthographic camera, with no three-quarter view, perspective "
+        "distortion, body twist or action pose.",
+        "Keep the character centred with consistent anatomical proportions. Fit the entire "
+        "head, feet and extended hands inside the frame with clear margins; do not crop them. "
+        "Use a simple plain background and even lighting.",
+        "Keep worn accessories. If a handheld prop would change the T-pose or hide the body, "
+        "place it beside the character instead of reproducing the reference action.",
         "No turnaround sheet, multiple panels, text, watermark, signature or extra characters.",
     ]
     if purpose.base_reference is not None:
         lines.append("The last attached image is the selected base version to correct; "
-                     "the preceding images are the original character/style references.")
+                     "the preceding images are the original character/style references. "
+                     "Correct any pose or view errors in the base to match the required "
+                     "standing T-pose and exact view above.")
     if purpose.instruction.strip():
         lines.append(f"Requested correction: {purpose.instruction.strip()}")
+        lines.append("Apply requested appearance corrections while preserving the required "
+                     "standing T-pose, exact view and full-body framing above.")
     return "\n".join(lines)
 
 

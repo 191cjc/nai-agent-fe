@@ -65,8 +65,29 @@ and reconnection submit no paid work. Closing the dialog does not stop work.
 ### Preparation and media
 
 Each view is a separate one-image GPT operation preserving original design
-and art style, with full-body front/side/back framing. Corrections attach the
-chosen base revision and original references. Initial batch acceptance inserts
+and art style, with full-body front/side/back framing. New browser drafts use
+`preparation.quality = 'high'`, matching both backend preparation defaults.
+Saved explicit quality choices remain authoritative; opening an existing
+workflow must not silently replace its settings.
+
+Preparation uses a canonical standing T-pose: upright head/body, straight arms
+held horizontally at shoulder height, straight legs and planted feet. Source
+images identify the character and rendering style; their action, expression,
+gaze, camera and composition do not determine the reference pose. Use neutral
+expression, plain background, even lighting and orthographic views: direct
+front, pure 90-degree profile facing image-left, and direct back without
+looking over the shoulder. A side view may naturally overlap the arms; do not
+twist the body to expose them. Keep head, hands and feet inside the image with
+clear margins. Worn accessories retain their design; handheld props must not
+force an action pose or obscure the character silhouette.
+
+Corrections attach the chosen base revision and original references, but still
+enforce the canonical pose and requested view even when the base is incorrectly
+posed. Appearance corrections must not override these reference constraints.
+These instructions belong only to `preparation_prompt`; ordinary GPT dataset
+generation continues to follow each requested scene and pose.
+
+Initial batch acceptance inserts
 all requested revision records atomically. At most one unfinished preparation
 exists per workflow/view. Same operation identity/input returns the original
 attempts; changed input conflicts. Results never auto-select themselves.
@@ -185,6 +206,9 @@ offline HTTP boundaries. Never inspect real database/media/export content.
   advice history and run links; stale saves and foreign-owner ids fail safely.
 - Atomic batch/idempotency and per-view active limits; correction affects only
   its requested view and never auto-selects a result.
+- Initial and corrected preparation prompts enforce the standing T-pose and
+  each strict view. Fake transport verifies the selected preparation quality
+  reaches the GPT request; saved non-default qualities remain usable.
 - Claim/restart and shutdown distinguish queued from uncertain claimed work;
   no uncertain paid operation is replayed.
 - Resolver validates origins, digest, owner and availability; linked source
