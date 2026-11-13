@@ -65,3 +65,40 @@ Added the committed-source redeployment command with safe builds, private backup
 ### Next Steps
 
 - Operator acceptance on live systemd/Nginx remains deferred; commit parallel application work before publishing and use an idle maintenance window.
+
+
+## Session 3: Consistent four-view character preparation
+<!-- trellis-session: v=2 fp=a839123e70edced6 -->
+
+**Date**: 2026-11-13
+**Task**: Consistent four-view character preparation
+**Branch**: `feat/character-lora-workflow`
+
+### Summary
+
+Added confirmed-front four-view preparation, frozen design notes, anatomical/occlusion constraints and schema17 compatibility;1281 API tests plus frontend/deployment checks passed; not deployed.
+
+### Main Changes
+
+## Changes
+
+Committed consistent four-view preparation as aff15c8. New browser workflows generate and explicitly confirm front first, then use retained immutable front and unified anatomical design notes for left/back/right. Frozen anchor/notes consistency gates advice and paired datasets; correcting or changing selections retains historical versions. Prompt constraints cover anatomical side, true occlusion, garment construction and strict profile T-pose. Legacy three-mode records, canonical operation retries and side histories remain compatible; explicit upgrade preserves histories.
+
+Schema17 migration preserves revision rowids, all existing columns, indexes and foreign keys. Deployment status gate accepts schema17. This session did not deploy or migrate production, inspect real records, or make paid calls during implementation.
+
+## Validation
+
+Exact isolated HEAD8a1f437 plus owned overlays matched all163 selected source files and Git file sets in aff15c8. Full API1281 passed in202.62s with2 existing dependency deprecations; focused workflow/GPT55 and schema regressions229 passed; deployment unittest41 passed. API/deploy Ruff from the API directory with the project config and frozen offline uv lock passed. Frontend isolated source review, ESLint, TypeScript and environment-free /novelai/ build passed with11 artifacts. Independent contract and final lifecycle/source review found no blocker. Current combined working-tree OpenAPI equals the current source; its unrelated parallel recipe schema delta is preserved outside the four-view commit.
+
+All test/build verification used private /var/tmp scratch. Remove the session-owned context, fixtures and exports after this record. Other sessions' recipe modifications and task directories are left intact. No active task was created or archived for this user-approved no-task continuation.
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `aff15c8` | feat: anchor four-view preparation to a confirmed front |
+
+### Status
+
+[OK] **Completed**
