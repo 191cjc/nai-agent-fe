@@ -13,7 +13,7 @@ import { effectiveCharacterPrompt, promptTextTargetKey, type PromptTextTarget } 
 import { SectionAssistantButton, SectionAssistantPopover, type AssistantOpening } from './SectionAssistant'
 import { PromptEditor } from './PromptEditor'
 import { StyleExperimentConfig, StyleExperimentProgress } from './StyleExperiment'
-import { DatasetExportPanel, DatasetRunConfig } from './dataset-lazy'
+import { CharacterWorkflow, DatasetExportPanel, DatasetRunConfig } from './dataset-lazy'
 import { PromptSummary } from './PromptSummary'
 import { GenerationParameters } from './GenerationParameters'
 import { SavedExperimentList, SavedResultViewer } from './SavedResults'
@@ -141,13 +141,14 @@ const Editor = observer(({ store, active }: { store: AppStore; active: boolean }
             <button className="text-action" type="button" aria-expanded={experimentOpen} aria-controls="style-experiment-config"
               onClick={() => setExperimentOpen(!experimentOpen)}><FlaskConical size={14} aria-hidden="true" /> 画风实验</button>
             <button className="text-action" type="button" aria-expanded={datasetOpen} aria-controls="dataset-run-config"
-              onClick={() => { setDatasetLoaded(true); setDatasetOpen(!datasetOpen) }}><Layers size={14} aria-hidden="true" /> 训练集批跑</button></div></div>
+              onClick={() => { setDatasetLoaded(true); setDatasetOpen(!datasetOpen) }}><Layers size={14} aria-hidden="true" /> 训练集批跑</button>
+            <button className="text-action" type="button" aria-haspopup="dialog" onClick={() => void store.characterWorkflows.show()}><Sparkles size={14} aria-hidden="true" /> 角色 LoRA 工作流</button></div></div>
             <PromptEditor id="style-prompt" label="画风" value={draft.style_prompt} rows={2} placeholder="画风、媒介与画质标签"
               onFocus={() => generation.setPositiveTagTarget('style_prompt')}
               onChange={value => generation.setField('style_prompt', value)} />
             <StyleExperimentConfig generation={generation} hidden={!experimentOpen} />
             {datasetLoaded && <Suspense fallback={<p className="subtle" role="status">正在加载训练集提示词库...</p>}>
-              <DatasetRunConfig generation={generation} api={store.api} hidden={!datasetOpen} /></Suspense>}</div>
+              <DatasetRunConfig generation={generation} api={store.api} hidden={!datasetOpen} onOpenWorkflow={() => void store.characterWorkflows.show()} /></Suspense>}</div>
           <PromptSectionsEditor store={store} assistantTarget={assistantValid ? assistant?.target ?? null : null} onAssistant={openAssistant} />
         </div>
         <div className="prompt-panel" id="prompt-panel-negative" role="tabpanel" aria-labelledby="prompt-tab-negative" hidden={panel !== 'negative'}>
@@ -457,7 +458,7 @@ const HistoryPanel = observer(({ store, onView, onReuse, onResume, mode, onModeC
     {history.loading && <p className="subtle" role="status">正在加载历史...</p>}
     {!history.loading && !history.error && history.items.length === 0 && <p className="subtle">暂无历史记录</p>}
     <div className="history-list">{history.items.map(item => <article className="history-item" key={item.id}>
-      {selecting && item.status === 'succeeded' && <label className="history-select"><input type="checkbox" checked={selected.includes(item.id)} disabled={exporting}
+      {selecting && item.status === 'succeeded' && !item.parameters.preparation && <label className="history-select"><input type="checkbox" checked={selected.includes(item.id)} disabled={exporting}
         onChange={event => toggleSelected(item.id, event.target.checked)} /> 选入训练集</label>}
       <div className="history-top"><time dateTime={new Date(item.created_at * 1000).toISOString()}>{new Date(item.created_at * 1000).toLocaleString()}</time><span className={`status status-${item.status}`}>{statusText(item.status)}</span></div>
       <PromptSummary parameters={item.parameters} />
@@ -466,13 +467,14 @@ const HistoryPanel = observer(({ store, onView, onReuse, onResume, mode, onModeC
       <div className="history-meta">{item.parameters.sampler} · {item.parameters.steps} 步 · CFG {item.parameters.cfg_scale} · {item.parameters.sample_count} 张 · {item.parameters.quality ? '高质量' : '标准质量'}</div>
       {item.error_code && <p className="history-negative">{errorText(new ApiFailure(0, item.error_code, '生成失败，请检查服务状态。'))}</p>}
       <div className="history-actions">
-        {item.status === 'succeeded' && <button className="text-action" type="button" onClick={() => { void store.savedResults.openGeneration(item.id); onView() }}><ImageIcon size={15} /> 查看图片</button>}
-        <button className="text-action" type="button" onClick={() => { store.generation.reuse(item); onReuse() }}><History size={15} /> 复用</button>
-        {(item.status === 'queued' || item.status === 'running') && <button className="text-action" type="button"
+        {item.parameters.preparation && <button className="text-action" type="button" onClick={() => void store.characterWorkflows.show(item.parameters.preparation!.workflow_id)}><Layers size={15} /> 打开所属三视图工作流</button>}
+        {item.status === 'succeeded' && !item.parameters.preparation && <button className="text-action" type="button" onClick={() => { void store.savedResults.openGeneration(item.id); onView() }}><ImageIcon size={15} /> 查看图片</button>}
+        {!item.parameters.preparation && <button className="text-action" type="button" onClick={() => { store.generation.reuse(item); onReuse() }}><History size={15} /> 复用</button>}
+        {!item.parameters.preparation && (item.status === 'queued' || item.status === 'running') && <button className="text-action" type="button"
           disabled={store.generation.experimentRunning || store.generation.operationLocked || store.generation.activeId !== null || store.generation.busy || store.generation.submitUncertain}
           onClick={() => { store.generation.resume(item.id); onResume() }}><RefreshCw size={15} /> 查看状态</button>}
         <button className="icon-button danger" type="button" title={item.parameters.experiment && activeExperimentIds.includes(item.parameters.experiment.id) ? '实验结束或停止后可删除' : item.status === 'queued' || item.status === 'running' ? '任务完成后可删除' : '删除历史记录'} aria-label={`删除 ${new Date(item.created_at * 1000).toLocaleString()} 的历史记录`}
-          disabled={history.deletingId !== null || item.status === 'queued' || item.status === 'running' || (!!item.parameters.experiment && activeExperimentIds.includes(item.parameters.experiment.id))} onClick={() => {
+          disabled={Boolean(item.parameters.preparation) || history.deletingId !== null || item.status === 'queued' || item.status === 'running' || (!!item.parameters.experiment && activeExperimentIds.includes(item.parameters.experiment.id))} onClick={() => {
             if (window.confirm('确定删除这条记录及其保存的图片？此操作无法撤销。')) void history.delete(item.id)
           }}><Trash2 size={16} /></button>
       </div>
@@ -630,6 +632,7 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
         <GenerateControls store={store} onOpenSettings={() => openPanel('settings')} />
       </div>
     </main>
+    {store.characterWorkflows.open && <Suspense fallback={<div className="workflow-loading" role="status">正在加载角色工作流…<button className="secondary" type="button" onClick={store.characterWorkflows.close}>关闭</button></div>}><CharacterWorkflow app={store} /></Suspense>}
   </div>
 })
 

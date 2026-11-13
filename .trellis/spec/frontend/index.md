@@ -21,6 +21,7 @@ This directory contains guidelines for frontend development. Fill in each file w
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
 | [Type Safety](./type-safety.md) | Type patterns, validation | To fill |
 | [Web Workspace Contract](./workspace-contract.md) | Same-origin paths, auth state and retained-result viewing | In use |
+| [Saved Character LoRA Workflow](../backend/character-workflow-contract.md) | Saved three-stage dialog, explicit revision/advice application and paired dataset launches | In use |
 | [Image-service Balance](../backend/account-balance-contract.md) | Protected Anlas header, truthful freshness, coalesced refresh and session cleanup | In use |
 | [Individual Hidden Tags](../backend/prompt-comments-contract.md) | Whole-line comments, blur formatting, effective provider projection and frozen syntax compatibility | In use |
 | [Prompt Sections and Snapshots](../backend/prompt-sections-contract.md) | Cross-layer fixed sections, hidden states, private snapshots and atomic append/replace import | In use |

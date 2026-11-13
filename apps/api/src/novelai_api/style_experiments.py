@@ -43,7 +43,8 @@ class RunCreate(BaseModel):
 
     @model_validator(mode="after")
     def valid_plan(self) -> Self:
-        if self.parameters.experiment is not None or self.parameters.reference is not None:
+        if (self.parameters.experiment is not None or self.parameters.reference is not None
+                or self.parameters.preparation is not None):
             # Reference images belong only to character dataset runs.
             raise ValueError("Run parameters must not inherit experiment or reference identity")
         create_style_plan(self.parameters, self.ranges)
@@ -263,6 +264,17 @@ class RunStore:
         *, references: list[ReferenceImageUse] | None = None,
         rerun_base: "tuple[GenerationRequest, Lane] | None" = None,
     ) -> RunState:
+        with self.database.connect(write=True) as connection:
+            return self.create_in_transaction(
+                connection, user_id, request, references=references, rerun_base=rerun_base,
+            )
+
+    def create_in_transaction(
+        self, connection: sqlite3.Connection, user_id: str,
+        request: RunCreate | DatasetRunCreate | RerunBatchCreate,
+        *, references: list[ReferenceImageUse] | None = None,
+        rerun_base: "tuple[GenerationRequest, Lane] | None" = None,
+    ) -> RunState:
         if isinstance(request, RerunBatchCreate):
             if rerun_base is None:
                 raise ValueError("A re-run batch needs its training set's parameters and lane")
@@ -282,69 +294,66 @@ class RunStore:
             )
             lane, request_seed = run_lane(request), request.parameters.seed
         run_id = str(request.id)
-        with self.database.connect(write=True) as connection:
-            existing = connection.execute(
-                _ROW + "WHERE user_id = ? AND id = ?", (user_id, run_id),
-            ).fetchone()
-            if existing:
-                saved = json.loads(existing["definition_json"])
-                requested = json.loads(definition)
-                # A retry of a frozen v1 definition must retain its original renderer.
-                if saved.get("plan_version", 1) not in (1, 2):
-                    raise RunConflict("experiment_run_conflict")
-                saved.pop("plan_version", None)
-                requested.pop("plan_version", None)
-                # Server-chosen per-item seeds differ on every retry; compare the request only.
-                saved.pop("seeds", None)
-                requested.pop("seeds", None)
-                # Older snapshots omitted the mode and always used manual coordinates.
-                # Normalize only the comparison copy; never rewrite their definition.
-                saved["parameters"].setdefault("auto_character_position", False)
-                if saved != requested:
-                    raise RunConflict("experiment_run_conflict")
-                return self._located(connection, existing)
-            active = connection.execute(
-                "SELECT COUNT(*) FROM style_experiment_runs WHERE user_id = ? "
-                f"AND status IN {ACTIVE_STATUSES}", (user_id,),
-            ).fetchone()[0]
-            if active >= MAX_ACTIVE_RUNS:
-                raise RunConflict("experiment_run_queue_full")
-            _experiment_connection(connection)
-            used = connection.execute(
-                EXPERIMENT_ROWS + "SELECT 1 FROM experiment_rows WHERE experiment_id = ? LIMIT 1",
-                (user_id, run_id),
-            ).fetchone()
-            if used:
+        existing = connection.execute(
+            _ROW + "WHERE user_id = ? AND id = ?", (user_id, run_id),
+        ).fetchone()
+        if existing:
+            saved = json.loads(existing["definition_json"])
+            requested = json.loads(definition)
+            # A retry of a frozen v1 definition must retain its original renderer.
+            if saved.get("plan_version", 1) not in (1, 2):
                 raise RunConflict("experiment_run_conflict")
-            # Re-check pinned references in this write transaction so a concurrent delete
-            # cannot leave a new run pointing at missing bytes.
-            for reference in references or ():
-                if connection.execute(
-                    "SELECT 1 FROM reference_images WHERE user_id = ? AND id = ? AND sha256 = ?",
-                    (user_id, reference.id, reference.sha256),
-                ).fetchone() is None:
-                    raise ReferenceMissing("reference_not_found")
-            seed = request_seed
-            if seed is None:
-                seed = secrets.randbelow(4294967295) + 1
-            now = int(time.time())
+            saved.pop("plan_version", None)
+            requested.pop("plan_version", None)
+            # Server-chosen per-item seeds differ on every retry; compare the request only.
+            saved.pop("seeds", None)
+            requested.pop("seeds", None)
+            # Older snapshots omitted the mode and always used manual coordinates.
+            # Normalize only the comparison copy; never rewrite their definition.
+            saved["parameters"].setdefault("auto_character_position", False)
+            if saved != requested:
+                raise RunConflict("experiment_run_conflict")
+            return self._located(connection, existing)
+        active = connection.execute(
+            "SELECT COUNT(*) FROM style_experiment_runs WHERE user_id = ? "
+            f"AND status IN {ACTIVE_STATUSES}", (user_id,),
+        ).fetchone()[0]
+        if active >= MAX_ACTIVE_RUNS:
+            raise RunConflict("experiment_run_queue_full")
+        _experiment_connection(connection)
+        used = connection.execute(
+            EXPERIMENT_ROWS + "SELECT 1 FROM experiment_rows WHERE experiment_id = ? LIMIT 1",
+            (user_id, run_id),
+        ).fetchone()
+        if used:
+            raise RunConflict("experiment_run_conflict")
+        # Re-check pinned references in this write transaction so a concurrent delete
+        # cannot leave a new run pointing at missing bytes.
+        for reference in references or ():
+            from .workflow_references import reference_exists
+            if not reference_exists(connection, user_id, reference):
+                raise ReferenceMissing("reference_not_found")
+        seed = request_seed
+        if seed is None:
+            seed = secrets.randbelow(4294967295) + 1
+        now = int(time.time())
+        connection.execute(
+            "INSERT INTO style_experiment_runs (user_id, id, definition_json, total, "
+            "seed, lane, status, created_at, updated_at, parallelism) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)",
+            (user_id, run_id, definition, total, seed, lane, now, now,
+             getattr(request, "gpt_concurrency", None)),
+        )
+        name = getattr(request, "name", None)
+        if name is not None:
             connection.execute(
-                "INSERT INTO style_experiment_runs (user_id, id, definition_json, total, "
-                "seed, lane, status, created_at, updated_at, parallelism) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)",
-                (user_id, run_id, definition, total, seed, lane, now, now,
-                 getattr(request, "gpt_concurrency", None)),
+                "INSERT INTO experiment_names (user_id, run_id, name, named_at) "
+                "VALUES (?, ?, ?, ?)", (user_id, run_id, name, now),
             )
-            name = getattr(request, "name", None)
-            if name is not None:
-                connection.execute(
-                    "INSERT INTO experiment_names (user_id, run_id, name, named_at) "
-                    "VALUES (?, ?, ?, ?)", (user_id, run_id, name, now),
-                )
-            row = connection.execute(
-                _ROW + "WHERE user_id = ? AND id = ?", (user_id, run_id),
-            ).fetchone()
-            state = self._located(connection, row)
+        row = connection.execute(
+            _ROW + "WHERE user_id = ? AND id = ?", (user_id, run_id),
+        ).fetchone()
+        state = self._located(connection, row)
         state.name = name
         return state
 

@@ -61,6 +61,10 @@ the former seven-day policy; SQLite still contains no PNG.
 - Images and history/experiment metadata remain until explicitly deleted.
   Explicit terminal history deletion removes its files and group association. Foreign jobs,
   images and experiments return 404. No public static image route exists.
+- Saved workflow preparation results and linked source references are protected
+  from generic deletion/purge. Historical preparation bytes remain in this result
+  store and are resolved as pinned workflow references, without duplicate library
+  copies. See [Saved Character LoRA Workflow](./character-workflow-contract.md).
 - Construction/OpenAPI creates neither storage files nor DB. Storage lifecycle
   belongs to startup/shutdown; no credentials/provider calls in schema probes.
 - SQLite backup excludes PNG bytes. Disk store is separate private state;

@@ -27,6 +27,7 @@ from .advice import (
     trait_advice_text,
 )
 from .auth import current_user, issue_session, revoke_session
+from .character_workflows import WorkflowFailure, WorkflowService, WorkflowStore
 from .codex_advice import CodexAdviceRunner
 from .config import Settings
 from .dataset_plan import DatasetRunCreate
@@ -94,6 +95,7 @@ from .style_experiments import (
 )
 from .tags import SearchFailure, SearchRequest, SearchResults, TagSearch
 from .thumbnails import ThumbnailBusy, ThumbnailCache
+from .workflow_routes import register_workflow_routes
 
 
 class ApiError(BaseModel):
@@ -205,6 +207,8 @@ def create_app(
             model=settings.codex_model,
         )
     advice_service = AdviceService(advice_runner)
+    workflows = WorkflowStore(database, manager, experiments.store)
+    workflow_service = WorkflowService(workflows, advice_service)
     if balance_provider is None and settings.novelai_mcp_token:
         balance_provider = NovelAiMcpBalanceProvider(
             settings.novelai_mcp_url, settings.novelai_mcp_token,
@@ -216,9 +220,11 @@ def create_app(
         if database.check_ready():
             manager.start()
             experiments.start()
+            workflow_service.start()
         try:
             yield
         finally:
+            await workflow_service.stop()
             await asyncio.to_thread(experiments.stop)
             await asyncio.to_thread(manager.stop)
             await balance_service.close()
@@ -231,6 +237,13 @@ def create_app(
     app.state.experiments = experiments
     app.state.thumbnails = thumbnails
     app.state.balance = balance_service
+    app.state.workflows = workflows
+    app.state.workflow_service = workflow_service
+
+    @app.exception_handler(WorkflowFailure)
+    async def workflow_error(_request: Request, exception: WorkflowFailure) -> JSONResponse:
+        return error(exception.status, exception.code, exception.message,
+                     retryable=exception.retryable)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(
@@ -542,6 +555,8 @@ def create_app(
     def submit_generation(
         payload: GenerationRequest, user: Annotated[UserInfo, Depends(require_user)]
     ) -> GenerationAccepted | JSONResponse:
+        if payload.preparation is not None:
+            return error(422, "validation_error", "Preparation requires a saved workflow")
         if payload.reference is not None:
             # Reference images are frozen only by server-owned character dataset runs.
             return error(422, "validation_error", "Reference images are only used by dataset runs")
@@ -723,7 +738,14 @@ def create_app(
 
     def reference_digest(user_id: str, reference_id: str) -> str | None:
         item = references.get(user_id, reference_id)
-        return item.sha256 if item is not None else None
+        if item is not None:
+            return item.sha256
+        with database.connect() as connection:
+            row = connection.execute(
+                "SELECT sha256 FROM character_workflow_revisions WHERE user_id = ? "
+                "AND id = ? AND status = 'succeeded'", (user_id, reference_id),
+            ).fetchone()
+        return row["sha256"] if row else None
 
     @app.post(
         "/api/rerun-batches",
@@ -1169,6 +1191,8 @@ def create_app(
                 status_code=404,
                 detail=ApiError(code="not_found", message="Generation not found").model_dump(),
             )
+        if outcome == "workflow_in_use":
+            return error(409, "workflow_in_use", "Image is retained by a saved workflow")
         if outcome == "active":
             raise HTTPException(
                 status_code=409,
@@ -1230,6 +1254,8 @@ def create_app(
         gpt_image_model: str | None
         # Server cap for one GPT run's concurrency (NAI_GPT_IMAGE_CONCURRENCY).
         gpt_concurrency_max: int | None = None
+        novelai_images: bool = False
+        trait_advice: bool = False
 
     @app.get(
         "/api/capabilities",
@@ -1242,6 +1268,8 @@ def create_app(
             gpt_image=available,
             gpt_image_model=settings.gpt_image_model if available else None,
             gpt_concurrency_max=manager.parallelism("gpt") if available else None,
+            novelai_images=manager.provider is not None,
+            trait_advice=advice_service.runner is not None,
         )
 
     def reference_error(exception: ReferenceFailure) -> JSONResponse:
@@ -1466,6 +1494,10 @@ def create_app(
                 retryable=exception.retryable,
             )
 
+    register_workflow_routes(
+        app, workflows, workflow_service, require_user=require_user, error_model=ApiError,
+        thumbnails=thumbnails, gpt_model=settings.gpt_image_model,
+    )
     return app
 
 

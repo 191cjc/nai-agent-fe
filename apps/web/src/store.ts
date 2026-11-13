@@ -19,6 +19,7 @@ import { GPT_SIZES, NAI_SHAPE_SIZES, characterRequest, datasetItems, type Charac
 import { StyleRunStore } from './style-run-store'
 import { PromptSnapshotStore } from './prompt-snapshots'
 import { BalanceStore } from './balance-store'
+import { CharacterWorkflowStore } from './character-workflow-store'
 import { imagePurged } from './result-images'
 import { appendPromptText, compilePromptComments } from './prompt-weights'
 import {
@@ -414,6 +415,7 @@ export class GenerationStore {
   }
 
   reuse(item: HistoryItem): void {
+    if (item.parameters.preparation) return
     let metadata
     try { metadata = restoredSections(item.parameters) } catch (error) {
       this.error = error instanceof Error ? error.message : '保存的提示词分区无效，草稿未修改。'
@@ -952,6 +954,7 @@ export class AppStore {
   readonly styleRuns: StyleRunStore
   readonly promptSnapshots: PromptSnapshotStore
   readonly balance: BalanceStore
+  readonly characterWorkflows: CharacterWorkflowStore
   private workspaceUser: UserInfo | null = null
   private workspaceEntryVersion = 0
 
@@ -964,8 +967,12 @@ export class AppStore {
       this.savedResults.reset()
       this.promptSnapshots.reset()
       this.balance.reset()
+      this.characterWorkflows.detach()
     })
     this.balance = new BalanceStore(this.api)
+    this.characterWorkflows = new CharacterWorkflowStore(this.api, () => {
+      this.history.refresh(); this.balance.noteActivity(); void this.styleRuns.refresh()
+    })
     this.savedResults = new SavedResultsStore(this.api, id => this.generation.invalidateDatasetResult(id))
     this.promptSnapshots = new PromptSnapshotStore(this.api)
     this.history = new HistoryStore(this.api)
@@ -1006,7 +1013,7 @@ export class AppStore {
     } catch {
       return
     }
-    if (!latest || entryVersion !== this.workspaceEntryVersion
+    if (!latest || latest.parameters.preparation || entryVersion !== this.workspaceEntryVersion
       || this.auth.status !== 'ready' || this.auth.loggingOut || this.auth.user !== user
       || draftRevision !== this.generation.entryRestoreRevision
       || this.generation.ordinaryOperationLocked || this.generation.busy || this.generation.activeId
@@ -1025,6 +1032,7 @@ export class AppStore {
     this.promptSnapshots.reset()
     this.styleRuns.reset()
     this.balance.reset()
+    this.characterWorkflows.reset()
   }
 
   dispose(): void {
@@ -1036,5 +1044,6 @@ export class AppStore {
     this.savedResults.reset()
     this.promptSnapshots.reset()
     this.balance.reset()
+    this.characterWorkflows.reset()
   }
 }

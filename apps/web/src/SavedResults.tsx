@@ -203,10 +203,10 @@ function jobStatus(status: string): string {
 }
 
 /** Thumbnails of the references a character group used; click one to view it full size. */
-function ReferenceThumbnails({ api, ids }: { api: WorkspaceApi; ids: string[] }) {
-  if (!ids.length) return null
+function ReferenceThumbnails({ api, images }: { api: WorkspaceApi; images: import('./api').ReferenceImageUse[] }) {
+  if (!images.length) return null
   return <div className="reference-thumbnails" aria-label="本条使用的参考图">
-    {ids.map((id, index) => <ReferenceThumb key={id} api={api} id={id} label={`参考图 ${index + 1}`} />)}
+    {images.map((image, index) => <ReferenceThumb key={`${image.origin ?? 'library'}:${image.id}`} api={api} id={image.id} origin={image.origin} label={`参考图 ${index + 1}`} />)}
   </div>
 }
 
@@ -445,7 +445,7 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
         {context?.item && job.parameters.reference && <p className="subtle">
           {job.parameters.reference.mode === 'gpt' ? `GPT 参考图生成 · ${job.parameters.model} · 质量 ${job.parameters.reference.gpt_quality ?? '自动'}` : job.parameters.reference.mode === 'vibe' ? `Vibe Transfer · 信息提取度 ${job.parameters.reference.information_extracted ?? 1} · 强度 ${job.parameters.reference.reference_strength ?? 1}` : job.parameters.reference.mode === 'precise' ? `精准参考 · ${preciseLabel(job.parameters.reference.precise_type)} · 强度 ${job.parameters.reference.precise_strength ?? 1} · 保真度 ${job.parameters.reference.precise_fidelity ?? 1}` : `图生图 strength ${job.parameters.reference.strength} · noise ${job.parameters.reference.noise}`}
           {' · '}画风：{job.parameters.style_prompt}</p>}
-        {context?.item && job.parameters.reference && <ReferenceThumbnails api={api} ids={job.parameters.reference.images.map(image => image.id)} />}
+        {context?.item && job.parameters.reference && <ReferenceThumbnails api={api} images={job.parameters.reference.images} />}
         {context && context.weights.length > 0 && <ul className="experiment-result-weights" aria-label="保存的实验权重">{context.weights.map(weight =>
           <li key={weight.tag_index}><span>{weight.tag_index + 1}. {weight.label}</span><strong>{weight.weight}</strong></li>)}</ul>}
         {job.result_expires_at !== null && <p className="subtle saved-expiry">私有图片保存至 {new Date(job.result_expires_at * 1000).toLocaleString()}，查看不会延长保存时间。</p>}

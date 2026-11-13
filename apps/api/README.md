@@ -221,3 +221,21 @@ group after failures and survive browser/API restart without repeating an
 interrupted group. One active run per owner; logout detaches observation only.
 Run the explicit migration before readiness and keep this API after any web
 fallback. Restore drills must disable copied active runs and all providers.
+
+Saved character LoRA workflows require schema16
+(`0016_character_workflows.sql`) before readiness. `/api/character-workflows`
+provides owner-private named drafts, independent GPT front/side/back revision
+operations, persisted explicit bilingual trait advice and atomic GPT/NovelAI
+Precise dataset pairs. Draft writes use expected versions; paid operations use
+stable client operation ids for reconciliation. Preparation shares the bounded
+GPT executor and retained generation store. Claimed uncertain operations are
+never automatically replayed. Workflow references are pinned by revision/digest;
+their original/thumbnail routes require authentication and linked images cannot
+be deleted through generic routes. Images remain outside SQLite backups.
+
+General text and reference-library advice stay stateless; only saved workflow
+advice persists explicit input/result history. Capabilities report configured
+NovelAI/image-advice availability, not upstream health. Publish the compatible
+API before the workflow frontend and retain its schema compatibility during a
+web fallback. Code delivery does not itself execute the real migration or make
+paid probes. See `../../.trellis/spec/backend/character-workflow-contract.md`.

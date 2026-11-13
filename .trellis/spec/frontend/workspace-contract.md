@@ -373,9 +373,11 @@ explicit atomic append/replace import with visible character target mapping.
 
 - Workspace entry restores the draft only from the latest **manual** job:
   `GET /api/generations?limit=1&manual_only=true` (server filters
-  `settings_json.experiment IS NULL`). Style-experiment and training-set
-  groups are never auto-restored. The history list itself still shows all
-  jobs.
+  `settings_json.experiment IS NULL` and `settings_json.preparation IS NULL`).
+  Style-experiment, training-set and workflow preparation groups are never
+  auto-restored. The history list itself still shows all jobs. Preparation
+  history opens its saved character workflow instead of reusing GPT settings;
+  see [Saved Character LoRA Workflow](../backend/character-workflow-contract.md).
 - GPT image groups are training-set only. Reusing one from history restores
   its prompts (style + shared text) but keeps the current NovelAI model,
   sampler, size, steps, CFG, quality and negative prompt, so run-only GPT

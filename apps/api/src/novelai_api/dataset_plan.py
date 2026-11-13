@@ -184,7 +184,8 @@ class DatasetRunCreate(BaseModel):
     @model_validator(mode="after")
     def valid_plan(self) -> Self:
         parameters = self.parameters
-        if parameters.experiment is not None or parameters.reference is not None:
+        if (parameters.experiment is not None or parameters.reference is not None
+                or parameters.preparation is not None):
             raise ValueError("Run parameters must not inherit experiment or reference identity")
         if (
             parameters.positive_prompt or parameters.character_prompts

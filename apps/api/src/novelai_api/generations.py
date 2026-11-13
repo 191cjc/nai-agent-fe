@@ -79,6 +79,22 @@ MAX_GPT_PARALLELISM = 16
 class ReferenceImageUse(BaseModel):
     id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    origin: Literal["library", "workflow"] = Field(
+        default="library", exclude_if=lambda value: value == "library",
+    )
+
+
+class PreparationPurpose(BaseModel):
+    """Server-owned, frozen preparation input; a base may supplement four originals."""
+
+    model_config = ConfigDict(extra="forbid")
+    workflow_id: UUID
+    revision_id: UUID
+    view: Literal["front", "side", "back"]
+    source_references: list[ReferenceImageUse] = Field(min_length=1, max_length=4)
+    base_reference: ReferenceImageUse | None = None
+    quality: Literal["low", "medium", "high"] = "high"
+    instruction: str = Field(default="", max_length=2000)
 
 
 class ReferenceUse(BaseModel):
@@ -309,6 +325,10 @@ class GenerationRequest(BaseModel):
         default=None, exclude_if=lambda value: value is None,
     )
 
+    preparation: PreparationPurpose | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
     @field_validator("model", "sampler")
     @classmethod
     def nonempty_required_text(cls, value: str) -> str:
@@ -372,6 +392,15 @@ class GenerationRequest(BaseModel):
             raise ValueError("Combined style and shared prompt must contain 1 to 3000 characters")
         if self.effective_character_prompts and self.model not in NATIVE_CHARACTER_MODELS:
             raise ValueError("Model does not support native character prompts")
+        if self.preparation is not None:
+            if (
+                self.reference is not None or self.experiment is not None
+                or self.character_prompts or self.sample_count != 1
+                or (self.width, self.height) not in GPT_IMAGE_SIZES
+                or self.sampler != GPT_SAMPLER or self.steps != 1
+                or self.cfg_scale != 0 or self.quality or self.negative_prompt
+            ):
+                raise ValueError("Preparation uses one GPT image with dedicated sources")
         if self.reference is not None:
             if self.effective_character_prompts:
                 raise ValueError("Reference generation does not use native character prompts")
@@ -976,7 +1005,8 @@ class JobStore:
     ) -> HistoryPage:
         # Manual jobs are ordinary submissions: no style-experiment or dataset metadata.
         manual = (
-            " AND json_extract(settings_json, '$.experiment') IS NULL" if manual_only else ""
+            " AND json_extract(settings_json, '$.experiment') IS NULL"
+            " AND json_extract(settings_json, '$.preparation') IS NULL" if manual_only else ""
         )
         with self.database.connect() as connection:
             rows = connection.execute(
@@ -1033,6 +1063,11 @@ class JobStore:
             ).fetchone()
             if row is None:
                 return None
+            if connection.execute(
+                "SELECT 1 FROM character_workflow_revisions WHERE user_id = ? AND job_id = ?",
+                (user_id, job_id),
+            ).fetchone():
+                return "workflow_in_use"
             if row["status"] in ("queued", "running"):
                 return "active"
             if _valid_experiment(row["settings_json"]):
@@ -1316,7 +1351,9 @@ class GenerationManager:
     @staticmethod
     def lane(request: GenerationRequest) -> str:
         reference = request.reference
-        return "gpt" if reference is not None and reference.mode == "gpt" else "novelai"
+        return "gpt" if request.preparation is not None or (
+            reference is not None and reference.mode == "gpt"
+        ) else "novelai"
 
     def views(self, jobs: Sequence[HistoryItem], user_id: str) -> list[GenerationView]:
         """Batch the discard and caption lookups for pages instead of one query per job."""
@@ -1435,18 +1472,28 @@ class GenerationManager:
                     if not self.store.record_provider_request(user_id, job_id, arguments):
                         raise RuntimeError("Provider request could not be recorded")
 
-                if parameters.reference is not None:
+                if parameters.reference is not None or parameters.preparation is not None:
+                    preparation = parameters.preparation
+                    pinned = (
+                        preparation.source_references + (
+                            [preparation.base_reference] if preparation.base_reference else []
+                        ) if preparation else parameters.reference.images
+                    )
+                    from .workflow_references import PinnedReferenceResolver
+                    resolver = PinnedReferenceResolver(self.store.database, self.cache)
                     references = [
-                        self.references(user_id, image.id, image.sha256)
-                        for image in parameters.reference.images
+                        resolver.read(user_id, image) if image.origin == "workflow"
+                        else self.references(user_id, image.id, image.sha256)
+                        for image in pinned
                     ]
                     if any(data is None for data in references):
                         self.store.finish(job_id, error_code="reference_unavailable")
                         return
                     provider = (
-                        self.gpt_provider if parameters.reference.mode == "gpt" else self.provider
+                        self.gpt_provider if preparation or parameters.reference.mode == "gpt"
+                        else self.provider
                     )
-                    if provider is None and parameters.reference.mode == "gpt":
+                    if provider is None and (preparation or parameters.reference.mode == "gpt"):
                         self.store.finish(job_id, error_code="gpt_image_unavailable")
                         return
                     if not isinstance(provider, RequestRecordingImageProvider):

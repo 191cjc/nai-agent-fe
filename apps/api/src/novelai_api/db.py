@@ -9,7 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from urllib.parse import quote
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 
 def _restrict_existing_file(path: Path, *, missing_ok: bool = False) -> None:
@@ -90,6 +90,7 @@ class Database:
                 (13, "0013_purged_images.sql"),
                 (14, "0014_dataset_recipes.sql"),
                 (15, "0015_provider_image_links.sql"),
+                (16, "0016_character_workflows.sql"),
             ):
                 if version >= next_version:
                     continue
@@ -124,6 +125,10 @@ class Database:
                 connection.execute("SELECT completed_at FROM purged_images LIMIT 1")
                 connection.execute("SELECT 1 FROM dataset_recipes LIMIT 1")
                 connection.execute("SELECT 1 FROM provider_image_links LIMIT 1")
+                for table in ("character_workflows", "character_workflow_revisions",
+                              "character_workflow_advice", "character_workflow_launches",
+                              "character_workflow_dependencies"):
+                    connection.execute(f"SELECT 1 FROM {table} LIMIT 1")
             return True
         except (sqlite3.Error, OSError):
             return False

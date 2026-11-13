@@ -213,6 +213,22 @@ Captured provider requests use current schema5; see [Database](./database-guidel
   private non-content metadata. Do not invoke cleanup or image/reference routes
   against real datasets to test a release.
 
+## Saved Character Workflow Rollout (Schema 16)
+
+- Publish the schema16 API before the workflow web. Preserve the private
+  verified online backup, idle/shutdown checks, existing table counts and
+  generation/reference file inventories. Migration16 only adds owner-private
+  workflow/revision/advice/launch/dependency tables; it does not rewrite old
+  definitions or move image bytes. Verify those tables and schema16 readiness
+  using metadata only, and verify exact running OpenAPI against the committed
+  snapshot before activating web assets.
+- After migration16 commits, retain its compatible API during web fallback;
+  never restore the live database or restart schema15-only code as automatic
+  recovery. Check authenticated boundaries with unauthenticated 401/no-store
+  probes, not real reference/image/dataset reads or paid actions. Existing
+  provider configuration stays unchanged. Stage from the reviewed commit so
+  concurrent recipe/editor changes cannot enter the release.
+
 ## Validation & Error Matrix
 
 | Condition | Required behavior |

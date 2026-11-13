@@ -1,5 +1,6 @@
 import { isSnapshot, isSnapshotPage, validRequestSections, type PromptSections, type PromptSnapshot, type PromptSnapshotCreate, type PromptSnapshotPage } from './prompt-sections'
 import type { DatasetDraw, Recipe, RecipeSummary, SampleResult, StoredRecipe, StyleEdits } from './recipe'
+import type { WorkflowAdvice, WorkflowDetail, WorkflowDraft, WorkflowLaunch, WorkflowOperation, WorkflowPage, WorkflowPreparation, WorkflowPreparationResult, WorkflowRevision, WorkflowSave, WorkflowSummary } from './character-workflow-types'
 export type { PromptSections, PromptSnapshot, PromptSnapshotCreate, PromptSnapshotEntry, PromptSnapshotSummary, PromptSnapshotPage } from './prompt-sections'
 
 export interface UserInfo {
@@ -50,6 +51,7 @@ export interface RerunEdits {
 export interface ReferenceImageUse {
   id: string
   sha256: string
+  origin?: 'library' | 'workflow'
 }
 
 /** Frozen reference images for one character dataset group; bytes stay on the server. */
@@ -74,6 +76,8 @@ export interface Capabilities {
   gpt_image_model: string | null
   /** Server cap for one GPT run's concurrency (absent on older servers). */
   gpt_concurrency_max?: number | null
+  novelai_images?: boolean
+  trait_advice?: boolean
 }
 
 export interface ReferenceImage {
@@ -151,6 +155,11 @@ export interface GenerationRequest {
   experiment?: ExperimentContext | null
   prompt_sections?: PromptSections | null
   reference?: ReferenceUse | null
+  preparation?: {
+    workflow_id: string; revision_id: string; view: 'front' | 'side' | 'back'
+    source_references: ReferenceImageUse[]; base_reference: ReferenceImageUse | null; instruction: string
+    quality: 'low' | 'medium' | 'high'
+  } | null
 }
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed'
@@ -372,6 +381,37 @@ function checkedHistoryItem<T extends HistoryItem>(item: T): T {
   return item
 }
 
+const workflowUuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+function checkedWorkflowDetail(value: WorkflowDetail, id?: string): WorkflowDetail {
+  const draft = value?.draft
+  if (!workflowUuid(value?.id) || id !== undefined && value.id !== id || typeof value.name !== 'string'
+    || !Number.isSafeInteger(value.version) || value.version < 1 || !draft || !Array.isArray(draft.source_reference_ids)
+    || !draft.source_reference_ids.every(workflowUuid) || !draft.selected_views || !draft.corrections
+    || !['front', 'side', 'back'].every(key => {
+      const view = key as 'front' | 'side' | 'back'
+      return (draft.selected_views[view] === null || workflowUuid(draft.selected_views[view])) && typeof draft.corrections[view] === 'string'
+    }) || typeof draft.traits !== 'string' || !Array.isArray(draft.translations) || !draft.preparation
+    || !Array.isArray(value.selected_revisions) || !Array.isArray(value.active_revisions)
+    || !(value.selection_fingerprint === null || typeof value.selection_fingerprint === 'string')) {
+    throw new ApiFailure(0, 'invalid_response', '工作流响应无效，请重新载入核对。')
+  }
+  return value
+}
+
+function checkedWorkflowOperation<T extends WorkflowAdvice | WorkflowRevision | WorkflowLaunch>(value: T, workflowId: string, operationId?: string): T {
+  if (!workflowUuid(value?.id) || value.workflow_id !== workflowId || operationId !== undefined && value.id !== operationId
+    || !Number.isFinite(value.created_at)) throw new ApiFailure(0, 'invalid_response', '工作流操作响应无效，请核对同一操作。')
+  if ('status' in value && !['queued', 'claimed', 'succeeded', 'failed'].includes(value.status)) {
+    throw new ApiFailure(0, 'invalid_response', '工作流状态无效，请刷新核对。')
+  }
+  if ('gpt_run' in value) {
+    if (!workflowUuid(value.gpt_run_id) || !workflowUuid(value.novelai_run_id)) throw new ApiFailure(0, 'invalid_response', '训练集编号无效。')
+    if (value.gpt_run !== null && checkedRun(value.gpt_run).id !== value.gpt_run_id
+      || value.novelai_run !== null && checkedRun(value.novelai_run).id !== value.novelai_run_id) throw new ApiFailure(0, 'invalid_response', '训练集编号不匹配。')
+  }
+  return value
+}
+
 export class ApiFailure extends Error {
   constructor(
     readonly status: number,
@@ -458,6 +498,17 @@ export function errorText(error: unknown): string {
       unsupported_media_type: '仅支持 PNG 或 JPEG 图片。',
       reference_quota_exceeded: '参考图已达上限（20 张 / 128 MB），请先删除不用的参考图。',
       reference_in_use: '这张参考图正被进行中的批跑使用，结束后才能删除。',
+      workflow_version_conflict: '工作流已在其他窗口修改，请重新载入后再操作。',
+      workflow_operation_conflict: '这个操作编号已用于其他内容，请先核对已保存的记录。',
+      workflow_view_invalid: '请选择本视图已成功生成的版本。',
+      workflow_views_incomplete: '请先分别确认正面、侧面和背面的一个版本。',
+      workflow_traits_unreviewed: '请根据当前三视图检查并确认角色特征。',
+      workflow_advice_stale: '这份建议对应先前的视图选择，请使用当前视图的建议或手动确认特征。',
+      workflow_preparation_active: '此视图已有排队或执行中的任务，请等待完成。',
+      workflow_advice_active: '已有排队或执行中的角色建议，请等待完成。',
+      workflow_configuration_invalid: '请检查并填写两套训练集的内容、画风池和生成设置。',
+      workflow_reference_in_use: '这张参考图由已保存的工作流保留，暂时不能删除。',
+      workflow_generation_in_use: '这张三视图由已保存的工作流保留，暂时不能清理。',
       reference_not_found: '参考图不存在或已删除，请重新选择。',
       reference_unavailable: '参考图已被删除或内容变化，本条已跳过。',
       unsupported_reference_mode: 'NovelAI 服务不支持该参考图模式（MCP 服务未提供精准参考参数），本组未付费。',
@@ -723,6 +774,62 @@ export class WorkspaceApi {
     return this.request('/api/capabilities', { signal })
   }
 
+  characterWorkflows(offset = 0, signal?: AbortSignal): Promise<WorkflowPage<WorkflowSummary>> {
+    return this.request(`/api/character-workflows?limit=20&offset=${offset}`, { signal })
+  }
+
+  async characterWorkflow(id: string, signal?: AbortSignal): Promise<WorkflowDetail> {
+    return checkedWorkflowDetail(await this.request<WorkflowDetail>(`/api/character-workflows/${encodeURIComponent(id)}`, { signal }), id)
+  }
+
+  async createCharacterWorkflow(value: { id: string; name: string; draft: WorkflowDraft }, signal?: AbortSignal): Promise<WorkflowDetail> {
+    return checkedWorkflowDetail(await this.request<WorkflowDetail>('/api/character-workflows', { method: 'POST', body: JSON.stringify(value), signal }), value.id)
+  }
+
+  async saveCharacterWorkflow(id: string, value: WorkflowSave, signal?: AbortSignal): Promise<WorkflowDetail> {
+    return checkedWorkflowDetail(await this.request<WorkflowDetail>(`/api/character-workflows/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(value), signal }), id)
+  }
+
+  workflowRevisions(id: string, offset = 0, signal?: AbortSignal): Promise<WorkflowPage<WorkflowRevision>> {
+    return this.request(`/api/character-workflows/${encodeURIComponent(id)}/revisions?limit=20&offset=${offset}`, { signal })
+  }
+
+  async workflowRevision(id: string, revisionId: string, signal?: AbortSignal): Promise<WorkflowRevision> {
+    return checkedWorkflowOperation(await this.request<WorkflowRevision>(`/api/character-workflows/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revisionId)}`, { signal }), id, revisionId)
+  }
+
+  async prepareWorkflow(id: string, value: WorkflowPreparation, signal?: AbortSignal): Promise<WorkflowPreparationResult> {
+    const result = await this.request<WorkflowPreparationResult>(`/api/character-workflows/${encodeURIComponent(id)}/preparations`, { method: 'POST', body: JSON.stringify(value), signal })
+    if (result?.operation_id !== value.operation_id || !Array.isArray(result.revisions) || result.revisions.length !== value.views.length
+      || !value.views.every(view => result.revisions.some(revision => revision.view === view && revision.operation_id === value.operation_id))) throw new ApiFailure(0, 'invalid_response', '三视图操作响应不匹配，请核对同一操作。')
+    result.revisions.forEach(revision => checkedWorkflowOperation(revision, id))
+    return result
+  }
+
+  workflowAdvice(id: string, offset = 0, signal?: AbortSignal): Promise<WorkflowPage<WorkflowAdvice>> {
+    return this.request(`/api/character-workflows/${encodeURIComponent(id)}/advice?limit=20&offset=${offset}`, { signal })
+  }
+
+  async requestWorkflowAdvice(id: string, value: WorkflowOperation, signal?: AbortSignal): Promise<WorkflowAdvice> {
+    return checkedWorkflowOperation(await this.request<WorkflowAdvice>(`/api/character-workflows/${encodeURIComponent(id)}/advice`, { method: 'POST', body: JSON.stringify(value), signal }), id, value.operation_id)
+  }
+
+  async workflowAdviceOperation(id: string, operationId: string, signal?: AbortSignal): Promise<WorkflowAdvice> {
+    return checkedWorkflowOperation(await this.request<WorkflowAdvice>(`/api/character-workflows/${encodeURIComponent(id)}/advice/${encodeURIComponent(operationId)}`, { signal }), id, operationId)
+  }
+
+  workflowLaunches(id: string, offset = 0, signal?: AbortSignal): Promise<WorkflowPage<WorkflowLaunch>> {
+    return this.request(`/api/character-workflows/${encodeURIComponent(id)}/launches?limit=20&offset=${offset}`, { signal })
+  }
+
+  async launchWorkflow(id: string, value: WorkflowOperation, signal?: AbortSignal): Promise<WorkflowLaunch> {
+    return checkedWorkflowOperation(await this.request<WorkflowLaunch>(`/api/character-workflows/${encodeURIComponent(id)}/launches`, { method: 'POST', body: JSON.stringify(value), signal }), id, value.operation_id)
+  }
+
+  async workflowLaunch(id: string, operationId: string, signal?: AbortSignal): Promise<WorkflowLaunch> {
+    return checkedWorkflowOperation(await this.request<WorkflowLaunch>(`/api/character-workflows/${encodeURIComponent(id)}/launches/${encodeURIComponent(operationId)}`, { signal }), id, operationId)
+  }
+
   referenceImages(signal?: AbortSignal): Promise<{ items: ReferenceImage[] }> {
     return this.request('/api/reference-images', { signal })
   }
@@ -744,10 +851,10 @@ export class WorkspaceApi {
   }
 
   /** Small WebP preview of an owner reference image; the full image loads only on demand. */
-  async referenceThumbnail(id: string, signal?: AbortSignal): Promise<Blob> {
+  async referenceThumbnail(id: string, signal?: AbortSignal, origin: 'library' | 'workflow' = 'library'): Promise<Blob> {
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new ApiFailure(0, 'invalid_reference', 'Invalid reference image id.')
     const version = this.sessionVersion
-    const response = await this.fetcher.call(globalThis, `${this.webBasePath}/api/reference-images/${id}/thumbnail`, { credentials: 'include', cache: 'no-store', signal })
+    const response = await this.fetcher.call(globalThis, `${this.webBasePath}/api/${origin === 'workflow' ? 'character-workflow-references' : 'reference-images'}/${id}/thumbnail`, { credentials: 'include', cache: 'no-store', signal })
     if (response.status === 401) {
       if (version === this.sessionVersion) this.onUnauthorized()
       throw new ApiFailure(401, 'session_expired', 'Session expired.')
@@ -759,10 +866,10 @@ export class WorkspaceApi {
     return blob
   }
 
-  async referenceImage(id: string, signal?: AbortSignal): Promise<Blob> {
+  async referenceImage(id: string, signal?: AbortSignal, origin: 'library' | 'workflow' = 'library'): Promise<Blob> {
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new ApiFailure(0, 'invalid_image_path', 'Invalid reference image.')
     const version = this.sessionVersion
-    const response = await this.fetcher.call(globalThis, `${this.webBasePath}/api/reference-images/${id}/image`, { credentials: 'include', cache: 'no-store', signal })
+    const response = await this.fetcher.call(globalThis, `${this.webBasePath}/api/${origin === 'workflow' ? 'character-workflow-references' : 'reference-images'}/${id}/image`, { credentials: 'include', cache: 'no-store', signal })
     if (response.status === 401) {
       if (version === this.sessionVersion) this.onUnauthorized()
       throw new ApiFailure(401, 'session_expired', 'Session expired.')

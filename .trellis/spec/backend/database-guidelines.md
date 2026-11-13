@@ -28,7 +28,7 @@ generated image bytes to it.
   directories or change the process-wide umask.
 - Admin migrations run before API readiness. DB schema lives in the ordered SQL
   files under `migrations/`, from `0001_auth.sql` through
-  `0015_provider_image_links.sql`, with `PRAGMA user_version` and transactional scripts.
+  `0016_character_workflows.sql`, with `PRAGMA user_version` and transactional scripts.
   Store job parameters, effective
   seed, timestamps and outcome, including optional experiment metadata in
   settings_json. Durable compact run/cursor/seed/Stop state uses the schema3 run table; see
@@ -60,6 +60,11 @@ generated image bytes to it.
   links_json, recorded_at)`: upstream signed download links, index-aligned with the
   job's images, written in the same transaction that marks the job succeeded. See
   [Browser API](./api-contract.md#upstream-image-links).
+- Schema16 adds owner-scoped saved character workflows, immutable view revisions,
+  advice operations, launch snapshots and media dependencies. Preparation images
+  remain existing private generation files. Link/claim/delete and paired-run
+  creation checks share write transactions; see
+  [Saved Character LoRA Workflow](./character-workflow-contract.md).
 - Deploy the API on a trusted, private data volume. Existing parent directory
   modes and Windows ACLs require operator review; these POSIX modes do not
   protect against an attacker who can replace paths inside the directory.

@@ -232,6 +232,12 @@ class ReferenceImageStore:
         return OwnerVibeTokens(self, user_id)
 
     def in_use(self, connection, user_id: str, image_id: str) -> bool:
+        if connection.execute(
+            "SELECT 1 FROM character_workflow_dependencies "
+            "WHERE user_id = ? AND origin = 'library' AND reference_id = ?",
+            (user_id, image_id),
+        ).fetchone():
+            return True
         rows = connection.execute(
             "SELECT definition_json FROM style_experiment_runs WHERE user_id = ? "
             "AND status IN ('running', 'stopping')", (user_id,),

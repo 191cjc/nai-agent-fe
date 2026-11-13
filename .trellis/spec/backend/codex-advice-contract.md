@@ -77,7 +77,12 @@ do not prove that every tool is unavailable before execution.
   contract. `AdviceService` caps input/output, admits at most
   two concurrent turns and sets a 45-second deadline. Abort and close the
   SDK execution before removing the temporary workspace on failure, timeout,
-  cancellation and shutdown. Never write advice text or output to SQLite.
+  cancellation and shutdown. General text and library trait advice never write
+  advice text or output to SQLite. The saved
+  [Character Workflow](./character-workflow-contract.md#3-contracts) is a scoped
+  exception: it retains explicit workflow advice inputs/results and safe operation
+  state in owner-private tables. SDK threads and temporary turn workspaces remain
+  isolated and disposable; workflow persistence does not make general advice stateful.
 - A completed tool-free turn can contain intermediate `agent_message` items
   before its final answer. Match the pinned SDK's last-completed-message rule:
   validate the final message after the successful turn/stream has completed,

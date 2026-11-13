@@ -62,6 +62,13 @@ and review how the web app consumes the change.
   validated prompt_sections metadata while retaining effective provider fields.
   See [Prompt Sections and Snapshots](./prompt-sections-contract.md) for exact
   types, exclusion of hidden text, idempotency, errors and schema4.
+- `/api/character-workflows` provides saved three-view preparation, explicit
+  persisted trait advice and atomic paired GPT/NovelAI dataset acceptance.
+  `/api/character-workflow-references/{revision_id}/image|thumbnail` serves
+  retained preparation results only to their owner. Configuration capabilities
+  add `novelai_images` and `trait_advice`. See
+  [Saved Character LoRA Workflow](./character-workflow-contract.md) for wire
+  shapes, optimistic versions, uncertain-operation reconciliation and schema16.
 
 ## Contracts
 

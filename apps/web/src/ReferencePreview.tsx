@@ -4,53 +4,54 @@ import { createPortal } from 'react-dom'
 import { ApiFailure, type WorkspaceApi } from './api'
 
 /** Loads the small WebP preview of one reference image; retries once when previews are busy. */
-export function useReferenceThumbnail(api: WorkspaceApi, id: string): { url: string | null; failed: boolean } {
-  const [state, setState] = useState<{ id: string; url: string | null; failed: boolean }>({ id, url: null, failed: false })
+export function useReferenceThumbnail(api: WorkspaceApi, id: string, origin: 'library' | 'workflow' = 'library'): { url: string | null; failed: boolean } {
+  const identity = `${origin}:${id}`
+  const [state, setState] = useState<{ id: string; url: string | null; failed: boolean }>({ id: identity, url: null, failed: false })
   useEffect(() => {
     const controller = new AbortController()
     let created: string | null = null
     const load = (attempt: number): void => {
-      api.referenceThumbnail(id, controller.signal).then(blob => {
+      api.referenceThumbnail(id, controller.signal, origin).then(blob => {
         if (controller.signal.aborted) return
         created = URL.createObjectURL(blob)
-        setState({ id, url: created, failed: false })
+        setState({ id: identity, url: created, failed: false })
       }).catch(exception => {
         if (controller.signal.aborted) return
         if (exception instanceof ApiFailure && exception.retryable && attempt === 0) {
           window.setTimeout(() => { if (!controller.signal.aborted) load(1) }, 1500)
           return
         }
-        setState({ id, url: null, failed: true })
+        setState({ id: identity, url: null, failed: true })
       })
     }
-    setState({ id, url: null, failed: false })
+    setState({ id: identity, url: null, failed: false })
     load(0)
     return () => {
       controller.abort()
       if (created) URL.revokeObjectURL(created)
     }
-  }, [api, id])
-  return state.id === id ? state : { url: null, failed: false }
+  }, [api, id, origin, identity])
+  return state.id === identity ? state : { url: null, failed: false }
 }
 
 /** Thumbnail button; clicking opens the full-size reference image in a dialog. */
-export function ReferenceThumb({ api, id, label, className }: {
-  api: WorkspaceApi; id: string; label: string; className?: string
+export function ReferenceThumb({ api, id, label, className, origin = 'library' }: {
+  api: WorkspaceApi; id: string; label: string; className?: string; origin?: 'library' | 'workflow'
 }) {
-  const { url, failed } = useReferenceThumbnail(api, id)
+  const { url, failed } = useReferenceThumbnail(api, id, origin)
   const [open, setOpen] = useState(false)
   return <>
     <button className={`reference-thumb${className ? ` ${className}` : ''}`} type="button" title="点击放大查看" aria-label={`放大查看${label}`}
       onClick={event => { event.preventDefault(); event.stopPropagation(); setOpen(true) }}>
       {url ? <img src={url} alt={label} /> : <span className="reference-placeholder">{failed ? '预览不可用' : '加载中'}</span>}
     </button>
-    {open && <ReferencePreviewDialog api={api} id={id} label={label} onClose={() => setOpen(false)} />}
+    {open && <ReferencePreviewDialog key={`${origin}:${id}`} api={api} id={id} origin={origin} label={label} onClose={() => setOpen(false)} />}
   </>
 }
 
 /** Full-size reference image, fetched only while the dialog is open. */
-function ReferencePreviewDialog({ api, id, label, onClose }: {
-  api: WorkspaceApi; id: string; label: string; onClose: () => void
+function ReferencePreviewDialog({ api, id, label, onClose, origin }: {
+  api: WorkspaceApi; id: string; label: string; onClose: () => void; origin: 'library' | 'workflow'
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const closeRef = useRef(onClose)
@@ -71,7 +72,7 @@ function ReferencePreviewDialog({ api, id, label, onClose }: {
   useEffect(() => {
     const controller = new AbortController()
     let created: string | null = null
-    api.referenceImage(id, controller.signal).then(blob => {
+    api.referenceImage(id, controller.signal, origin).then(blob => {
       if (controller.signal.aborted) return
       created = URL.createObjectURL(blob)
       setUrl(created)
@@ -80,10 +81,10 @@ function ReferencePreviewDialog({ api, id, label, onClose }: {
       controller.abort()
       if (created) URL.revokeObjectURL(created)
     }
-  }, [api, id])
+  }, [api, id, origin])
 
   return createPortal(<dialog className="snapshot-dialog reference-preview-dialog" ref={dialogRef} aria-label={label}
-    onCancel={event => { event.preventDefault(); closeRef.current() }}
+    onCancel={event => { if (event.target === event.currentTarget) { event.preventDefault(); closeRef.current() } }}
     onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
     onClick={event => { if (event.target === event.currentTarget) closeRef.current() }}>
     <div className="snapshot-dialog-content">

@@ -67,6 +67,26 @@ def gpt_prompt(parameters: GenerationRequest) -> str:
     return "\n".join(lines)
 
 
+def preparation_prompt(parameters: GenerationRequest) -> str:
+    purpose = parameters.preparation
+    if purpose is None:
+        raise ValueError("Preparation metadata is required")
+    lines = [
+        "Preserve the original art style and character design of the attached source images.",
+        "Keep the same facial features, hair, eyes, outfit, accessories, props and colours; "
+        "preserve the original rendering, linework and colouring technique.",
+        f"Draw exactly one full-body {purpose.view} view of this character, "
+        "head and feet fully visible, on a simple plain background.",
+        "No turnaround sheet, multiple panels, text, watermark, signature or extra characters.",
+    ]
+    if purpose.base_reference is not None:
+        lines.append("The last attached image is the selected base version to correct; "
+                     "the preceding images are the original character/style references.")
+    if purpose.instruction.strip():
+        lines.append(f"Requested correction: {purpose.instruction.strip()}")
+    return "\n".join(lines)
+
+
 class GptImageProvider:
     """One multipart /images/edits call per group; never retried after sending."""
 
@@ -88,16 +108,22 @@ class GptImageProvider:
         *, references: Sequence[bytes] = (), vibe_tokens: VibeTokens | None = None,
     ) -> Sequence[GeneratedImage]:
         reference = parameters.reference
+        preparation = parameters.preparation
+        pinned = (preparation.source_references + (
+            [preparation.base_reference] if preparation.base_reference else []
+        ) if preparation else reference.images if reference else [])
         if (
-            reference is None or reference.mode != "gpt" or not references
-            or len(references) != len(reference.images)
+            (preparation is None and (reference is None or reference.mode != "gpt"))
+            or not references or len(references) != len(pinned)
         ):
             raise ProviderFailure("reference_unavailable")
         fields = {
-            "model": self.model, "prompt": gpt_prompt(parameters),
+            "model": self.model, "prompt": (preparation_prompt(parameters) if preparation
+                                          else gpt_prompt(parameters)),
             "size": f"{parameters.width}x{parameters.height}",
             "n": str(parameters.sample_count),
-            **({"quality": reference.gpt_quality} if reference.gpt_quality else {}),
+            **({"quality": preparation.quality} if preparation else
+               {"quality": reference.gpt_quality} if reference.gpt_quality else {}),
         }
         files = [
             ("image[]", (
@@ -111,7 +137,7 @@ class GptImageProvider:
             **fields, "provider": "gpt-image",
             "images": [
                 {"sha256": image.sha256, "byte_size": len(data)}
-                for image, data in zip(reference.images, references, strict=True)
+                for image, data in zip(pinned, references, strict=True)
             ],
         })
         deadline = time.monotonic() + self.timeout

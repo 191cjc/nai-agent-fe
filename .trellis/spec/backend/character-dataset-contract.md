@@ -8,6 +8,12 @@ runs are dataset runs (`kind: "dataset"`) and inherit every rule in
 [Dataset Runs and Export](./dataset-run-contract.md) and
 [Durable Experiments](./durable-experiment-contract.md).
 
+Saved preparation, workflow-origin references and paired launches follow
+[Saved Character LoRA Workflow](./character-workflow-contract.md). Library
+trait advice below remains stateless; only explicit saved workflow advice is
+persisted. Legacy `{id, sha256}` references omit the default library origin;
+workflow revisions add `origin: 'workflow'` and use retained generation bytes.
+
 ## Signatures
 
 - Schema 6 (`0006_reference_images.sql`): `reference_images(user_id, id,
@@ -19,7 +25,7 @@ runs are dataset runs (`kind: "dataset"`) and inherit every rule in
   `Content-Type: image/png|image/jpeg`, ≤ 8 MiB, 415/413/422/409);
   `POST /api/reference-images/from-result {job_id, image_index}`;
   `GET /api/reference-images/{id}/image`; `DELETE /api/reference-images/{id}`
-  (409 `reference_in_use` while a running/stopping run references it).
+  (409 `reference_in_use` while a running/stopping run or saved workflow references it).
 - `POST /api/reference-images/trait-advice {reference_ids (1..4), traits}`
   → `{suggestion, translations: [{tag, translation}]}`; same errors as `/api/advice` plus
   `422 reference_not_found` and `502 advice_image_unsupported`.

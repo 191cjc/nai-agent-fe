@@ -66,8 +66,8 @@ function failureText(error: unknown): string {
 }
 
 /** Owner reference images with lazily loaded thumbnails; selection is capped at four. */
-function ReferencePicker({ api, selected, onChange }: {
-  api: WorkspaceApi; selected: string[]; onChange: (update: (current: string[]) => string[]) => void
+export function ReferencePicker({ api, selected, onChange, pruneMissing = true }: {
+  api: WorkspaceApi; selected: string[]; onChange: (update: (current: string[]) => string[]) => void; pruneMissing?: boolean
 }) {
   const [items, setItems] = useState<ReferenceImage[]>([])
   const [loading, setLoading] = useState(true)
@@ -76,6 +76,13 @@ function ReferencePicker({ api, selected, onChange }: {
   const [error, setError] = useState('')
   const uploaded = useRef<ReferenceImage[]>([])
   const input = useRef<HTMLInputElement>(null)
+  const writes = useRef<AbortController | null>(null)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; writes.current?.abort() }
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -83,12 +90,13 @@ function ReferencePicker({ api, selected, onChange }: {
     void (async () => {
       try {
         const { items: loaded } = await api.referenceImages(controller.signal)
+        if (controller.signal.aborted) return
         // Keep uploads that finished while this list was loading; the server list is otherwise authoritative.
         const known = new Set(loaded.map(item => item.id))
         const kept = uploaded.current.filter(item => !known.has(item.id))
         setItems([...kept, ...loaded])
         const present = new Set([...known, ...kept.map(item => item.id)])
-        onChange(current => current.filter(id => present.has(id)))
+        if (pruneMissing) onChange(current => current.filter(id => present.has(id)))
       } catch (exception) {
         if (!controller.signal.aborted) setError(failureText(exception))
       } finally {
@@ -108,31 +116,35 @@ function ReferencePicker({ api, selected, onChange }: {
     if (file.size > MAX_UPLOAD_BYTES) { setError('参考图超过 8 MB。'); return }
     setBusy(true)
     setError('')
+    const controller = new AbortController()
+    writes.current = controller
     try {
-      const created = await api.uploadReferenceImage(file)
+      const created = await api.uploadReferenceImage(file, controller.signal)
+      if (!mounted.current || controller.signal.aborted) return
       uploaded.current = [created, ...uploaded.current]
       setItems(current => [created, ...current])
       onChange(current => current.length < MAX_REFERENCES ? [...current, created.id] : current)
     } catch (exception) {
-      setError(failureText(exception))
+      if (mounted.current && !controller.signal.aborted) setError(failureText(exception))
     } finally {
-      setBusy(false)
+      if (mounted.current && !controller.signal.aborted) setBusy(false)
     }
   }
 
   async function remove(item: ReferenceImage) {
-    if (!window.confirm('删除这张参考图？已完成的批跑记录不受影响。')) return
+    if (!window.confirm('删除这张参考图？工作流或训练集仍在使用的参考图会保留。')) return
     setBusy(true)
     setError('')
     try {
       await api.deleteReferenceImage(item.id)
+      if (!mounted.current) return
       setItems(current => current.filter(other => other.id !== item.id))
       uploaded.current = uploaded.current.filter(other => other.id !== item.id)
       onChange(current => current.filter(id => id !== item.id))
     } catch (exception) {
-      setError(failureText(exception))
+      if (mounted.current) setError(failureText(exception))
     } finally {
-      setBusy(false)
+      if (mounted.current) setBusy(false)
     }
   }
 

@@ -49,6 +49,26 @@ style and no trait tags. 「根据参考图建议角色特征」 sends the selec
 images to the configured AI advice provider on explicit request (paid). See
 `../../.trellis/spec/backend/character-dataset-contract.md`.
 
+「角色 LoRA 工作流」 opens the saved three-stage character dataset dialog.
+Create a named workflow, choose original references, then explicitly generate
+three independent GPT front/side/back images preserving the source design and
+art style. Each view supports text corrections and a retained version history;
+choose a confirmed version manually. Next request bilingual identity advice
+or edit traits yourself, then explicitly apply/review them against the selected
+trio. The final stage has independent editable GPT and NovelAI Precise content
+libraries and four-style default pools. One action accepts both dataset runs
+atomically; queue waits and Stop remain independent per branch. Use the existing
+result viewer for review and export.
+
+Names, references, revisions, advice, edited traits, both configurations and
+launch links are saved privately on the server. Closing/reopening restores the
+workflow without submitting paid requests. New revisions and advice never
+silently replace confirmed choices; interrupted uncertain work requires an
+explicit retry. Saved workflows protect their source and preparation images
+from generic deletion. This feature prepares datasets; it does not run GPU
+LoRA training. Deploy the schema16-compatible API before this frontend. See
+`../../.trellis/spec/backend/character-workflow-contract.md`.
+
 For new style and character LoRA training, prefix the trigger word with `aoqi`
 by direct concatenation: `shipo` becomes `aoqishipo`, and `ciyuan` becomes
 `aoqiciyuan`. Do not insert a space, underscore or hyphen between `aoqi` and

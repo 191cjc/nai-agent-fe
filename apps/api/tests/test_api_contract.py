@@ -99,6 +99,24 @@ def test_openapi_contract_matches_snapshot_without_database_or_provider_calls(
         ("/api/tags/search", "post"): {401, 403, 422, 429, 502, 503, 504},
         ("/api/advice", "post"): {401, 403, 422, 429, 502, 503, 504},
     }
+    expected_errors.update({
+        ("/api/character-workflows", "get"): {401, 422, 503},
+        ("/api/character-workflows", "post"): {401, 403, 409, 422, 503},
+    })
+    for suffix in ("", "/revisions", "/revisions/{revision_id}", "/advice",
+                   "/advice/{operation_id}", "/launches", "/launches/{launch_id}"):
+        expected_errors[("/api/character-workflows/{workflow_id}" + suffix, "get")] = {
+            401, 404, 422, 503,
+        }
+    for suffix, method in (("", "put"), ("/preparations", "post"),
+                           ("/advice", "post"), ("/launches", "post")):
+        expected_errors[("/api/character-workflows/{workflow_id}" + suffix, method)] = {
+            401, 403, 404, 409, 422, 503,
+        }
+    for suffix in ("image", "thumbnail"):
+        expected_errors[("/api/character-workflow-references/{revision_id}/" + suffix, "get")] = {
+            401, 404, 422, 503,
+        }
     documented_errors = {
         (path, method): {
             int(status): response
