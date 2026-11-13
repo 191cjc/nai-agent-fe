@@ -102,3 +102,41 @@ All test/build verification used private /var/tmp scratch. Remove the session-ow
 ### Status
 
 [OK] **Completed**
+
+
+## Session 4: Deploy combined four-view and recipe improvements
+<!-- trellis-session: v=2 fp=4aa057f6307c7e77 -->
+
+**Date**: 2026-11-13
+**Task**: Deploy combined four-view and recipe improvements
+**Branch**: `feat/character-lora-workflow`
+
+### Summary
+
+Published verified combined commit 99d22c4 through the new redeployer with checksum/count-only supplemental gates; schema16 to17 migrated, existing records/configuration and 18811 media files preserved.
+
+### Main Changes
+
+- Combined the completed bulk style-tag filling and coordinated outfit/footwear recipe changes with the confirmed-front four-view workflow; preserved unrelated parallel task metadata.
+- Detected a concurrent recipe-only release during preflight; verified its recipe code matches the combined snapshot before continuing with the full release.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `99d22c4` | feat: refine recipe style filling and coordinated outfit draws |
+| `aff15c8` | feat: anchor four-view preparation to a confirmed front |
+
+### Testing
+
+- [OK] Isolated exact-commit source proof: 204 tracked files, 107 deployment inputs and11 Web artifacts matched file sets and SHA256.
+- [OK] 1326 API tests passed in230.96s with2 existing dependency warnings;41 deployment tests, API/deploy Ruff, offline uv lock, frontend ESLint/TypeScript and clean-environment production build passed.
+- [OK] New redeployer succeeded: release20261113T131617Z-99d22c44b043; schema17, zero foreign-key violations, exact running OpenAPI, public readiness,401/no-store boundaries, all-table count preservation, configuration checksum,18811 retained-media hashes and11 public artifacts verified. Normal65-second stop deadline restored; no paid probes or private content inspection.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Audit and backup retained privately under /var/lib/novelai/backups/20261113T131617Z-99d22c44b043; retain the schema17-compatible API and fix forward after migration.
