@@ -1,0 +1,532 @@
+"""Redeployment checks use synthetic state and mocked host commands exclusively."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+DEPLOY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DEPLOY))
+SPEC = importlib.util.spec_from_file_location("redeploy", DEPLOY / "redeploy.py")
+redeploy = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = redeploy
+SPEC.loader.exec_module(redeploy)
+
+
+class SyntheticTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(
+            prefix="redeploy-test-", dir="/var/tmp"
+        )
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+
+class SourceTests(SyntheticTest):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "checkout"
+        self.repo.mkdir()
+        self.git("init", "-q")
+        self.git("config", "user.email", "synthetic@example.invalid")
+        self.git("config", "user.name", "Synthetic")
+        for app, files in (("api", redeploy.API_FILES), ("web", redeploy.WEB_FILES)):
+            directory = self.repo / "apps" / app
+            (directory / "src").mkdir(parents=True)
+            for name in files:
+                (directory / name).write_text("synthetic")
+            (directory / "package-lock.json").write_text(
+                json.dumps(
+                    {
+                        "packages": {
+                            "node_modules/fake": {
+                                "resolved": "https://example.invalid/fake.tgz",
+                                "integrity": "sha512-synthetic",
+                            }
+                        }
+                    }
+                )
+            )
+            (directory / "src/main").write_text("synthetic source")
+        (self.repo / "apps/api/uv.lock").write_text(
+            '[[package]]\nname="synthetic"\nsource={editable="."}\n'
+        )
+        (self.repo / "apps/api/contracts").mkdir()
+        (self.repo / "apps/api/contracts/openapi.json").write_text(
+            '{"openapi":"synthetic"}'
+        )
+        (self.repo / ".gitignore").write_text(".env*\n")
+        self.commit()
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", "-C", str(self.repo), *args],
+            check=True,
+            capture_output=True,
+            env=redeploy.clean_env(self.root),
+        ).stdout
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("commit", "-qm", "synthetic")
+
+    def test_stages_exact_commit_excluding_env_and_unrelated_workspace_edits(self):
+        (self.repo / "apps/web/.env.local").write_text("SYNTHETIC_SECRET=sentinel")
+        (self.repo / ".trellis").mkdir()
+        (self.repo / ".trellis/unrelated.md").write_text("other task")
+        source = redeploy.Source.read(self.repo)
+        stage = self.root / "stage"
+        source.stage("web", stage)
+        self.assertFalse((stage / ".env.local").exists())
+        self.assertEqual((stage / "src/main").read_text(), "synthetic source")
+        self.assertNotIn(b"sentinel", b"".join(source.blobs.values()))
+        self.assertEqual(source.commit, self.git("rev-parse", "HEAD").decode().strip())
+
+    def test_rejects_tracked_and_new_source_changes(self):
+        path = self.repo / "apps/web/src/main"
+        path.write_text("modified")
+        with self.assertRaisesRegex(redeploy.DeployError, "uncommitted"):
+            redeploy.Source.read(self.repo)
+        path.write_text("synthetic source")
+        (self.repo / "apps/web/src/new").write_text("new source")
+        with self.assertRaisesRegex(redeploy.DeployError, "uncommitted"):
+            redeploy.Source.read(self.repo)
+
+    def test_explicit_ref_remains_one_snapshot_and_rejects_symlink_inputs(self):
+        previous = self.git("rev-parse", "HEAD").decode().strip()
+        path = self.repo / "apps/web/src/main"
+        path.write_text("next source")
+        self.commit()
+        source = redeploy.Source.read(self.repo, previous)
+        self.assertEqual(source.blobs["apps/web/src/main"], b"synthetic source")
+        path.unlink()
+        path.symlink_to("/etc/passwd")
+        self.commit()
+        with self.assertRaisesRegex(redeploy.DeployError, "Unsafe"):
+            redeploy.Source.read(self.repo)
+
+    def test_rejects_insecure_dependency_archives(self):
+        source = redeploy.Source.read(self.repo)
+        blobs = source.blobs.copy()
+        name = "apps/web/package-lock.json"
+        blobs[name] = blobs[name].replace(b"https://", b"http://")
+        with self.assertRaisesRegex(redeploy.DeployError, "HTTPS"):
+            redeploy.Source(source.commit, blobs).validate_locks()
+
+
+class PrivacyAndFilesystemTests(SyntheticTest):
+    def database(self):
+        path = self.root / "synthetic.sqlite3"
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA user_version=16")
+            for table in redeploy.ACTIVE_QUERIES:
+                connection.execute(
+                    f"CREATE TABLE {table}(status TEXT, private_payload TEXT)"
+                )
+            connection.execute(
+                "INSERT INTO generation_jobs VALUES ('running', 'synthetic secret')"
+            )
+            connection.commit()
+        return path
+
+    def test_idle_gate_reads_only_status_counts_and_fails_closed(self):
+        path = self.database()
+        connect = sqlite3.connect
+        statements = []
+
+        def traced(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        with patch.object(redeploy.sqlite3, "connect", side_effect=traced):
+            with self.assertRaisesRegex(redeploy.DeployError, '"generation_jobs": 1'):
+                redeploy.require_idle(path)
+        self.assertFalse(
+            any(
+                "private_payload" in item or "synthetic secret" in item
+                for item in statements
+            )
+        )
+        with contextlib.closing(connect(path)) as connection:
+            connection.execute("DROP TABLE character_workflow_advice")
+            connection.commit()
+        with self.assertRaisesRegex(redeploy.DeployError, "missing"):
+            redeploy.active_counts(path)
+
+    def test_shared_assets_preserve_old_bytes_and_refuse_collision_or_symlink(self):
+        web = self.root / "web"
+        assets = web / "assets"
+        assets.mkdir(parents=True)
+        shared = self.root / "shared"
+        shared.mkdir()
+        (shared / "old-12345678.js").write_text("old")
+        (assets / "new-12345678.js").write_text("new")
+        redeploy.publish_assets(web, shared)
+        self.assertEqual((shared / "old-12345678.js").read_text(), "old")
+        (assets / "new-12345678.js").write_text("different")
+        with self.assertRaisesRegex(redeploy.DeployError, "overwrite"):
+            redeploy.publish_assets(web, shared)
+        (assets / "new-12345678.js").unlink()
+        (assets / "linked.js").symlink_to(shared / "old-12345678.js")
+        with self.assertRaisesRegex(redeploy.DeployError, "non-regular"):
+            redeploy.publish_assets(web, shared)
+
+    def test_status_reader_creates_wal_sidecars_only_under_service_identity(self):
+        path = self.database()
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+        self.assertFalse(Path(f"{path}-shm").exists())
+        owner = SimpleNamespace(pw_uid=os.geteuid(), pw_gid=os.getegid())
+        identity = [0, 333]
+        connect = sqlite3.connect
+
+        def service_connect(*args, **kwargs):
+            self.assertEqual(identity, [owner.pw_uid, owner.pw_gid])
+            return connect(*args, **kwargs)
+
+        with (
+            patch.object(redeploy.os, "geteuid", side_effect=lambda: identity[0]),
+            patch.object(redeploy.os, "getegid", side_effect=lambda: identity[1]),
+            patch.object(
+                redeploy.os,
+                "seteuid",
+                side_effect=lambda value: identity.__setitem__(0, value),
+            ),
+            patch.object(
+                redeploy.os,
+                "setegid",
+                side_effect=lambda value: identity.__setitem__(1, value),
+            ),
+            patch.object(redeploy.pwd, "getpwnam", return_value=owner),
+            patch.object(redeploy.sqlite3, "connect", side_effect=service_connect),
+        ):
+            self.assertEqual(redeploy.active_counts(path)["generation_jobs"], 1)
+        self.assertEqual(identity, [0, 333])
+        for suffix in ("-wal", "-shm"):
+            self.assertEqual(Path(f"{path}{suffix}").stat().st_uid, owner.pw_uid)
+
+    def test_status_reader_restores_credentials_when_sqlite_fails(self):
+        path = self.database()
+        identity = [0, 333]
+        owner = SimpleNamespace(pw_uid=1234, pw_gid=5678)
+        with (
+            patch.object(redeploy.os, "geteuid", side_effect=lambda: identity[0]),
+            patch.object(redeploy.os, "getegid", side_effect=lambda: identity[1]),
+            patch.object(
+                redeploy.os,
+                "seteuid",
+                side_effect=lambda value: identity.__setitem__(0, value),
+            ),
+            patch.object(
+                redeploy.os,
+                "setegid",
+                side_effect=lambda value: identity.__setitem__(1, value),
+            ),
+            patch.object(redeploy.pwd, "getpwnam", return_value=owner),
+            patch.object(
+                redeploy.sqlite3,
+                "connect",
+                side_effect=sqlite3.OperationalError("synthetic"),
+            ),
+        ):
+            with self.assertRaisesRegex(redeploy.DeployError, "aggregate"):
+                redeploy.active_counts(path)
+        self.assertEqual(identity, [0, 333])
+
+    def test_clean_environment_does_not_inherit_keys_or_installer_overrides(self):
+        with patch.dict(
+            os.environ,
+            {
+                "NAI_CODEX_API_KEY": "sentinel",
+                "NODE_OPTIONS": "bad",
+                "UV_INSECURE_HOST": "*",
+                "npm_config_registry": "http://bad",
+            },
+        ):
+            env = redeploy.clean_env(self.root)
+        self.assertNotIn("sentinel", str(env))
+        self.assertNotIn("NODE_OPTIONS", env)
+        self.assertNotIn("UV_INSECURE_HOST", env)
+        self.assertEqual(env["NPM_CONFIG_STRICT_SSL"], "true")
+
+    def test_assets_are_world_readable_even_with_private_operator_umask(self):
+        web, shared = self.root / "web", self.root / "shared"
+        (web / "assets").mkdir(parents=True)
+        shared.mkdir()
+        (web / "assets/bundle-12345678.js").write_text("synthetic")
+        script = (
+            f"import sys; sys.path.insert(0, {str(DEPLOY)!r}); "
+            "from pathlib import Path; from redeploy import publish_assets; "
+            f"publish_assets(Path({str(web)!r}), Path({str(shared)!r}))"
+        )
+        subprocess.run(
+            [sys.executable, "-B", "-c", script],
+            check=True,
+            umask=0o077,
+            env=redeploy.clean_env(self.root),
+        )
+        self.assertEqual((shared / "bundle-12345678.js").stat().st_mode & 0o777, 0o644)
+
+    def test_auth_probe_does_not_read_an_unexpected_success_body(self):
+        class Response:
+            status = 200
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                pass
+
+            def read(self, *_args):
+                raise AssertionError("Private body must not be read")
+
+        with patch.object(redeploy.urllib.request, "build_opener") as build:
+            build.return_value.open.return_value = Response()
+            status, _, body = redeploy.fetch(
+                "https://example.invalid/api/generations", limit=0
+            )
+        self.assertEqual((status, body), (200, b""))
+
+
+class FakeHost:
+    def __init__(self, root, fail=None):
+        self.layout = redeploy.Layout(root)
+        self.state = root / "var/lib/novelai"
+        self.events = []
+        self.fail = fail
+        for directory in (self.layout.api, self.layout.web, self.layout.assets):
+            directory.mkdir(parents=True)
+        self.old_api = self.layout.api / "20260101T000000Z-abcdef0"
+        self.old_web = self.layout.web / "20260101T000000Z-abcdef0"
+        for directory in (self.old_api, self.old_web):
+            directory.mkdir()
+        (self.layout.api.parent / "current").symlink_to(self.old_api)
+        (self.layout.web.parent / "current").symlink_to(self.old_web)
+
+    def record(self, event):
+        self.events.append(event)
+        if self.fail == event:
+            raise redeploy.DeployError(f"synthetic {event} failure")
+
+    def prerequisites(self, **_kwargs):
+        self.record("prerequisites")
+        return self.old_api, self.old_web
+
+    def build(self, _source, release, scratch, **_kwargs):
+        self.scratch = scratch
+        self.record("build")
+        api = self.layout.api / release
+        web = self.layout.web / release
+        api.mkdir()
+        web.mkdir()
+        return api, web
+
+    @contextlib.contextmanager
+    def stop_guard(self):
+        self.record("guard")
+        yield
+        self.record("remove-guard")
+
+    def stop(self):
+        self.record("stop")
+
+    def backup(self, *_args):
+        self.record("backup")
+        return self.state / "backups/synthetic.sqlite3"
+
+    def start(self):
+        self.record("start")
+
+    def verify_api(self, _source, _release):
+        self.record("verify-api")
+
+    def verify_web(self, _release):
+        self.record("verify-web")
+
+
+class FlowTests(SyntheticTest):
+    def run_flow(self, fail=None, web_only=False, idle_failure_at=None):
+        host = FakeHost(self.root, fail)
+        source = redeploy.Source("abcdef0123456789", {})
+        flow = redeploy.Deployment(
+            host, source, "20350101T000000Z-abcdef0", web_only=web_only
+        )
+        self.idle_calls = 0
+
+        def idle(_database):
+            self.idle_calls += 1
+            host.record("idle")
+            if self.idle_calls == idle_failure_at:
+                raise redeploy.DeployError("synthetic busy")
+
+        self.flow, self.host = flow, host
+        with (
+            patch.object(redeploy, "LOCK", self.root / "lock"),
+            patch.object(redeploy, "require_idle", side_effect=idle),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            if fail or idle_failure_at:
+                with self.assertRaises(redeploy.DeployError):
+                    flow.run()
+            else:
+                flow.run()
+        return host
+
+    def test_full_success_orders_backup_api_and_web_and_removes_scratch(self):
+        host = self.run_flow()
+        self.assertLess(host.events.index("backup"), host.events.index("start"))
+        self.assertLess(
+            host.events.index("verify-api"), host.events.index("verify-web")
+        )
+        self.assertEqual(
+            (host.layout.api.parent / "current").resolve().name,
+            "20350101T000000Z-abcdef0",
+        )
+        self.assertFalse(host.scratch.exists())
+
+    def test_build_failure_and_both_busy_checks_keep_service_and_pointers(self):
+        for kwargs in (
+            {"fail": "build"},
+            {"idle_failure_at": 1},
+            {"idle_failure_at": 2},
+        ):
+            with self.subTest(kwargs=kwargs):
+                child = self.root / str(len(list(self.root.iterdir())))
+                child.mkdir()
+                original = self.root
+                self.root = child
+                host = self.run_flow(**kwargs)
+                self.root = original
+                self.assertNotIn("stop", host.events)
+                self.assertEqual(
+                    (host.layout.api.parent / "current").resolve(), host.old_api
+                )
+                self.assertEqual(
+                    (host.layout.web.parent / "current").resolve(), host.old_web
+                )
+
+    def test_backup_failure_recovers_only_old_api_before_new_start(self):
+        host = self.run_flow(fail="backup")
+        self.assertEqual(host.events.count("start"), 1)
+        self.assertFalse(self.flow.new_start_attempted)
+        self.assertEqual((host.layout.api.parent / "current").resolve(), host.old_api)
+
+    def test_failed_new_start_or_verification_never_downgrades_or_restarts_api(self):
+        for failure in ("start", "verify-api", "verify-web"):
+            with self.subTest(failure=failure):
+                child = self.root / failure
+                child.mkdir()
+                original = self.root
+                self.root = child
+                host = self.run_flow(fail=failure)
+                self.root = original
+                self.assertEqual(host.events.count("start"), 1)
+                self.assertNotEqual(
+                    (host.layout.api.parent / "current").resolve(), host.old_api
+                )
+                self.assertEqual(
+                    (host.layout.web.parent / "current").resolve(), host.old_web
+                )
+
+    def test_web_only_never_stops_backs_up_or_inspects_sqlite(self):
+        host = self.run_flow(web_only=True)
+        self.assertEqual(self.idle_calls, 0)
+        self.assertNotIn("stop", host.events)
+        self.assertNotIn("start", host.events)
+        self.assertNotIn("backup", host.events)
+        self.assertEqual((host.layout.api.parent / "current").resolve(), host.old_api)
+
+    def test_competing_cleanup_lock_prevents_build_and_stop(self):
+        host = FakeHost(self.root)
+        flow = redeploy.Deployment(
+            host, redeploy.Source("a" * 40, {}), "20350101T000000Z"
+        )
+        lock = self.root / "lock"
+        with redeploy.cleanup_lock(lock), patch.object(redeploy, "LOCK", lock):
+            with self.assertRaises(BlockingIOError):
+                flow.run()
+        self.assertEqual(host.events, [])
+
+    def test_interrupt_after_atomic_web_switch_restores_previous_pointer(self):
+        host = FakeHost(self.root)
+        release = "20350101T000000Z-abcdef0"
+        flow = redeploy.Deployment(
+            host, redeploy.Source("a" * 40, {}), release, web_only=True
+        )
+        original_switch = redeploy.switch
+
+        def interrupted_switch(root, target):
+            original_switch(root, target)
+            if target == host.layout.web / release:
+                raise KeyboardInterrupt
+
+        with (
+            patch.object(redeploy, "LOCK", self.root / "lock"),
+            patch.object(redeploy, "switch", side_effect=interrupted_switch),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                flow.run()
+        self.assertEqual((host.layout.web.parent / "current").resolve(), host.old_web)
+        self.assertNotIn("stop", host.events)
+        self.assertNotIn("start", host.events)
+
+
+class StopGuardTests(SyntheticTest):
+    def test_guard_is_removed_after_stop_but_retained_if_process_is_still_stopping(
+        self,
+    ):
+        for pid in ("0", "123"):
+            host = redeploy.Host(redeploy.Layout(self.root / pid))
+
+            def systemctl(*args, pid=pid, **_kwargs):
+                if "--property=TimeoutStopUSec" in args:
+                    return "11min 40s"
+                if "--property=SendSIGKILL" in args:
+                    return "no"
+                if "--property=MainPID" in args:
+                    return pid
+                return ""
+
+            with (
+                patch.object(host, "systemctl", side_effect=systemctl),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                with host.stop_guard():
+                    host.stop_requested = True
+            self.assertEqual(host.guard.exists(), pid != "0")
+
+    def test_check_does_not_connect_sqlite_create_lock_or_build_scratch(self):
+        source = redeploy.Source("a" * 40, {})
+        with (
+            patch.object(redeploy.Source, "read", return_value=source),
+            patch.object(redeploy.Host, "prerequisites"),
+            patch.object(
+                redeploy.sqlite3, "connect", side_effect=AssertionError("SQLite")
+            ),
+            patch.object(redeploy, "cleanup_lock", side_effect=AssertionError("lock")),
+            patch.object(
+                redeploy.tempfile,
+                "TemporaryDirectory",
+                side_effect=AssertionError("tmp"),
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(redeploy.main(["--check"]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

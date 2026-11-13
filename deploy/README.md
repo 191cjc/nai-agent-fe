@@ -10,6 +10,86 @@ images are privately retained until explicitly deleted under
 sessions, generation parameters and experiment metadata persist in SQLite;
 PNG bytes never enter SQLite or the web root.
 
+## One-command redeployment
+
+After the one-time host setup below, run from the checkout (or invoke the
+script by its absolute path from any directory):
+
+```sh
+./deploy/redeploy.sh
+```
+
+The script requests sudo for publication, builds from committed `HEAD`, stages
+both releases before stopping the API, takes a verified private SQLite backup,
+starts and verifies the new API, then activates and verifies the Web. A full
+release has a short API outage. Run as the normal build operator, optionally
+through sudo; dependency installation runs as that operator with a clean
+process environment. Install `uv` in the operator's `~/.local/bin` or a system
+PATH location. Python `/usr/bin/python3.14`, `/usr/bin/npm`, Git and the existing
+systemd/Nginx host setup are prerequisites. This command upgrades an initialized
+host; it does not bootstrap accounts, fill secrets or rewrite existing units,
+Nginx routes or TLS configuration.
+
+Useful variants:
+
+```sh
+./deploy/redeploy.sh --help
+sudo ./deploy/redeploy.sh --check
+./deploy/redeploy.sh --web-only
+./deploy/redeploy.sh --ref <reviewed-commit-or-tag>
+```
+
+`--check` checks committed source, locked package metadata and existing host
+metadata only. It does not install, build, open SQLite, create a lock or restart
+anything, and does not automatically request sudo. Use the shown sudo invocation
+to inspect metadata beneath private directories. Live idle status, backup and
+HTTP health gates run during an actual deployment. `--web-only` requires a Web
+change compatible with the running API: it checks the selected revision's exact
+OpenAPI before activation and leaves API/current, service and SQLite untouched.
+Neither mode pulls Git changes. Commit application edits before deploying;
+unrelated Trellis/journal files and ignored local env files do not block it.
+Both applications come from the same resolved commit, never a mixture of the
+working tree and a prior build. Local `.env*` files and inherited secrets never
+enter the build. Installer config is isolated with HTTPS registries and TLS
+verification enabled. The script shares the existing release-cleanup lock,
+retains old hashed assets and never prunes releases during deployment.
+
+Before a full release, arrange an idle maintenance window without new user
+submissions. Nonterminal generation jobs, durable runs and character workflow
+operations cause an early refusal with aggregate counts only; do not stop or
+recreate runs merely to make the check pass. Counts are checked again immediately
+before shutdown, but they are not an admission lock. SQLite metadata checks use
+the service identity so read-only WAL access cannot create root-owned sidecars.
+A temporary runtime-only
+systemd guard extends its stop deadline to 700 seconds and disables forced
+SIGKILL while stopping; it does not alter the running Uvicorn's 60-second HTTP
+graceful deadline or promise uninterrupted work submitted during the final race.
+If a stop times out with a process remaining, the guard stays at
+`/run/systemd/system/novelai-api.service.d/90-redeploy.conf`; no pointer is switched
+and no migration is attempted. Let the process finish, review service state,
+then remove that guard and run `sudo systemctl daemon-reload` before retrying.
+Do not force-kill a paid call to finish a release.
+
+Build/prerequisite failures leave the running release unchanged. Backup failure
+before new startup attempts to restart the old compatible API only when idle.
+Once **new API startup has been attempted**, the script retains its pointer and
+state even if readiness fails: fix forward, and do not automatically start an
+older API or restore SQLite. Failed Web verification restores only its previous
+Web pointer while retaining the new API and shared assets. Review the reported
+phase and release metadata before retrying. Child-command output and application
+logs are suppressed so error reporting cannot expose private content. Failed
+staged releases remain for diagnosis and the separate expiry policy; disposable
+build scratch/cache under private `/var/tmp` directories is removed on exit.
+
+Full releases retain verified SQLite snapshots under
+`/var/lib/novelai/backups/<release-id>.sqlite3`, mode `0600`; the script prints
+only the path. These snapshots exclude generation/reference images. Continue
+private media/off-host backup and backup-retention operations separately. No
+provider configuration changes or paid verification requests are made.
+
+The manual staging and switching commands below document the underlying
+procedure for operator recovery. Prefer the script for routine redeployment.
+
 ## Host setup
 
 Install Python 3.12+, `uv`, Node/npm, Nginx and systemd. Keep the API/web
@@ -137,12 +217,12 @@ runtime install uses `--omit=dev`). Publish immutable hashed files **before**
 switching `current`, so older open tabs can still load their assets:
 
 ```sh
-web_stage="$(mktemp -d)"
+web_stage="$(mktemp -d /var/tmp/novelai-web-build.XXXXXX)"
 install -m 0644 apps/web/{package.json,package-lock.json,index.html,tsconfig.json,vite.config.ts} "$web_stage/"
 cp -a apps/web/src "$web_stage/"
 test -z "$(find "$web_stage" -name '.env*' -print -quit)"
-(cd "$web_stage" && env -i PATH="$PATH" HOME="$web_stage" npm ci && \
-  env -i PATH="$PATH" HOME="$web_stage" NAI_WEB_BASE_PATH=/novelai/ npm run build)
+(cd "$web_stage" && env -i PATH="$PATH" HOME="$web_stage" TMPDIR="$web_stage" npm ci && \
+  env -i PATH="$PATH" HOME="$web_stage" TMPDIR="$web_stage" NAI_WEB_BASE_PATH=/novelai/ npm run build)
 web_release="/srv/www/novelai/releases/$release_id"
 sudo install -d -m 0755 -o "$(id -un)" -g "$(id -gn)" "$web_release"
 cp -a "$web_stage/dist/." "$web_release/"

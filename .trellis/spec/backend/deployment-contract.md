@@ -2,7 +2,8 @@
 
 ## Scope / Trigger
 
-Use this contract when changing `deploy/novelai-api.service`,
+Use this contract when changing `deploy/redeploy.sh`, `deploy/redeploy.py`,
+`deploy/novelai-api.service`,
 `deploy/nginx-novelai.conf.example`, `deploy/.env.api.example`, static release
 instructions, or API environment wiring. The operator chose a single-server
 deployment without Docker: Vite/FastAPI locally, host Nginx and one systemd
@@ -43,9 +44,10 @@ Captured provider requests use current schema5; see [Database](./database-guidel
   `apps/api/node_modules` beside `apps/api/src`, so a global CLI install or
   non-editable package layout is not equivalent. Stage web inputs separately
   without `.env*`, run the build with a clean process environment, and publish
-  only `dist` under `/srv/www/novelai`. Compare the exact web input file set
-  (src files plus explicit root build inputs) across clean-build manifest,
-  working tree and committed git tree before per-file SHA-256 checks. Checking
+  only `dist` plus nonsecret release metadata under `/srv/www/novelai`. Compare
+  the exact web input file set (src files plus explicit root build inputs)
+  across clean-build manifest, working tree and committed git tree before
+  per-file SHA-256 checks. Checking
   only listed manifest hashes misses a newly added source file after a build.
 - Both npm lockfiles and the `uv` lock must resolve package archives through
   HTTPS. The pinned Tencent npm mirror uses HTTPS URLs with unchanged package
@@ -156,6 +158,115 @@ Captured provider requests use current schema5; see [Database](./database-guidel
   restore the live DB or start the older schema2 API as rollout recovery.
   In a disposable recovery drill, disable/stop copied runs before application
   lifespan; a restored scheduler must never reach real configured providers.
+
+## One-command Redeployment
+
+### Scope / Trigger
+
+Use `deploy/redeploy.sh` for repeat deployments on the already initialized
+documented host. Initial accounts, secrets, systemd/Nginx installation and TLS
+remain operator setup steps. The Bash wrapper invokes the adjacent stdlib
+Python orchestrator independently of the caller's working directory.
+
+### Signatures
+
+```sh
+./deploy/redeploy.sh                  # full release; requests sudo
+sudo ./deploy/redeploy.sh --check     # read-only source/host metadata preflight
+./deploy/redeploy.sh --web-only       # compatible Web release; no API restart
+./deploy/redeploy.sh --ref <commit>   # select one committed revision
+```
+
+`--check` never installs dependencies, builds, opens SQLite, creates a lock or
+scratch directory, or changes services. It does not prove live idle state,
+backup success or HTTP routing. Explicit sudo can be needed for protected
+configuration metadata; help/check do not escalate automatically.
+
+### Contracts
+
+- Resolve HEAD/the explicit ref once, then export only committed allowlisted
+  API/Web build inputs. Reject dirty application inputs, unsafe source links
+  and missing required files; unrelated Trellis changes do not block release.
+  Both builds and the expected OpenAPI come from the same commit.
+- Build with a clean environment, pinned HTTPS dependencies and no local env
+  files. Build as the invoking operator, finalize releases as root-owned and
+  service-readable, and use production Python 3.14 for the API. Scratch and
+  caches are private under `/var/tmp` and removed after use.
+- Use the cleaner's hardened `cleanup_lock(LOCK)` throughout publication.
+  Recognized unique release IDs include the UTC timestamp and Git prefix.
+  Publish complete shared assets before Web activation, explicitly preserve
+  public file modes and reject differing bytes at an existing immutable name.
+- Full deployment checks aggregate nonterminal job/run/workflow counts before
+  building and immediately before stop. Queries may select schema names,
+  versions and counts only; never load stored definitions or payloads. Busy
+  or unsupported state refuses release. No force option or paid retry exists.
+  Run SQLite inspection with the service account's effective credentials:
+  even a read-only connection to a WAL database can create `-wal`/`-shm`
+  sidecars, and root-owned sidecars can break the subsequent service-user
+  backup/startup. Close the connection and restore credentials on failure.
+- Require an idle maintenance window without new submissions. A temporary
+  runtime systemd stop guard can prevent a forced kill but cannot change the
+  already running Uvicorn HTTP deadline or close the admission race. Preserve
+  a required no-kill guard if the old process remains alive after failed stop;
+  never switch the API pointer in that state.
+- After a clean stop and final idle check, run the existing service-user admin
+  verified backup to a unique private SQLite path. Switch API, start systemd
+  (including its pre-start migration), and verify the actual running release,
+  loopback/public readiness and committed OpenAPI before switching Web.
+- Unauthenticated API probes inspect status and no-store headers without
+  reading response bodies. Static Web verification uses bounded responses and
+  compares the entry/assets to the staged public build. No paid provider,
+  private result/reference route or application-log dump is a deployment probe.
+- Treat the attempt to start the new API as the forward-only boundary. Retain
+  that pointer/process state after failure; use a forward fix. Earlier safe
+  recovery may restart the old API. A failed Web activation restores only the
+  previous Web pointer, retaining the new API and shared assets. Record the Web
+  switch attempt before replacing its pointer so signal interruption also
+  follows this recovery path. Never reset
+  recipes, restore live SQLite or remove private media/configuration.
+- Web-only checks the running API contract before switching Web and never
+  stops/migrates/backs up SQLite or changes the API pointer. Release manifests
+  and operator messages contain source hashes, paths and phase metadata only.
+
+### Validation & Error Matrix
+
+| Condition | Required behavior |
+| --- | --- |
+| Dirty app input, unsafe source or missing prerequisite | Refuse before building or stopping |
+| Dependency/build failure or active work | Keep existing service and current pointers |
+| Lock held by cleanup/another deployment | Refuse overlapping publication |
+| Stop fails with an old process remaining | No pointer switch/migration or forced kill; retain needed guard |
+| Backup failure before new startup | Preserve private state; recover old compatible service only when safe |
+| Failure after new startup attempt | Keep new API; no automatic API/SQLite downgrade |
+| Public Web verification failure | Restore only previous Web pointer; retain assets |
+
+### Good / Base / Bad Cases
+
+- Good: both builds succeed before a brief idle-window restart; API gates pass
+  before the Web switch, and already-open tabs retain their hashed assets.
+- Base: `--check` reports source/host prerequisites without touching state;
+  actual busy/backup/network gates still run during full deployment.
+- Bad: copy the dirty workspace or env files, restart during a batch, publish
+  a Web bundle before its API, or downgrade API automatically after migration.
+
+### Tests Required
+
+Use `deploy/tests` with synthetic Git/release/SQLite fixtures and mocked
+systemd, subprocess and HTTP behavior. Assert failure ordering, source/env
+exclusion, shared locking, restrictive-umask asset readability, metadata-only
+queries/probes, service-owned WAL sidecars and credential restoration after
+query failure, forward-only API recovery and Web-only invariants. Signal
+interruption tests must verify Web fallback after an atomic switch. Use private
+`/var/tmp` TMPDIR and remove it. Bash syntax/help, deployment Python lint and an
+isolated explicit-input Web build complement these tests; they do not prove
+production service startup or real provider availability.
+
+### Wrong vs Correct
+
+- Wrong: `git pull` implicitly, copy an existing local build, or restart old
+  API after a failed new start without checking persisted-format compatibility.
+- Correct: deploy one committed snapshot, build in an env-free context, then
+  apply phase-aware API-first publication and forward repair after startup.
 
 ## Build Release Expiry
 
