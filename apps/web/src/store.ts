@@ -21,6 +21,7 @@ import { PromptSnapshotStore } from './prompt-snapshots'
 import { BalanceStore } from './balance-store'
 import { CharacterWorkflowStore } from './character-workflow-store'
 import { imagePurged } from './result-images'
+import { DEFAULT_NOVELAI_NEGATIVE_PROMPT } from './generation-defaults'
 import { appendPromptText, compilePromptComments } from './prompt-weights'
 import {
   CHARACTER_SECTION_KEYS, SHARED_SECTION_KEYS, SECTION_LABELS, effectiveCharacterPrompt, sharedPrompt,
@@ -80,7 +81,7 @@ export function supportsNativeCharacters(model: string): boolean {
 export function emptyDraft(): GenerationDraft {
   return {
     shared_sections: emptySharedSections(), style_prompt: '', character_prompts: [newCharacter()], auto_character_position: false,
-    negative_prompt: '', model: '', width: '1024', height: '1024',
+    negative_prompt: DEFAULT_NOVELAI_NEGATIVE_PROMPT, model: '', width: '1024', height: '1024',
     steps: '28', cfg_scale: '5', sampler: '', seed: '', sample_count: '1', quality: true,
   }
 }

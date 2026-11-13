@@ -100,6 +100,13 @@ explicit atomic append/replace import with visible character target mapping.
   The seed input has a separate right-side clear button that writes `''`.
   Current and saved result seed buttons use the accepted job's `effective_seed`
   and change only the draft seed, without submitting or restoring other fields.
+- `emptyDraft()` initializes the NovelAI negative prompt from the shared
+  `DEFAULT_NOVELAI_NEGATIVE_PROMPT` in `generation-defaults.ts`. Ordinary and
+  standalone character datasets inherit the current editable draft through
+  `startDatasetRun()`. Apply the default only on initialization/reset: history
+  restore, editing, submission and model changes preserve the user's exact value,
+  including an empty string. GPT dataset requests continue to use an empty
+  `negative_prompt` and their existing natural-language exclusion instructions.
 - Explicit image Save exports a local sanitized PNG through the shared
   `ImageActions` / `png-export` path. Decode at original dimensions, clear the
   lowest RGB bits and set alpha to 255, then encode a fresh PNG. This removes

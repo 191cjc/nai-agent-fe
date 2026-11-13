@@ -54,6 +54,11 @@ as `left`. Four-mode workflows cannot be saved back as three mode. Draft traits
 may be blank; launch traits must be nonblank. Provider configurations reuse
 `GenerationRequest`, existing dataset items and 1..12 styles. Initial defaults
 come from the existing web factories, not duplicated prompt strings.
+New NovelAI branch configurations initialize `parameters.negative_prompt` from
+the shared web `DEFAULT_NOVELAI_NEGATIVE_PROMPT`; GPT branches keep it empty.
+Saved branch configurations remain authoritative, including explicitly empty
+negative prompts. Never inject this default during loading, saving or launch,
+and never rewrite existing workflow records to add it.
 Provider `editor_entries` optionally retains the full content picker state
 (including unselected rows, edited prompts and recipe metadata); `items` is
 the selected executable projection. Restoring a workflow must not reconstruct
