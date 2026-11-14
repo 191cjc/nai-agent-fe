@@ -46,3 +46,12 @@ generating (16 processed at observation). The deployment contract refuses busy
 state; no job/run was stopped or rewritten and no release switch was attempted.
 Finish source/commit verification, then resolve the idle release window without
 interrupting paid work. The unrelated test-suite-simplification task stays excluded.
+
+Corrected source was committed as `787f7725f8870da5ae594895f20aac0a4872c9db`.
+Independent exact committed-source audit (56 web inputs, API/tests/deploy parity,
+isolated synthetic OpenAPI/schema19) and host prerequisite check passed; see
+`correction-release-source-check.md`. All source/audit scratch is removed.
+At the final live status check the run had processed19/100, with one in-flight
+generation. The operator was asked to choose waiting for completion or explicitly
+stopping remaining generation after in-flight completion. No stop, service switch,
+real migration or new deployment has been performed for this correction yet.
