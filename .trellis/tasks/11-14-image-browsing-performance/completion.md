@@ -103,3 +103,10 @@ source review/ESLint/TypeScript and a fresh env-free locked build with all **56*
 final input hashes matching. It adds explicit schema19 without executing any real
 migration; four-view preparation and corrections remain unchanged. All previous
 code-only/privacy/no-deployment boundaries persist.
+
+The operator later authorized deployment. The combined source was committed as
+`11de23710c8c8a4ecb98c3b3e889422e3daa57b1` and successfully published as
+`20261114T085153Z-11de23710c8c`; schema19, private backup, original table counts,
+configuration preservation and all retained-file checksums passed. See
+`../11-14-character-workflow-provider-choice/release.md`. Earlier no-deployment
+statements describe the implementation stage; the later release was authorized.

@@ -63,3 +63,13 @@ A separately authorized future release requires the compatible schema19 API
 before the matching web; this record grants no release authorization. Local
 synthetic checks establish code behavior, not production latency or interactive
 provider/image acceptance.
+
+## Later Authorized Release
+
+The operator subsequently requested redeployment. Source
+`11de23710c8c8a4ecb98c3b3e889422e3daa57b1` was committed and successfully published
+as API/web release `20261114T085153Z-11de23710c8c`, including schema17→19 upgrade,
+private backup and metadata/checksum preservation verification. This later
+authorization supersedes the earlier code-only restriction for that release;
+the implementation-stage record above remains historical. See `release.md` and
+`release-source-check.md` for results. No remote push or automatic archive/journal.
