@@ -78,8 +78,11 @@ and review how the web app consumes the change.
 - `/api/character-workflows` provides saved character-view preparation, explicit
   persisted trait advice and atomic selected-provider GPT/NovelAI dataset acceptance.
   Saved `dataset_mode` defaults to `both` (omitted canonically), or `gpt`/`novelai`.
+  Every new launch retains both original content pools and chooses their execution
+  providers with that mode; all-one modes share the selected provider settings.
   Launch operation input is unchanged; required nullable branch ids distinguish
-  unrequested branches from deleted requested runs, with at least one id required.
+  historical unrequested branches from deleted runs, with at least one id required.
+  New launches populate both legacy content-slot ids; actual providers use run lanes.
   `/api/character-workflow-references/{revision_id}/image|thumbnail` serves
   retained preparation results only to their owner. Configuration capabilities
   add `novelai_images` and `trait_advice`. See

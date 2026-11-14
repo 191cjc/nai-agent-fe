@@ -816,12 +816,9 @@ class WorkflowStore:
         if detail.version != payload.expected_version:
             fail(409, "workflow_version_conflict", "Workflow changed; reload before launching")
         draft, fingerprint = detail.draft, detail.selection_fingerprint
-        branches = [
-            ("gpt", "gpt", draft.gpt, self.manager.gpt_provider),
-            ("novelai", "precise", draft.novelai, self.manager.provider),
-        ]
-        branches = [branch for branch in branches if draft.dataset_mode in ("both", branch[0])]
-        if any(provider is None for _branch, _mode, _config, provider in branches):
+        providers = {"gpt": self.manager.gpt_provider, "novelai": self.manager.provider}
+        used = providers if draft.dataset_mode == "both" else (draft.dataset_mode,)
+        if any(providers[provider] is None for provider in used):
             fail(503, "provider_unavailable", "Selected image providers must be configured")
         if fingerprint is None:
             fail(422, "workflow_views_incomplete", "Confirm all consistent workflow views")
@@ -835,9 +832,12 @@ class WorkflowStore:
             if self.resolver.read(user_id, reference) is None:
                 fail(422, "reference_not_found", "Selected view image is unavailable")
         requests = {}
-        for branch, mode, config, _provider in branches:
-            if config is None:
-                fail(422, "workflow_configuration_invalid", "Configure selected dataset branches")
+        for branch, content in (("gpt", draft.gpt), ("novelai", draft.novelai)):
+            provider = branch if draft.dataset_mode == "both" else draft.dataset_mode
+            config = getattr(draft, provider)
+            if content is None or config is None:
+                fail(422, "workflow_configuration_invalid", "Configure both dataset content pools")
+            mode = "gpt" if provider == "gpt" else "precise"
             character = {
                 "mode": mode,
                 "traits": draft.traits,
@@ -857,6 +857,24 @@ class WorkflowStore:
                 ),
             }
             parameters = config.parameters.model_dump(mode="json")
+            items = content.items
+            if provider != branch:
+                # Content and its styles remain independent of execution settings.
+                parameters["style_prompt"] = content.styles[0]
+                canvases = (
+                    ((1024, 1536), (1024, 1024), (1536, 1024))
+                    if provider == "gpt"
+                    else ((832, 1216), (1024, 1024), (1216, 832))
+                )
+                items = []
+                for item in content.items:
+                    if item.width is None:
+                        items.append(item)
+                        continue
+                    width, height = canvases[
+                        0 if item.width < item.height else 1 if item.width == item.height else 2
+                    ]
+                    items.append(item.model_copy(update={"width": width, "height": height}))
             if mode == "gpt":
                 parameters["model"] = gpt_model
             try:
@@ -864,10 +882,15 @@ class WorkflowStore:
                     {
                         "id": str(uuid4()),
                         "parameters": parameters,
-                        "items": config.items,
-                        "styles": config.styles,
+                        "items": items,
+                        "styles": content.styles,
                         "character": character,
-                        "name": f"{detail.name[:64]} · {'GPT' if mode == 'gpt' else 'NovelAI'}",
+                        "name": (
+                            f"{detail.name[:64]} · {'GPT' if mode == 'gpt' else 'NovelAI'}"
+                            if draft.dataset_mode == "both"
+                            else f"{detail.name[:64]} · 内容库{'一' if branch == 'gpt' else '二'}"
+                            f" · {'GPT' if mode == 'gpt' else 'NovelAI'}"
+                        ),
                         **({"gpt_concurrency": config.gpt_concurrency} if mode == "gpt" else {}),
                     }
                 )
@@ -913,8 +936,8 @@ class WorkflowStore:
                         canonical(payload),
                         canonical(draft),
                         payload.expected_version,
-                        runs["gpt"].id if "gpt" in runs else None,
-                        runs["novelai"].id if "novelai" in runs else None,
+                        runs["gpt"].id,
+                        runs["novelai"].id,
                         int(time.time()),
                     ),
                 )

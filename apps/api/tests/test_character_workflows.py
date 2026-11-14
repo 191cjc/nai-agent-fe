@@ -348,9 +348,14 @@ def test_interrupted_claim_never_replays_and_unclaimed_queue_resumes(state):
     assert len(fake.calls) == 1 and fake.calls[0][0].preparation.view == "side"
 
 
-def test_pair_atomic_queue_bound_retry_after_edit_and_deleted_branch(state):
+@pytest.mark.parametrize("mode", ["both", "gpt", "novelai"])
+def test_pair_atomic_queue_bound_retry_after_edit_and_deleted_branch(state, mode):
     database, user, manager, store, _service, detail, _fake = state
     ready = selected(state, review=True, configs=True)
+    ready = store.save(user, detail.id, WorkflowSave(
+        expected_version=ready.version, name=ready.name,
+        draft=ready.draft.model_copy(update={"dataset_mode": mode}),
+    ))
     operation = WorkflowOperation(operation_id=uuid4(), expected_version=ready.version)
     # Nine unfinished runs leave one slot; the second insert must roll back the first.
     for _ in range(9):
@@ -375,9 +380,10 @@ def test_pair_atomic_queue_bound_retry_after_edit_and_deleted_branch(state):
             "UPDATE style_experiment_runs SET status='completed' WHERE user_id=?", (user,)
         )
     pair = store.launch(user, detail.id, operation, gpt_model="synthetic-gpt")
-    assert pair.gpt_run.lane == "gpt" and pair.novelai_run.lane == "novelai"
+    assert pair.gpt_run.lane == ("gpt" if mode == "both" else mode)
+    assert pair.novelai_run.lane == ("novelai" if mode == "both" else mode)
     assert len(pair.gpt_run.character.references) == 3
-    assert pair.novelai_run.character.mode == "precise"
+    assert pair.novelai_run.character.mode == ("gpt" if mode == "gpt" else "precise")
     assert all(r.origin == "workflow" for r in pair.gpt_run.character.references)
     assert "editor_entries" not in pair.gpt_run.model_dump()
     updated = ready.draft.model_copy(deep=True)
@@ -387,7 +393,7 @@ def test_pair_atomic_queue_bound_retry_after_edit_and_deleted_branch(state):
         detail.id,
         WorkflowSave(expected_version=ready.version, name=detail.name, draft=updated),
     )
-    manager.gpt_provider = None
+    manager.gpt_provider = manager.provider = None
     retry = store.launch(user, detail.id, operation, gpt_model="changed-model")
     assert retry.gpt_run_id == pair.gpt_run_id and retry.novelai_run_id == pair.novelai_run_id
     assert retry.gpt_run.character.traits == "blue hair, amber eyes"
@@ -428,69 +434,164 @@ def test_dataset_mode_defaults_preserve_legacy_identity_and_review(state):
     assert "dataset_mode" not in ready.draft.model_dump(mode="json")
 
 
-@pytest.mark.parametrize("mode", ["gpt", "novelai"])
-@pytest.mark.parametrize("inactive", ["missing", "invalid"])
-def test_single_dataset_uses_selected_provider_and_config_only(state, mode, inactive):
+@pytest.mark.parametrize("mode", ["both", "gpt", "novelai"])
+def test_provider_choice_retains_both_distinct_content_pools_and_frozen_settings(state, mode):
     database, user, manager, store, _service, detail, _fake = state
     ready = selected(state, review=True, configs=True)
-    other = "novelai" if mode == "gpt" else "gpt"
-    draft = ready.draft.model_copy(deep=True)
-    draft.dataset_mode = mode
-    if inactive == "missing":
-        setattr(draft, other, None)
-    else:
-        # Saveable editor state but not executable; irrelevant to this launch.
-        getattr(draft, other).items = []
-        getattr(draft, other).styles = [""]
-        if other == "gpt":
-            draft.gpt.gpt_concurrency = 16
-    ready = store.save(
-        user, detail.id,
-        WorkflowSave(expected_version=ready.version, name=ready.name, draft=draft),
-    )
+    draft = ready.draft.model_dump(mode="json")
+    draft["dataset_mode"] = mode
+    sizes = {
+        "gpt": [(1024, 1536), (1024, 1024), (1536, 1024), None],
+        "novelai": [(768, 1152), (768, 768), (1152, 768), None],
+    }
+    for branch in ("gpt", "novelai"):
+        config = draft[branch]
+        config["styles"] = [f"{branch} source style", f"{branch} alternate style"]
+        config["parameters"].update(style_prompt=config["styles"][0],
+                                    seed=41 if branch == "gpt" else 91,
+                                    sample_count=2 if branch == "gpt" else 3)
+        config["items"] = [{
+            "id": f"{branch}-content-{index}", "prompt": f"{branch} synthetic pose {index}",
+            "draws": [{"partition": "pose", "option": f"choice-{index}",
+                       "label": f"{branch} choice", "values": {"sleeves": "long"}}],
+            "recipe": {"id": str(uuid4()), "name": f"{branch} recipe"},
+            **({"width": size[0], "height": size[1]} if size else {}),
+        } for index, size in enumerate(sizes[branch])]
+    draft["gpt"].update(gpt_quality="high", gpt_concurrency=2)
+    draft["novelai"].update(precise_type="character&style", precise_strength=.4,
+                            precise_fidelity=.7)
+    draft["novelai"]["parameters"]["negative_prompt"] = "synthetic unwanted artifacts"
+    ready = store.save(user, detail.id, WorkflowSave(
+        expected_version=ready.version, name=ready.name, draft=draft,
+    ))
+    before = ready.draft.model_dump(mode="json")
     if mode == "gpt":
         manager.provider = None
-    else:
+    elif mode == "novelai":
         manager.gpt_provider = None
-    launch = store.launch(
-        user, detail.id,
-        WorkflowOperation(operation_id=uuid4(), expected_version=ready.version),
-        gpt_model="synthetic-gpt",
-    )
-    run = getattr(launch, f"{mode}_run")
-    assert run.lane == mode and run.character.traits == ready.draft.traits
-    assert len(run.character.references) == 3
-    assert getattr(launch, f"{mode}_run_id") == run.id
-    assert getattr(launch, f"{other}_run_id") is None
-    assert getattr(launch, f"{other}_run") is None
+    launch = store.launch(user, detail.id, WorkflowOperation(
+        operation_id=uuid4(), expected_version=ready.version,
+    ), gpt_model="server-selected-gpt")
+    assert launch.gpt_run_id and launch.novelai_run_id
+    for branch, run in (("gpt", launch.gpt_run), ("novelai", launch.novelai_run)):
+        target = branch if mode == "both" else mode
+        execution = getattr(ready.draft, target)
+        assert run.lane == target
+        assert run.character.mode == ("gpt" if target == "gpt" else "precise")
+        assert run.character.traits == ready.draft.traits
+        assert len(run.character.references) == 3
+        assert run.sample_count == execution.parameters.sample_count
+        assert run.parameters.seed == execution.parameters.seed
+        assert run.parameters.style_prompt == before[branch]["styles"][0]
+        assert run.styles == before[branch]["styles"]
+        for original, actual in zip(before[branch]["items"], run.items, strict=True):
+            expected = dict(original)
+            if branch != target and "width" in original:
+                index = 0 if original["width"] < original["height"] else (
+                    1 if original["width"] == original["height"] else 2
+                )
+                target_sizes = ([(1024, 1536), (1024, 1024), (1536, 1024)]
+                                if target == "gpt" else
+                                [(832, 1216), (1024, 1024), (1216, 832)])
+                expected.update(width=target_sizes[index][0], height=target_sizes[index][1])
+            assert actual.model_dump(mode="json") == expected
+        if target == "gpt":
+            assert run.parameters.model == "server-selected-gpt"
+            assert run.parameters.negative_prompt == "" and not run.parameters.quality
+            assert run.character.gpt_quality == "high" and run.parallelism == 2
+        else:
+            assert run.parameters.model == execution.parameters.model
+            assert run.parameters.negative_prompt == "synthetic unwanted artifacts"
+            assert run.character.precise_type == "character&style"
+            assert run.character.precise_strength == .4 and run.character.precise_fidelity == .7
+            assert run.parallelism is None
+        expected_name = ("GPT" if branch == "gpt" else "NovelAI") if mode == "both" else (
+            f"内容库{'一' if branch == 'gpt' else '二'} · {'GPT' if target == 'gpt' else 'NovelAI'}"
+        )
+        assert store.runs.name(user, run.id) == f"{detail.name} · {expected_name}"
+    assert store.get(user, detail.id).draft.model_dump(mode="json") == before
     with database.connect() as connection:
-        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 1
+        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 2
         assert connection.execute(
             "SELECT count(*) FROM character_workflow_launches",
         ).fetchone()[0] == 1
 
 
 @pytest.mark.parametrize("mode", ["gpt", "novelai"])
-def test_single_dataset_fits_last_slot_and_replays_after_mode_edit_restart_and_delete(state, mode):
-    database, user, manager, store, _service, detail, _fake = state
+def test_provider_choice_ignores_inactive_execution_fields_but_keeps_its_content(state, mode):
+    _database, user, manager, store, _service, detail, _fake = state
     ready = selected(state, review=True, configs=True)
-    draft = ready.draft.model_copy(update={"dataset_mode": mode})
-    ready = store.save(
-        user, detail.id,
-        WorkflowSave(expected_version=ready.version, name=ready.name, draft=draft),
-    )
+    draft = ready.draft.model_copy(deep=True)
+    draft.dataset_mode = mode
+    if mode == "gpt":
+        draft.novelai.parameters.model = "unsupported-precise-model"
+        manager.provider = None
+    else:
+        draft.gpt.gpt_concurrency = 16
+        draft.gpt.parameters.width = 512
+        manager.gpt_provider = None
+    ready = store.save(user, detail.id, WorkflowSave(
+        expected_version=ready.version, name=ready.name, draft=draft,
+    ))
+    launch = store.launch(user, detail.id, WorkflowOperation(
+        operation_id=uuid4(), expected_version=ready.version,
+    ), gpt_model="synthetic-gpt")
+    assert launch.gpt_run.lane == launch.novelai_run.lane == mode
+    assert launch.gpt_run.items == ready.draft.gpt.items
+    assert launch.novelai_run.items == ready.draft.novelai.items
+
+
+@pytest.mark.parametrize("mode", ["both", "gpt", "novelai"])
+def test_every_provider_mode_requires_two_slots_and_rolls_back_first_insert(state, mode):
+    database, user, _manager, store, _service, detail, _fake = state
+    ready = selected(state, review=True, configs=True)
+    ready = store.save(user, detail.id, WorkflowSave(
+        expected_version=ready.version, name=ready.name,
+        draft=ready.draft.model_copy(update={"dataset_mode": mode}),
+    ))
     for _ in range(9):
         RunStore(database).create(user, RunCreate(
             id=uuid4(), parameters={**INPUT, "seed": 7, "style_prompt": "artist:fixture"},
             ranges=[{"tag_index": 0, "min": "1", "max": "1", "step": "1"}],
         ))
     operation = WorkflowOperation(operation_id=uuid4(), expected_version=ready.version)
-    accepted = store.launch(user, detail.id, operation, gpt_model="synthetic-gpt")
-    run_id = getattr(accepted, f"{mode}_run_id")
-    assert run_id is not None
     with pytest.raises(WorkflowFailure, match="experiment_run_queue_full"):
-        store.launch(user, detail.id, operation.model_copy(update={"operation_id": uuid4()}),
-                     gpt_model="synthetic-gpt")
+        store.launch(user, detail.id, operation, gpt_model="synthetic-gpt")
+    with database.connect() as connection:
+        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 9
+        assert connection.execute(
+            "SELECT count(*) FROM character_workflow_launches",
+        ).fetchone()[0] == 0
+    with database.connect(write=True) as connection:
+        connection.execute("UPDATE style_experiment_runs SET status='completed' WHERE rowid="
+                           "(SELECT min(rowid) FROM style_experiment_runs)")
+    launch = store.launch(user, detail.id, operation, gpt_model="synthetic-gpt")
+    assert launch.gpt_run_id and launch.novelai_run_id
+    assert store.launch(user, detail.id, operation, gpt_model="changed") == launch
+    with database.connect() as connection:
+        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 11
+
+
+@pytest.mark.parametrize("mode", ["gpt", "novelai"])
+def test_legacy_single_replay_after_mode_edit_restart_and_delete_never_adds_other_pool(state, mode):
+    database, user, manager, store, _service, detail, _fake = state
+    ready = selected(state, review=True, configs=True)
+    ready = store.save(user, detail.id, WorkflowSave(
+        expected_version=ready.version, name=ready.name,
+        draft=ready.draft.model_copy(update={"dataset_mode": mode}),
+    ))
+    operation = WorkflowOperation(operation_id=uuid4(), expected_version=ready.version)
+    original = store.launch(user, detail.id, operation, gpt_model="synthetic-gpt")
+    other = "novelai" if mode == "gpt" else "gpt"
+    run_id = getattr(original, f"{mode}_run_id")
+    # Synthetic pre-correction accepted row: one branch was never requested.
+    with database.connect(write=True) as connection:
+        connection.execute("DELETE FROM style_experiment_runs WHERE id=?",
+                           (getattr(original, f"{other}_run_id"),))
+        connection.execute(f"UPDATE character_workflow_launches SET {other}_run_id=NULL WHERE id=?",
+                           (original.id,))
+    accepted = store.launch_get(user, detail.id, original.id)
+    assert getattr(accepted, f"{other}_run_id") is None
     changed = ready.draft.model_copy(update={"dataset_mode": "both", "gpt": None, "novelai": None})
     store.save(user, detail.id, WorkflowSave(
         expected_version=ready.version, name=ready.name, draft=changed,
@@ -509,25 +610,35 @@ def test_single_dataset_fits_last_slot_and_replays_after_mode_edit_restart_and_d
     assert deleted.gpt_run is None and deleted.novelai_run is None
     assert restarted.launch_list(user, detail.id, limit=20, offset=0).items == [deleted]
     with database.connect() as connection:
-        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 9
+        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 0
         assert connection.execute(
             "SELECT count(*) FROM character_workflow_launches",
         ).fetchone()[0] == 1
 
 
 @pytest.mark.parametrize("mode", ["gpt", "novelai"])
-@pytest.mark.parametrize("failure", ["provider", "config", "items", "styles", "version"])
-def test_single_dataset_refuses_invalid_selected_branch_without_partial_state(state, mode, failure):
+@pytest.mark.parametrize("failure", ["provider", "config", "items", "styles", "version", "settings",
+                                      "other_config", "other_items", "other_styles"])
+def test_provider_choice_rejects_invalid_content_or_selected_execution_atomically(
+    state, mode, failure,
+):
     database, user, manager, store, _service, detail, _fake = state
     ready = selected(state, review=True, configs=True)
     draft = ready.draft.model_copy(deep=True)
     draft.dataset_mode = mode
-    if failure == "config":
-        setattr(draft, mode, None)
-    elif failure == "items":
-        getattr(draft, mode).items = []
-    elif failure == "styles":
-        getattr(draft, mode).styles = [""]
+    branch = ("novelai" if mode == "gpt" else "gpt") if failure.startswith("other_") else mode
+    condition = failure.removeprefix("other_")
+    if condition == "config":
+        setattr(draft, branch, None)
+    elif condition == "items":
+        getattr(draft, branch).items = []
+    elif condition == "styles":
+        getattr(draft, branch).styles = [""]
+    elif condition == "settings":
+        if mode == "gpt":
+            draft.gpt.gpt_concurrency = 16
+        else:
+            draft.novelai.parameters.model = "unsupported-precise-model"
     ready = store.save(user, detail.id, WorkflowSave(
         expected_version=ready.version, name=ready.name, draft=draft,
     ))
@@ -539,10 +650,11 @@ def test_single_dataset_refuses_invalid_selected_branch_without_partial_state(st
     code = {"provider": "provider_unavailable", "version": "workflow_version_conflict"}.get(
         failure, "workflow_configuration_invalid",
     )
+    if failure == "settings" and mode == "gpt":
+        code = "gpt_concurrency_too_high"
     with pytest.raises(WorkflowFailure, match=code):
         store.launch(user, detail.id, WorkflowOperation(
-            operation_id=uuid4(),
-            expected_version=ready.version - (failure == "version"),
+            operation_id=uuid4(), expected_version=ready.version - (failure == "version"),
         ), gpt_model="synthetic-gpt")
     with database.connect() as connection:
         assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 0
@@ -551,16 +663,19 @@ def test_single_dataset_refuses_invalid_selected_branch_without_partial_state(st
         ).fetchone()[0] == 0
 
 
-def test_pair_executes_with_frozen_workflow_refs_in_both_lanes(state):
+@pytest.mark.parametrize("execution", ["both", "gpt", "novelai"])
+def test_pair_executes_both_content_pools_with_frozen_refs_in_selected_lanes(state, execution):
     database, user, manager, store, _service, detail, fake = state
     ready = selected(state, review=True, configs=True)
     draft = ready.draft.model_dump(mode="json")
+    draft["dataset_mode"] = execution
     for field in ("gpt", "novelai"):
         draft[field]["items"] = [
-            {"id": f"synthetic-{index}", "prompt": f"synthetic pose {index}"}
+            {"id": f"synthetic-{index}", "prompt": f"{field} synthetic pose {index}"}
             for index in range(3)
         ]
-        draft[field]["styles"] = ["synthetic style", "alternate synthetic style"]
+        draft[field]["styles"] = [f"{field} synthetic style", f"{field} alternate synthetic style"]
+        draft[field]["parameters"]["style_prompt"] = draft[field]["styles"][0]
     ready = store.save(
         user,
         detail.id,
@@ -594,23 +709,27 @@ def test_pair_executes_with_frozen_workflow_refs_in_both_lanes(state):
     for run in (observed.gpt_run, observed.novelai_run):
         assert run.status == "completed" and run.succeeded_count == "3" and run.failed_count == "0"
     assert len(fake.calls) == 6
-    for mode in ("gpt", "precise"):
+    for branch, run in (("gpt", observed.gpt_run), ("novelai", observed.novelai_run)):
+        target = branch if execution == "both" else execution
+        mode = "gpt" if target == "gpt" else "precise"
         calls = sorted(
-            (call for call in fake.calls if call[0].reference.mode == mode),
+            (call for call in fake.calls if str(call[0].experiment.id) == run.id),
             key=lambda call: int(call[0].experiment.ordinal),
         )
         assert len(calls) == 3
         for index, (parameters, images) in enumerate(calls):
             expected = refs if mode == "gpt" else [refs[index]]
+            assert parameters.reference.mode == mode
             assert [reference.id for reference in parameters.reference.images] == expected
             assert all(
                 reference.origin == "workflow" for reference in parameters.reference.images
             )
             assert len(images) == len(expected)
             assert parameters.style_prompt == [
-                "synthetic style", "alternate synthetic style"
+                f"{branch} synthetic style", f"{branch} alternate synthetic style"
             ][index % 2]
             assert parameters.positive_prompt.startswith("blue hair, amber eyes")
+            assert f"{branch} synthetic pose {index}" in parameters.positive_prompt
 
 
 def test_saved_advice_stale_apply_and_review_ack_without_provider(state):

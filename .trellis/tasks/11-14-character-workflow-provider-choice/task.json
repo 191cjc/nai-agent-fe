@@ -2,7 +2,7 @@
   "id": "character-workflow-provider-choice",
   "name": "character-workflow-provider-choice",
   "title": "角色 LoRA 工作流训练集服务选择",
-  "description": "在训练集阶段支持仅 GPT、仅 NovelAI 或同时使用，保留四视图与回改流程",
+  "description": "保留两套原有训练内容，支持两套均用 GPT、均用 NovelAI 或分别使用；四视图与回改不变",
   "status": "in_progress",
   "dev_type": null,
   "scope": null,
@@ -21,6 +21,6 @@
   "children": [],
   "parent": null,
   "relatedFiles": [],
-  "notes": "User scope response explicitly excludes views/corrections; implement final dataset-only GPT/NovelAI/both choice. Preserve prior dirty performance/snapshot work. Code/local checks only; no deployment, real migration, services, commits, archive or journal.",
+  "notes": "Operator corrected prior single-pool interpretation and explicitly confirmed two retained training sets, both generated through selected service. Correct code, validate and replace mistaken release under existing redeployment authorization. Preserve historical accepted singles/pairs and privacy; no unrelated cleanup.",
   "meta": {}
 }

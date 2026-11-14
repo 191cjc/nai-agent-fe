@@ -1,86 +1,64 @@
-# Character Workflow Dataset Provider Choice
+# Character Workflow Provider Choice — Corrected Scope
 
-## Goal
+## Goal and Operator Correction
 
-Let the last stage of a character LoRA workflow create only a GPT training set,
-only a NovelAI training set, or the existing pair. The operator explicitly
-excluded view preparation and correction after reviewing the scope alternatives.
-This clarified alternative is approved for implementation. Continue code/local
-verification only: no deployment, production migration, services, commit,
-automatic task archive or journal commit.
+The operator corrected the shipped interpretation:
+“不是只用一个训练集，而是另一个训练集的内容改为用选中的生图方式一起实现”.
+Keep BOTH original training content pools. “全用 GPT” generates both pools through
+GPT; “全用 NovelAI” generates both through NovelAI; mixed mode retains each pool's
+original provider. Four-view preparation and corrections remain excluded. Earlier
+single-branch PRD/design/reports are superseded, not evidence of operator intent.
+Historical implementation/release reports remain unchanged.
 
-## Background
-
-- `CharacterWorkflow.tsx:310` always validates/displays both configs and requires
-  both providers; backend `character_workflows.py:791` always creates two runs.
-- `WorkflowDraft` has no dataset mode. `WorkflowLaunch` requires both run ids;
-  schema16 launch columns are NOT NULL (`0016_character_workflows.sql`).
-- Existing launch is atomic/idempotent and returns its original accepted pair
-  before today's provider/draft checks. Deleted selected runs retain their ids
-  with null run state. These invariants must extend to single-provider launch.
-- Source-only evidence is in `research/source-scope.md`. No real private data was
-  inspected. Prior image browsing/snapshot work remains intact and uncommitted.
+The operator explicitly confirmed the output organization:
+“保留两套训练集，两套都用选中的服务生成（推荐）”. Both pools and edited
+selections must always be included in their own runs. Correcting and replacing the mistaken release
+is covered by the existing deployment request. Never rewrite/recreate accepted work.
 
 ## Requirements
 
-- **R1 — Saved mode:** add `dataset_mode: both | gpt | novelai` to the workflow
-  draft, default both, omitted when default for legacy canonical identities.
-  Show “仅 GPT / 仅 NovelAI / 同时使用” in the dataset stage; preserve both saved
-  provider configs when switching and show/validate only selected branches.
-- **R2 — Correct admission:** server derives branches from acknowledged saved
-  mode, requires only selected provider/configs and one or two queue slots,
-  and inserts selected run(s), media dependencies and launch in one transaction.
-  Failed validation/capacity creates no partial run or launch. Existing common
-  view consistency, trait review, retained-reference and owner checks remain.
-- **R3 — Durable history/retry:** inactive branch id/state are null; selected
-  deleted branch retains id and null state. Retry of the original operation
-  returns original accepted ids even after mode/config/provider changes; no
-  auto recreation. History and browser guards support old pairs and new singles.
-- **R4 — Explicit migration:** schema19 rebuilds launch columns as nullable with
-  at least one branch id required. Preserve every old rowid/value, owner PK/FK,
-  ordering and canonical request/snapshot text. Update readiness/latest schema
-  expectations and deployment-source accepted schema range, never execute against
-  real state. No sentinel ids, dummy runs or fabricated provider results.
-- **R5 — Verification/privacy:** synthetic fixtures/fake providers only, Python
-  3.14 frozen backend pytest/Ruff/offline lock and deployment-source tests; web
-  independent source review, ESLint/TypeScript and fresh env-free locked build.
-  Private disposable verification under `/var/tmp`, removed afterward. No real
-  DB/media/caption/export/log/API inspection, frontend/helper/browser automated
-  tests, paid requests or lowered storage reserves.
+- R1: dataset_mode (both/gpt/novelai) selects providers, not content pools. Omit
+  default both canonically. Every NEW launch creates two runs atomically, keeping
+  each source pool's selected items, prompts, styles and supported metadata.
+- R2: All-one modes share the selected provider's execution config (model, quality,
+  negative, seed, samples, concurrency/reference settings), while retaining both
+  independent content/style pools. Map cross-provider explicit item canvases by
+  orientation to existing target sizes. Same-provider definitions remain unchanged.
+  Projection/mode changes never mutate saved source configs/editor state.
+- R3: Validate BOTH content pools; require only actual execution providers/settings.
+  Every mode takes two queue slots; failure leaves zero partial runs/dependencies/
+  launches. Common view/trait/reference/owner checks remain.
+- R4: Always show both content editors with original library defaults, selected
+  rows and style pools. Show execution settings once per used provider, accurate
+  capabilities/counts, and “全用 GPT / 全用 NovelAI / 分别使用 GPT 和 NovelAI”.
+  Explain that both pools share selected-provider settings in all-one modes.
+  Mode switches retain both configs, edits and trait review.
+- R5: Original operation replay precedes mutable checks; retain original single/
+  pair ids after mode/config/version/provider edits, restart/deletion. Labels use
+  actual provider and distinguish content pools. Preserve schema19/history; no
+  SQL migration or legacy rewrite/recreation.
+- R6: Frozen Python3.14 synthetic/fake-provider verification only: full backend
+  pytest/Ruff/offline lock, independent frontend source/ESLint/TypeScript, fresh
+  env-free locked build with exact source hashes. Private /var/tmp scratch/TMPDIR,
+  cleanup; no frontend/helper/browser automated tests or lowered storage reserve.
 
 ## Acceptance Criteria
 
-- **AC1 (R1):** select and save each mode, reopen/restore it, change modes without
-  losing either editor's settings. Legacy missing/default mode canonical payload
-  remains unchanged. Only selected provider editors and errors gate launch.
-- **AC2 (R2):** single GPT succeeds with no NovelAI provider/config; single NovelAI
-  succeeds with no GPT provider/config when references already exist. A single
-  launch fits the last free queue slot; pair still needs two and rolls back on
-  insufficient space. Missing selected service/config or invalid selected inputs
-  causes zero new runs/launches.
-- **AC3 (R3):** single/pair ids and lanes match selected modes, stopped/deleted
-  runs retain existing behavior, and repeat identity reconciles the original
-  accepted branch(es) after draft edits, provider removal and database restart.
-  Changed operation input conflicts; foreign/auth/Origin protections remain.
-- **AC4 (R4):** synthetic18->19 upgrade preserves all old launch rows exactly,
-  including rowids, request/snapshot text and references; repeat migration is
-  idempotent, nullable single inserts work and both-null insert is refused.
-  Source preflight accepts19 and rejects unsupported newer schema.
-- **AC5 (R5):** deterministic OpenAPI changes are reviewed, final backend gate and
-  relevant deploy-source tests pass, frontend final source/build inputs match the
-  isolated env-free build, and temporary trees are removed.
+- AC1: Both runs exist in all modes; distinct synthetic prompts/styles prove
+  neither pool is omitted, duplicated or replaced.
+- AC2: All-GPT works without NovelAI service/executable config and vice versa;
+  both content pools still must be configured/valid. Frozen target settings,
+  canvases/reference lanes are correct and saved configs unchanged.
+- AC3: One free slot refuses every mode without partial work; two accept both.
+  Injected second-run failure rolls back the entire acceptance.
+- AC4: Missing/default canonical identities stay identical. Historical single and
+  pair replay returns exactly original ids without new work after mutable changes.
+- AC5: Both libraries, custom rows, selections and styles survive mode/save/reopen;
+  actual-provider labels are truthful. All gates pass; replacement release uses
+  private backup and metadata-only preservation/health/static verification.
 
-## Out of Scope
+## Boundaries
 
-View generation/correction provider choice or prompts/reference projection,
-trait advice behavior, standalone dataset mode changes, GPU LoRA training,
-existing saved data content inspection/backfill, new external dependencies and
-any release operation. No new default negative prompt or rewriting saved configs.
-
-## Artifacts and Risks
-
-`design.md` fixes wire/migration/transaction/UI boundaries; `implement.md` defines
-ownership and validation. Mode belongs to saved draft/version, not an untracked
-launch argument. Schema19 and nullable launch responses require compatible API
-before the future web release; old API rollback after migration is unsupported.
-No unresolved product question remains.
+No preparation/correction/advice/standalone-dataset changes, prompt translation,
+content deduplication, legacy backfill, paid generation, dependency, schema20,
+provider configuration change, unrelated task cleanup or real content inspection.

@@ -1,85 +1,66 @@
-# Provider Choice Design
+# Provider Choice with Both Content Pools
 
-## Boundary and Data Flow
+## Behavior Boundary
 
-The gap lives in dataset-stage draft presentation and server launch selection.
-Add a saved mode, then choose existing provider request builders; do not fork
-preparation, advice, scheduler, review, export or ordinary generation behavior.
-Frontend draft -> existing versioned save -> one unchanged WorkflowOperation ->
-selected DatasetRunCreate(s) -> one transaction -> nullable typed launch history.
+The defect conflates content-pool identity with provider identity in
+CharacterWorkflow DatasetStep/ProviderEditor and WorkflowStore.launch. Keep the
+historical gpt/novelai draft slots, but route BOTH content pools according to the
+saved mode. Do not filter out a content pool. Reuse atomic two-run admission and
+existing execution lanes; preparation/corrections/advice remain unchanged.
 
-## Wire and Compatibility
+## Detached Projection
 
-- `WorkflowDraft.dataset_mode: Literal["both","gpt","novelai"] = "both"`,
-  excluded when both. Browser optional field defaults to both and removes default
-  from canonical `workflowDraftPayload`, preserving old create/save/retry identity.
-- Existing `WorkflowOperation {operation_id, expected_version}` stays unchanged;
-  branch choice comes from the acknowledged version. Replay lookup precedes new
-  provider/config/version checks exactly as today.
-- `WorkflowLaunch.gpt_run_id` / `novelai_run_id`: required nullable strings.
-  Both run-state fields stay nullable. At least one id exists. A null id means
-  unrequested; a nonnull id with null run means a deleted selected dataset. Do
-  not add a redundant launch-mode field; ids already preserve selection history.
-- Browser validation rejects both-null ids, invalid nonnull UUIDs, a run without
-  its id or mismatched run ids. History renders only requested branches and still
-  shows deleted requested branches. Existing paired history remains readable.
+For each content slot, execution provider is that slot in both mode, otherwise
+the selected provider. Source items/styles come from the content config; executable
+GenerationRequest/quality/concurrency/Precise settings come from the provider's
+config. Synchronize parameters.style_prompt to the source pool's first style.
+Preserve item prompts and all supported draw/recipe metadata; existing character
+style_edits/negative_edits restrictions remain, with no silent metadata removal. Only when provider
+changes, map explicit item canvases by orientation to target sizes. Omitted item
+canvases remain omitted, using target execution fallback. Same-provider custom
+canvases/definitions remain unchanged. Never mutate either stored config.
 
-## Launch Transaction
+Both content pools/configs must be valid. Validate only actual used execution
+provider settings/availability. Every mode takes two slots and creates both frozen
+runs/dependencies and launch atomically. No new paid retry path.
 
-Resolve saved draft/version, mode and shared reference/trait prerequisites.
-Only selected providers/configurations need executable launch validation. Preserve
-unselected draft configs; do not clear/rewrite them. Existing draft structural
-validation remains, while launch-specific validation is selected-only.
-Build selected existing requests outside the short write transaction, use the
-same frozen references/traits and mode-specific naming/settings, then recheck
-identity/version/dependencies and create all selected runs plus launch atomically.
-A single consumes one queue slot, a pair two; any conflict rolls all back. No new
-paid execution or provider retry path is introduced. Store null for absent branch
-id; never create a dummy run or sentinel id. Replay returns original branch(es)
-after later mode edits/config changes/provider absence; deleted runs stay deleted.
+## Wire and History
 
-## Schema19 and Forward Recovery
+Keep dataset_mode, default omission and WorkflowOperation shape unchanged. Keep
+schema19 nullable launch IDs for historical mistaken single launches. New IDs
+identify original content slots, not providers; new acceptance creates both.
+Original replay remains before mutable checks and returns original single/pair
+ids. No schema20, sentinel, legacy rewrite or replacement work.
 
-Add explicit migration `0019_workflow_dataset_modes.sql`, transactionally rebuild
-`character_workflow_launches` with nullable gpt/novelai ids and
-`CHECK(gpt_run_id IS NOT NULL OR novelai_run_id IS NOT NULL)`. Copy explicit rowid
-and every existing column unchanged, preserve owner/workflow FK and composite PK,
-rename atomically and publish version19. No other tables/JSON are rewritten.
-Wire Database.SCHEMA_VERSION/migration iteration and latest-schema tests carefully:
-historical migration18 failure assertions still target their specific version.
-Source-only deploy preflight supports schema19; validate with disposable fixtures.
-No real database migration/deployment is authorized. Future release needs an
-explicit migration and compatible API retained for old/new clients.
+RunState.lane and character.mode expose actual provider. Live/history labels must
+use those values, independently of current draft mode/field name. Distinguish both
+content slots. Deleted history uses slot labels and existing missing-run text;
+do not guess provider for an absent run.
 
-## Frontend Presentation
+## Browser
 
-Rename “双训练集” stage to “训练集”. A three-way choice in that stage selects
-both(default), GPT only or NovelAI only, persisted through existing save/flush.
-Keep inactive config values so switching back restores edits. Render selected
-provider editors only, compute executable errors and capability requirements only
-for selected branches, and label paid action/description accurately as one or two
-sets. Do not add implementation details to the user flow. Mode changes do not
-invalidate view/trait review unless existing actual view/trait inputs change.
-History derives requested branches from nonnull ids and uses existing per-branch
-Stop/review/caption/export behavior. Existing pending identity is immutable.
+Always render both content/style editors. Categories/defaults/resets follow the
+original source slot. Show execution controls once per used provider; all-one
+mode applies the chosen provider settings to both pools and explains it. Validate
+both content projections with actual target sizes and negative settings. Counts
+use actual selected-provider sample_count. Preserve selected/unselected editor
+rows, styles, configs and trait review. Save/flush and pending operation identity
+remain immutable. No automatic submission on mode change.
 
-## Expected Files and Ownership
+## Ownership and Validation
 
-Backend implementer: `character_workflows.py`, new migration, `db.py`, reviewed
-OpenAPI snapshot, meaningful workflow/migration tests and mechanical latest-schema
-expectations in apps/api; `deploy/redeploy.py` plus its synthetic schema test.
-Frontend implementer: `CharacterWorkflow.tsx`, `character-workflow-types.ts`,
-`api.ts`, optional small lifecycle change only if needed; styles only if existing
-controls cannot express the selector. Main: task/spec updates. Checker: independent
-cross-layer review and final gates. Preserve all prior dirty performance/snapshot
-code and the unrelated test-suite-simplification task.
+Backend owns character_workflows.py, focused synthetic tests and intentional
+OpenAPI update if needed. No database/migration/deploy changes expected. Frontend
+owns CharacterWorkflow.tsx plus a minimal helper/types if needed. Main owns
+corrected task/spec contracts. Preserve earlier browsing/snapshot work and the
+unrelated untracked task. Checker reviews all layers and runs final gates.
 
-## Verification
+Test distinct content/style preservation in all modes, target settings/reference
+lanes/canvases, inactive execution independence, two-slot rollback, stored config
+immutability and historical single/pair replay. All tests synthetic, Python3.14,
+private /var/tmp scratch with credential-free environment; no web automated tests.
+Fresh final web build must match exact source set/hashes and remove scratch.
 
-Synthetic single-GPT/single-NovelAI/pair matrix, selected-only service/config
-requirements, one/two-slot rollback, origin/owner/version protections, replay after
-mode edits/provider loss/restart/deletion, full prior launch migration preservation
-and constraint/readiness/backup. Final full backend pytest/Ruff/offline lock;
-synthetic deploy source tests. Web ESLint/TypeScript plus independent source review
-and clean locked env-free production build with explicit input hash parity under
-private `/var/tmp`. No frontend/helper/browser automated tests or live content.
+After local validation root replaces the mistaken release under the existing
+redeployment authorization using committed source, private backup, idle gates,
+API-first publication and metadata-only preservation/health/static checks.

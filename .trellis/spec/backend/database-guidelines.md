@@ -91,6 +91,10 @@ generated image bytes to it.
   key. Publish version19 in the same transaction. Null means unrequested, not a
   sentinel/dummy run; deleted requested runs retain their ids. No job/run JSON
   or image bytes are rewritten. Keep the compatible API after this migration.
+  Corrected provider-choice behavior always creates both original content slots;
+  nullable ids remain for previously accepted single launches. Never recreate a
+  historical missing slot on replay, tighten away valid history or add schema20
+  merely to route both source pools through a selected provider.
 
 ## Validation & Error Matrix
 

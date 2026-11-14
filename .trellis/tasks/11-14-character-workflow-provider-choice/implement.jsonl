@@ -7,4 +7,5 @@
 {"file": ".trellis/spec/backend/deployment-contract.md", "reason": "Source-only schema preflight and API-first migration compatibility"}
 {"file": ".trellis/spec/frontend/workspace-contract.md", "reason": "Session/URL/pending operation lifecycle and same-origin API"}
 {"file": ".trellis/spec/frontend/viewer-cache-contract.md", "reason": "No frontend/helper/browser tests; clean staged build"}
-{"file": ".trellis/tasks/11-14-character-workflow-provider-choice/research/source-scope.md", "reason": "User clarified provider choice only for dataset stage, not preparation"}
+{"file": ".trellis/tasks/11-14-character-workflow-provider-choice/research/operator-correction.md", "reason": "Authoritative correction: preserve both content pools and route to selected provider"}
+{"file": ".trellis/tasks/11-14-character-workflow-provider-choice/research/provider-content-correction.md", "reason": "Source-backed content/execution projection and compatibility findings"}

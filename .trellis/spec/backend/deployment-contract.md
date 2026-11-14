@@ -448,3 +448,10 @@ production service startup or real provider availability.
   status/idle and retained-media metadata gates. After migration/startup retain
   compatible API code during web fallback; no automatic database restore or old
   API restart. Source/test changes do not authorize deployment or real migration.
+
+- The corrected provider-choice release retains both original content pools in
+  all modes; provider choice routes their execution rather than discarding one.
+  It stays at schema19 with historical nullable single-launch compatibility.
+  Preserve exact operation replay and existing accepted runs. Publish corrected
+  API before the matching web under the operator's deployment authorization;
+  existing backup/idle/metadata-only/static/forward-recovery gates still apply.

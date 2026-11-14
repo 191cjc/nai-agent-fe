@@ -1,5 +1,9 @@
 # Code Completion Record
 
+Correction: this historical record describes the superseded single-content
+interpretation. The operator later required both original content pools using
+the selected provider; see `correction-completion.md` and current PRD/design.
+
 Date: 2026-11-14. Final dataset-stage provider selection is implemented in the
 working tree. The operator explicitly excluded view preparation and corrections
 and requested code/local verification only. Prior image-browsing performance
