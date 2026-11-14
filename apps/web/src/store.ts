@@ -15,7 +15,7 @@ import {
   type StyleExperimentRange,
 } from './style-experiment'
 import { SavedResultsStore } from './saved-results'
-import { GPT_SIZES, NAI_SHAPE_SIZES, characterRequest, datasetItems, type CharacterSettings, type DatasetEntry } from './dataset-run'
+import { GPT_SIZES, NAI_SHAPE_SIZES, characterRequest, datasetItems, datasetRecipeSnapshots, type CharacterSettings, type DatasetEntry } from './dataset-run'
 import { StyleRunStore } from './style-run-store'
 import { PromptSnapshotStore } from './prompt-snapshots'
 import { BalanceStore } from './balance-store'
@@ -515,6 +515,7 @@ export class GenerationStore {
     this.error = ''
     let parameters: GenerationRequest
     let items
+    let recipeSnapshots
     let character
     let gptConcurrency: number | undefined
     try {
@@ -523,6 +524,7 @@ export class GenerationStore {
       const mode = options.character?.mode
       const sizes = !options.autoShape ? undefined : mode === 'gpt' ? GPT_SIZES : NAI_SHAPE_SIZES
       items = datasetItems(entries, styles, options.character?.traits, supportsNativeCharacters(this.draft.model), sizes, mode === 'gpt' ? '' : this.draft.negative_prompt)
+      recipeSnapshots = datasetRecipeSnapshots(entries)
       if (options.character?.mode === 'gpt') {
         // GPT image runs are independent of NovelAI: no NAI draft settings are used.
         const size = GPT_SIZES[options.character.gptSize]
@@ -553,7 +555,7 @@ export class GenerationStore {
     }
     this.clearActiveResult()
     this.operationVersion += 1
-    await this.runs.startDataset(parameters, items, { styles: options.styles, character, name: options.name, gptConcurrency })
+    await this.runs.startDataset(parameters, items, { styles: options.styles, character, name: options.name, gptConcurrency, recipeSnapshots })
   }
 
   /** Ordinary generation only; server experiments never use this POST path. */

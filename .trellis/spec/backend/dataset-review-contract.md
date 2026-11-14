@@ -64,6 +64,10 @@ The operator selected cleanup of the currently opened training set only.
 - Every original read, thumbnail cache hit/render completion and restore is gated
   by durable purge metadata. Evict affected thumbnail entries. Purged original
   indexes remain unusable after restart and cannot be exposed by stale previews.
+  Private generated WebP sidecars are part of physical cleanup: remove them even
+  if their PNG is already absent, retain pending status on sidecar removal failure,
+  and serialize publication with physical purge without holding storage locks
+  during rendering. Keep the final database intent check before serving.
 - `image_urls` retains original slot indexing; historical `image_count` continues
   to describe generated output. Consumers explicitly skip purged indexes: grid
   tiles, selection, quick picks, navigation, preload, restore, and export. A group
@@ -73,6 +77,9 @@ The operator selected cleanup of the currently opened training set only.
   and guard against late responses after close/logout/selection replacement.
   Preserve the current set/filter context and show a retry when pending purges
   remain, including when no visible tiles remain.
+  Progressive review can expose cleanup before all metadata has arrived. Abort
+  that metadata epoch and preview scheduling/cache before mutation, and reload
+  in finally; old pages cannot republish purged paths during cleanup.
 - History can resume a dataset job into the ordinary `GenerationStore`, whose
   result remains hidden behind the saved viewer. Revoke that result's URLs before
   and after cleanup only when its dataset ID matches and it is terminal, not busy,
@@ -82,6 +89,13 @@ The operator selected cleanup of the currently opened training set only.
 - Cleanup preserves parameter history, names, captions, run state, references,
   snapshots, unmarked siblings and other sets/owners. It invokes no generation or
   advice. Existing backups and exported copies are outside its scope.
+- Future recipe review reads complete frozen templates and reports per-option
+  retained-image coverage, including zero-hit choices, under
+  [Recipe Snapshots](./dataset-recipe-contract.md#future-template-snapshots-and-image-coverage-2026-11-14).
+  Failed/unfinished placeholders contribute zero image hits, repeated values count
+  once per image, hide-discarded affects the population and purged slots never
+  count. Preserve failure placeholders for existing rerun workflows; result labels
+  must distinguish matching entries from actual image-hit counts.
 
 ## Validation & Error Matrix
 

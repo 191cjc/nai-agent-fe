@@ -4,6 +4,7 @@ import io
 import threading
 
 import pytest
+from fastapi.testclient import TestClient
 from PIL import Image, PngImagePlugin
 from test_generations import (
     INPUT,
@@ -16,8 +17,11 @@ from test_generations import (
 )
 
 from novelai_api import thumbnails as thumbnail_module
+from novelai_api.app import create_app
+from novelai_api.config import Settings
 from novelai_api.db import Database
 from novelai_api.generations import GeneratedImage
+from novelai_api.security import SESSION_COOKIE
 from novelai_api.thumbnails import ThumbnailBusy, ThumbnailCache, render_thumbnail
 
 
@@ -45,6 +49,14 @@ def test_thumbnails_are_small_webp_without_source_metadata() -> None:
 @pytest.mark.parametrize("source", [png(2049, 2048), b"\x89PNG\r\n\x1a\nbroken"])
 def test_oversized_or_invalid_sources_are_refused(source: bytes) -> None:
     with pytest.raises((ValueError, OSError)):
+        render_thumbnail(source)
+
+
+def test_source_dimension_bomb_is_a_safe_validation_error(monkeypatch) -> None:
+    source = png(64, 64)
+    # Exercise Pillow's pre-decode dimension guard without allocating a huge image.
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    with pytest.raises(ValueError, match="Unsupported thumbnail source"):
         render_thumbnail(source)
 
 
@@ -129,3 +141,36 @@ def test_failed_jobs_have_no_preview(database: Database) -> None:  # noqa: F811
         job = client.post("/api/generations", json=INPUT, headers=ORIGIN).json()["id"]
         assert wait_finished(client, job)["status"] == "failed"
         assert client.get(f"/api/generation-results/{job}/images/0/thumbnail").status_code == 404
+
+
+def test_api_disk_preview_survives_memory_eviction_and_restart_without_source_reads(
+    database: Database, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    settings = Settings(database.path, "https://testserver")
+    images = [GeneratedImage(png(64, 64, text="synthetic private fixture"), "image/png")]
+    app = create_app(settings, database, image_provider=FakeProvider(images))
+
+    def forbid_source(*_args, **_kwargs):
+        raise AssertionError("disk preview hit must not read or render original PNG")
+
+    with TestClient(app, base_url="https://testserver") as client:
+        _token, _user, session = login(client, database, "alice")
+        job = client.post(
+            "/api/generations", json={**INPUT, "sample_count": 1}, headers=ORIGIN,
+        ).json()["id"]
+        assert wait_finished(client, job)["status"] == "succeeded"
+        url = f"/api/generation-results/{job}/images/0/thumbnail"
+        first = client.get(url)
+        assert first.status_code == 200
+        app.state.thumbnails.clear()
+        monkeypatch.setattr(app.state.generations.cache, "image", forbid_source)
+        monkeypatch.setattr(thumbnail_module, "render_thumbnail", forbid_source)
+        assert client.get(url).content == first.content
+    restarted = create_app(settings, database)
+    monkeypatch.setattr(restarted.state.generations.cache, "image", forbid_source)
+    with TestClient(restarted, base_url="https://testserver") as client:
+        client.cookies.set(SESSION_COOKIE, session)
+        response = client.get(url)
+        assert response.status_code == 200 and response.content == first.content
+        assert response.headers["cache-control"] == "no-store"
+        assert b"synthetic private fixture" not in response.content

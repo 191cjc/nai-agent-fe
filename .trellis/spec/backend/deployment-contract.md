@@ -415,3 +415,36 @@ production service startup or real provider availability.
   a forward fix even if Web validation fails; no automatic API downgrade or
   database restore. Four-view notes/anchors must never be silently discarded by
   falling back to a three-view API.
+
+## Indexed Image Browsing Rollout (Schema18)
+
+- Schema18 adds the validated `experiment_membership` projection and indexes.
+  Its explicit migration creates schema, validates historical membership and
+  publishes user_version atomically; never run a SQL-only version bump or an
+  application-lifespan backfill. Preserve frozen job/run/reference/provider data.
+- Publish the compatible API before the web that consumes additive
+  `ExperimentSummary.member_count`. It counts all saved members including reruns;
+  group_count retains its original-only meaning. No routes or existing fields
+  are removed. The redeployer accepts schema18 for metadata-only status gates.
+- Retain private generated-image directories and the service account's writable
+  state; lazy 0600 WebP sidecars live there, outside releases and the web root.
+  Existing originals/manifests remain valid and no eager private-image decode is
+  a deployment or startup check.
+- Preserve idle/backup/no-kill and API-first gates. Keep the schema18-compatible
+  API on web fallback; prior writers do not maintain the membership projection.
+  Use forward fixes, never restore the live database to undo performance work.
+  Source verification is not deployment authorization: an operator code-only
+  instruction prohibits service changes, real migrations and release publication.
+
+## Workflow Dataset Provider Choice Rollout (Schema19)
+
+- Schema19 transactionally rebuilds launch records with nullable provider ids
+  and at least one branch required; preserve all prior values and explicit rowids.
+  It does not rewrite workflow/run definitions or touch private media. The
+  redeployer accepts schema19 in its metadata-only preflight and rejects future
+  unsupported versions. Verify migration/preflight with synthetic fixtures only.
+- For a separately authorized future release, publish the schema19-compatible API
+  before the web with single-provider launch selection. Preserve private backup,
+  status/idle and retained-media metadata gates. After migration/startup retain
+  compatible API code during web fallback; no automatic database restore or old
+  API restart. Source/test changes do not authorize deployment or real migration.

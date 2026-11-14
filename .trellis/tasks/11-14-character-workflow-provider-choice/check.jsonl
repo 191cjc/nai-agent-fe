@@ -1,0 +1,10 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Frozen Python3.14 synthetic verification, privacy and OpenAPI gate"}
+{"file": ".trellis/spec/backend/character-workflow-contract.md", "reason": "Saved workflow, selected-view/traits, atomic launch and retry guarantees"}
+{"file": ".trellis/spec/backend/durable-experiment-contract.md", "reason": "Run admission queue, frozen identity and no paid retries"}
+{"file": ".trellis/spec/backend/character-dataset-contract.md", "reason": "GPT/Precise request/reference and provider restrictions"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Explicit private transactional migration and immutable data preservation"}
+{"file": ".trellis/spec/backend/api-contract.md", "reason": "Typed response compatibility and intentional schema changes"}
+{"file": ".trellis/spec/backend/deployment-contract.md", "reason": "Source-only schema preflight and API-first migration compatibility"}
+{"file": ".trellis/spec/frontend/workspace-contract.md", "reason": "Session/URL/pending operation lifecycle and same-origin API"}
+{"file": ".trellis/spec/frontend/viewer-cache-contract.md", "reason": "No frontend/helper/browser tests; clean staged build"}
+{"file": ".trellis/tasks/11-14-character-workflow-provider-choice/research/source-scope.md", "reason": "User clarified provider choice only for dataset stage, not preparation"}

@@ -28,6 +28,7 @@ export interface WorkflowProviderConfig {
 export interface WorkflowDraft {
   source_reference_ids: string[]
   view_mode?: 'three' | 'four'
+  dataset_mode?: 'both' | 'gpt' | 'novelai'
   design_notes?: string
   selected_views: Record<typeof LEGACY_WORKFLOW_VIEWS[number], string | null> & Partial<Record<'left' | 'right', string | null>>
   corrections: Record<typeof LEGACY_WORKFLOW_VIEWS[number], string> & Partial<Record<'left' | 'right', string>>
@@ -61,7 +62,7 @@ export interface WorkflowAdvice {
 }
 export interface WorkflowLaunch {
   id: string; workflow_id: string; draft_version: number; created_at: number
-  gpt_run_id: string; novelai_run_id: string
+  gpt_run_id: string | null; novelai_run_id: string | null
   gpt_run: ExperimentRunState | null; novelai_run: ExperimentRunState | null
 }
 export interface WorkflowPage<T> { items: T[]; next_offset: number | null }
@@ -84,6 +85,7 @@ export function workflowViews(draft: Pick<WorkflowDraft, 'view_mode'>): readonly
 export function workflowDraftPayload(draft: WorkflowDraft): WorkflowDraft {
   const result = { ...draft, selected_views: { ...draft.selected_views }, corrections: { ...draft.corrections } }
   if (result.view_mode !== 'four') delete result.view_mode
+  if (result.dataset_mode === undefined || result.dataset_mode === 'both') delete result.dataset_mode
   if (!result.design_notes) delete result.design_notes
   for (const view of ['left', 'right'] as const) {
     if (result.selected_views[view] == null) delete result.selected_views[view]

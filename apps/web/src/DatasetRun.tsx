@@ -253,7 +253,7 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
         taken.add(id)
         return {
           id, category: RECIPE_CATEGORY, prompt: item.prompt, selected: true, draws: item.draws,
-          styleEdits: item.style_edits, negativeEdits: item.negative_edits, recipe: result.recipe, shape: item.shape ?? null,
+          styleEdits: item.style_edits, negativeEdits: item.negative_edits, recipe: result.recipe, recipeSnapshot: result.snapshot, shape: item.shape ?? null,
         }
       })
       return [...base, ...added]
@@ -264,7 +264,7 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
   return <section id="dataset-run-config" className="style-experiment-config dataset-run-config" aria-labelledby="dataset-run-config-title" hidden={hidden}
     onKeyDown={event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault() }}>
     <h3 id="dataset-run-config-title"><Layers size={15} aria-hidden="true" /> 训练集批跑</h3>
-    {onOpenWorkflow && <button type="button" className="secondary" aria-haspopup="dialog" onClick={onOpenWorkflow}><UserRound size={14} aria-hidden="true" /> 角色 LoRA 完整工作流：三视图 → 特征 → 双训练集</button>}
+    {onOpenWorkflow && <button type="button" className="secondary" aria-haspopup="dialog" onClick={onOpenWorkflow}><UserRound size={14} aria-hidden="true" /> 角色 LoRA 完整工作流：角色视图 → 特征 → 训练集</button>}
     {!snapshot && <div className="history-mode dataset-mode" role="group" aria-label="训练集类型">
       <button type="button" className={mode === 'style' ? 'active' : ''} aria-pressed={mode === 'style'} onClick={() => setMode('style')}><Layers size={14} aria-hidden="true" /> 画风训练集</button>
       <button type="button" className={mode === 'character' ? 'active' : ''} aria-pressed={mode === 'character'} onClick={() => setMode('character')}><UserRound size={14} aria-hidden="true" /> 角色训练集</button>

@@ -86,6 +86,20 @@ export interface Recipe {
 export interface RecipeSummary { id: string; name: string; updated_at: number }
 export interface StoredRecipe extends RecipeSummary { recipe: Recipe; created_at: number }
 
+/** A complete generation-time template, stored once per accepted sampling batch. */
+export interface DatasetRecipeSnapshot {
+  id: string
+  recipe_id: string
+  name: string
+  recipe: Recipe
+}
+
+export interface RecipeReference {
+  id: string
+  name: string
+  snapshot_id?: string
+}
+
 export interface DatasetDraw {
   partition: string
   option: string

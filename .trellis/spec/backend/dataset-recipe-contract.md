@@ -17,11 +17,15 @@ The fixed 322-item style library was retired with this feature (2026-11-12).
   pure, offline, nothing stored. `GET /api/dataset-recipes/templates/basic`.
 - Recipe validation errors on these routes return 422 `recipe_invalid` with
   `"<json path>: <message>"`; every other route keeps the generic validation body.
-- `DatasetItem` gains optional `draws[]` (≤128 `{partition, option, label, values?, reason?}`),
+- `DatasetItem` gains optional `draws[]` (≤1024 `{partition, option, label, values?, reason?}`),
   `style_edits {add[], remove[]}` and `negative_edits {add[], remove[]}`
   (each ≤32 additions, ≤192 removals, ≤300 characters per
-  normalized tag) and `recipe {id, name}`; all are
+  normalized tag) and `recipe {id, name, snapshot_id?}`; all are
   excluded when empty so legacy items stay byte-identical.
+
+Complete generation-time templates for future runs and their image-coverage review
+follow the snapshot contract below. Frozen draw labels alone are not a complete
+template or proof of final edited caption tokens.
 
 ## Contracts
 
@@ -299,3 +303,124 @@ the 4,000/4,001 item boundary separate because they establish different contract
   changes, blank results, aggregate bounds, legacy omission, save/sample/queue/provider
   propagation and persisted definition round-trips. Frontend verification remains
   source review plus lint/type-check and an environment-free production build.
+
+## Future Template Snapshots and Image Coverage (2026-11-14)
+
+### Scope / Trigger
+
+Use when changing accepted sample handoff, recipe-generated dataset creation,
+continuation, template detail retrieval or the thumbnail template-hit panel.
+The operator prioritizes future sets; never reconstruct old templates from the
+mutable current recipe or inspect real retained data to infer their format.
+
+### Signatures
+
+- `DatasetRecipeSnapshot {id: canonical UUID string, recipe_id: canonical UUID
+  string, name: nonblank string <=100, recipe: DatasetRecipe}`.
+- `RecipeRef {id, name, snapshot_id?: canonical UUID string}`; absent snapshot id
+  is excluded from serialization.
+- `POST /api/dataset-runs` optionally accepts `recipe_snapshots: Snapshot[]`.
+  Persist this list once in existing `definition_json`; items/jobs contain only
+  their compact reference. No additional SQL schema migration is needed.
+- `GET /api/style-experiments/{id}?offset=0` adds `recipe_snapshots` when present.
+  Later pages and recurring queue/run-state responses omit full templates.
+
+### Contracts
+
+- Snapshot the exact recipe that produced the accepted sample. All entries from
+  that acceptance share one detached in-memory snapshot and UUID. Changed or
+  reaccepted versions receive distinct UUIDs even when source recipe/option ids
+  are reused. No current saved-recipe row is required; deletion/renaming cannot
+  change a frozen set.
+- Collect only selected entries' referenced snapshots at creation, with a maximum
+  of 16 per run, 1,048,576 canonical serialized recipe characters each and 4 MiB
+  canonical UTF-8 snapshot-list bytes total. Server validation is authoritative.
+  Detach the retained POST definition so later draft edits cannot change an
+  uncertain-outcome retry. Snapshot contents participate in run identity; sorting
+  the list by UUID makes request list order irrelevant.
+- Every reference resolves within its run and agrees with its source recipe id;
+  snapshot ids are unique and snapshots are referenced. Snapshot-backed ordinary
+  option/slot ids must resolve to that version. Keep diagnostic skip/removal,
+  rule/style/meta records distinct from active option hits.
+- Full snapshots survive completion, restart, image purge and individual job
+  deletion with their durable set. Continuation copies the exact subset referenced
+  by remaining items to the new set. Reruns inherit their source's reference and
+  original experiment identity; never embed templates in every generated job.
+- Review page zero reads only the owner/run-keyed snapshot JSON field. Never call
+  full run-state hydration or validate all 4,000 items to obtain it, and never
+  repeat snapshot extraction on later pages. SQLite may parse the definition once
+  for field extraction; this does not promise constant-time JSON extraction.
+- Future sampler traces retain all records up to the shared 1024 safety ceiling,
+  above the recipe's structural maxima; never silently truncate at 128. Labels
+  remain bounded at 100 characters. The full snapshot supplies untruncated
+  template names/tags and slot-value labels for lookup.
+- Review coverage counts successful retained images, including reruns, once per
+  option/value per image; duplicate slot occurrences do not multiply coverage.
+  Failed/unfinished placeholders and purged slots contribute zero. Honor the
+  hide-discarded toggle. Counts are before caption/category/draw filters within
+  the indicated template population; incomplete metadata is explicitly partial.
+- Seed the complete catalog from the frozen template, including never-selected
+  zero-hit options. Search names, tags and ids; preserve immutable identities.
+  Selecting an option from another snapshot switches template scope and clears
+  incompatible conditions. Same-group OR and cross-group AND operate within that
+  snapshot. Selected conditions stay removable when lookup text hides their row.
+  Keep diagnostics distinguishable from prompt choices.
+- Template lookup does not replace caption search. Historical sampling traces,
+  including edited drafts and reruns, do not prove final caption tag presence or
+  represent independent new sampling trials. Explain the image-count population.
+- Bound mounted catalog options as well as retained catalog expansion: shared
+  slot values must not be copied into the full snapshot × partition × slot-value
+  Cartesian product. Keep compact/shared group descriptors and sparse hit counts,
+  materializing current groups/pages or bounded lookup results without losing
+  access to zero-hit choices. Memoize statistics independently of thumbnail
+  arrivals. Preserve progressive metadata, preview
+  cache lifetimes, stable tile indexes, selection and incomplete-global-action
+  guards. No image fetch or original prefetch is needed for statistics.
+
+### Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| Invalid/duplicate snapshot id, invalid full recipe or size/count overflow | 422 before run admission/provider work |
+| Unresolved/mismatched item snapshot or unused snapshot | 422 before admission |
+| Same run id and unchanged snapshots in a different list order | Existing idempotent run |
+| Same run id with changed snapshot contents | 409 `experiment_run_conflict` |
+| Foreign experiment or missing session | Existing safe 404 / 401 |
+| Legacy/empty snapshots or nonzero detail offset | Snapshot field omitted |
+| Metadata loading/capped/error | Coverage labeled partial; global actions stay guarded |
+| Observed option with zero eligible images or never-selected snapshot option | Zero image hits; choice remains inspectable/filterable |
+
+### Good / Base / Bad Cases
+
+- Good: accept version A, edit a partition label/tags, append version B, then
+  submit only selected entries. Preserve both referenced versions once and show
+  their own zero-hit choices. A continuation is self-contained after deletion of
+  the original set.
+- Base: an old item without a snapshot still loads with its frozen draw behavior;
+  no template is invented and legacy empty serialization remains unchanged.
+- Bad: re-fetch today's recipe to label an old option, duplicate a full template
+  across 4,000 jobs, combine mutually exclusive versions with AND, count repeated
+  slot records or failed placeholders as additional images, or wait for all
+  metadata before displaying any previews.
+
+### Tests Required
+
+Use synthetic recipes/disposable databases/fake providers only. Snapshot tests
+cover identity/content isolation, restart, canonical retry ordering and conflict,
+invalid references/size/count, owner scoping, continuation subset and inherited
+rerun refs. The large-run read regression proves page zero validates no unreturned
+items and later pages do not load snapshots; queue responses contain no templates.
+Sampler tests prove a valid >128-record trace survives sample-to-item round-trip.
+Default-recipe resource assertions use the shared `MAX_DRAW_RECORDS` ceiling;
+they must not reintroduce the retired 128-record truncation as an expected bound.
+Web uses ESLint/TypeScript, independent source review of coverage/versions/partial
+states/mount limits, and a fresh private `/var/tmp` env-free locked build. Do not
+add or run frontend/helper/browser automated tests or real-data previews.
+
+### Wrong vs Correct
+
+- Wrong: store only the recipe id and reconstruct unselected options from its
+  current row. Correct: freeze the full version once in the durable run and retain
+  compact item references.
+- Wrong: advertise a raw draw total as images. Correct: deduplicate matching
+  option/value identities per successful retained image and state incomplete scope.

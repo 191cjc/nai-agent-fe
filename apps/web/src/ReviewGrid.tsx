@@ -6,6 +6,10 @@ import { translatePrompt } from './prompt-zh'
 import { contentCaption } from './dataset-export'
 import { datasetItemZh } from './PromptGloss'
 import { allImagesPurged, imagePurged, retainedImageIndexes } from './result-images'
+import { ReviewThumbnailCache } from './review-thumbnail-cache'
+import { ReviewDrawPanel } from './ReviewDrawPanel'
+import { ALL_DRAW_SCOPES, countDrawImages, drawChips, drawInventory, drawScope, matchesDraws } from './review-draws'
+import type { DatasetRecipeSnapshot } from './recipe'
 import type { DatasetReviewChange } from './saved-results'
 
 /** Tiles per page: bounds preview requests and Blob memory (~60 × 30 KB). */
@@ -17,6 +21,10 @@ const MAX_GROUPS = 12000
 const MAX_RERUN_BATCH = 3000
 const PREVIEW_CONCURRENCY = 4
 const BUSY_RETRIES = 3
+
+type MetadataStatus = 'loading' | 'complete' | 'capped' | 'error'
+type ReviewPatch = Exclude<DatasetReviewChange, { kind: 'rerun' }>
+interface MetadataPass { controller: AbortController; pending: boolean; changes: Map<string, ReviewPatch> }
 
 // Categories of the retired fixed style library, kept so older training sets stay readable.
 const LEGACY_STYLE_CATEGORIES: Record<string, string> = {
@@ -44,34 +52,6 @@ function categoryOf(job: GenerationView): string {
   const item = job.parameters.experiment?.item
   if (item?.draws?.length) return 'recipe'
   return (item?.id ?? '').replace(/-\d+$/, '') || 'custom'
-}
-
-/** Filter key of a draw: one chip per option, per slot value, and per skip/removal reason. */
-interface DrawChip { group: string; groupLabel: string; key: string; label: string }
-
-const DRAW_GROUP_LABELS: Record<string, string> = { '-rule': '规则', '-style': '画风增删', '-meta': '标记' }
-
-function drawChips(job: GenerationView): DrawChip[] {
-  const draws = job.parameters.experiment?.item?.draws ?? []
-  const chips: DrawChip[] = []
-  for (const draw of draws) {
-    const groupLabel = DRAW_GROUP_LABELS[draw.partition] ?? draw.label.split('：')[0]
-    const optionText = draw.label.includes('：') ? draw.label.slice(draw.label.indexOf('：') + 1) : draw.label
-    const key = draw.option === '-skip' || draw.option === '-removed' ? `${draw.option}:${draw.reason ?? ''}` : draw.option
-    chips.push({ group: draw.partition, groupLabel, key, label: draw.option === '-removed' ? '被移除' : optionText })
-    for (const [slot, value] of Object.entries(draw.values ?? {})) {
-      chips.push({ group: `${draw.partition}#${slot}`, groupLabel: `${groupLabel} · ${slot}`, key: value, label: value })
-    }
-  }
-  return chips
-}
-
-/** AND across groups, OR within a group; groups with nothing selected do not filter. */
-function matchesDraws(chips: readonly DrawChip[], filter: ReadonlyMap<string, ReadonlySet<string>>): boolean {
-  for (const [group, keys] of filter) {
-    if (keys.size && !chips.some(chip => chip.group === group && keys.has(chip.key))) return false
-  }
-  return true
 }
 
 function ordinalLabel(job: GenerationView): string {
@@ -172,15 +152,25 @@ export function queuedRerunSources(runs: readonly ExperimentRunState[], experime
   return queued
 }
 
-function applyDetailChange(groups: GenerationView[], change: Exclude<DatasetReviewChange, { kind: 'rerun' }>): GenerationView[] {
+function applyReviewChanges(groups: GenerationView[], changes: Iterable<ReviewPatch>): GenerationView[] {
+  const byJob = new Map<string, ReviewPatch[]>()
+  for (const change of changes) {
+    const patches = byJob.get(change.jobId) ?? []
+    patches.push(change)
+    byJob.set(change.jobId, patches)
+  }
   return groups.map(group => {
-    if (group.id !== change.jobId) return group
-    if (change.kind === 'caption') return { ...group, caption_override: change.caption }
-    if (imagePurged(group, change.index)) return group
-    const marks = new Set(group.discarded_images ?? [])
-    if (change.discarded) marks.add(change.index)
-    else marks.delete(change.index)
-    return { ...group, discarded_images: [...marks].sort((left, right) => left - right) }
+    let updated = group
+    for (const change of byJob.get(group.id) ?? []) {
+      if (change.kind === 'caption') updated = { ...updated, caption_override: change.caption }
+      else if (!imagePurged(updated, change.index)) {
+        const marks = new Set(updated.discarded_images ?? [])
+        if (change.discarded) marks.add(change.index)
+        else marks.delete(change.index)
+        updated = { ...updated, discarded_images: [...marks].sort((left, right) => left - right) }
+      }
+    }
+    return updated
   })
 }
 
@@ -206,8 +196,11 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
   const [query, setQuery] = useState('')
   const [drawFilter, setDrawFilter] = useState<ReadonlyMap<string, ReadonlySet<string>>>(new Map())
   const [drawPanel, setDrawPanel] = useState(false)
+  const [recipeSnapshots, setRecipeSnapshots] = useState<DatasetRecipeSnapshot[]>([])
+  const [templateScope, setTemplateScope] = useState(ALL_DRAW_SCOPES)
   const [hideDiscarded, setHideDiscarded] = useState(true)
-  const [metadataLimited, setMetadataLimited] = useState(false)
+  const [metadataStatus, setMetadataStatus] = useState<MetadataStatus>('loading')
+  const [expectedGroups, setExpectedGroups] = useState<number | null>(null)
   const [purging, setPurging] = useState(false)
   const [cleanupMessage, setCleanupMessage] = useState('')
   const [cleanupError, setCleanupError] = useState('')
@@ -237,16 +230,61 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
   const [batchEditMessage, setBatchEditMessage] = useState('')
   const scrollRef = useRef<HTMLElement | null>(null)
   const mounted = useRef(true)
+  const metadataPass = useRef<MetadataPass | null>(null)
+  const previewController = useRef<AbortController | null>(null)
+  const previewTransient = useRef(new Set<string>())
+  const [previewCache] = useState(() => new ReviewThumbnailCache())
+  const metadataComplete = metadataStatus === 'complete'
+  const metadataLimited = !metadataComplete
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+      metadataPass.current?.controller.abort()
+      previewController.current?.abort()
+      previewTransient.current.forEach(url => URL.revokeObjectURL(url))
+      previewTransient.current.clear()
+      previewCache.clear()
+    }
+  }, [previewCache])
+
+  const applyAcceptedChanges = useCallback((changes: readonly ReviewPatch[]) => {
+    if (!mounted.current) return
+    const pass = metadataPass.current
+    if (pass?.pending && !pass.controller.signal.aborted) {
+      for (const change of changes) {
+        const key = `${change.kind}:${change.jobId}${change.kind === 'discard' ? `:${change.index}` : ''}`
+        pass.changes.set(key, change)
+      }
+    }
+    setGroups(currentGroups => currentGroups ? applyReviewChanges(currentGroups, changes) : null)
   }, [])
+
+  const invalidateReads = useCallback(() => {
+    metadataPass.current?.controller.abort()
+    previewController.current?.abort()
+    previewTransient.current.forEach(url => URL.revokeObjectURL(url))
+    previewTransient.current.clear()
+    previewCache.clear()
+    setPreviews({})
+    setMetadataStatus('loading')
+  }, [previewCache])
+
+  function refreshMetadata() {
+    invalidateReads()
+    setReload(value => value + 1)
+  }
 
   // Metadata only (no image bytes): bounded pages in server order.
   useEffect(() => {
     const controller = new AbortController()
-    const pendingChanges: Exclude<DatasetReviewChange, { kind: 'rerun' }>[] = []
-    let metadataPending = true
+    const pass: MetadataPass = { controller, pending: true, changes: new Map() }
+    metadataPass.current = pass
+    previewController.current?.abort()
+    previewTransient.current.forEach(url => URL.revokeObjectURL(url))
+    previewTransient.current.clear()
+    previewCache.clear()
+    setPreviews({})
     let queueSnapshot: ExperimentRunState[] = []
     const acceptedRuns = new Map<string, ExperimentRunState>()
     const updateQueued = () => {
@@ -275,33 +313,56 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
         acceptedRuns.set(change.run.id, change.run)
         updateQueued()
       } else {
-        // A read started before this write must not overwrite its accepted result.
-        if (metadataPending) pendingChanges.push(change)
-        setGroups(currentGroups => currentGroups ? applyDetailChange(currentGroups, change) : null)
+        applyAcceptedChanges([change])
       }
     })
     setGroups(null)
+    setRecipeSnapshots([])
     setDetailReplacements(new Map())
     setLoadError('')
-    setMetadataLimited(false)
+    setMetadataStatus('loading')
+    setExpectedGroups(null)
     void (async () => {
       const loaded: GenerationView[] = []
       let offset: number | null = 0
-      while (offset !== null && loaded.length < MAX_GROUPS) {
-        const result = await api.experiment(experimentId, offset, METADATA_PAGE, controller.signal)
-        loaded.push(...result.items)
+      let limit = MAX_GROUPS
+      let initialCount: number | null = null
+      while (offset !== null && loaded.length < limit) {
+        const result = await api.experiment(experimentId, offset, Math.min(METADATA_PAGE, limit - loaded.length), controller.signal)
+        if (controller.signal.aborted) return
+        if (offset === 0) setRecipeSnapshots(result.recipe_snapshots ?? [])
+        if (initialCount === null && loaded.length === 0) {
+          const count = result.summary.member_count
+          if (count !== undefined && Number.isSafeInteger(count) && count >= 0) {
+            initialCount = count
+            limit = Math.min(MAX_GROUPS, count)
+            setExpectedGroups(count)
+          }
+        }
+        loaded.push(...result.items.slice(0, limit - loaded.length))
         offset = result.next_offset
+        // Publish immutable batches so the first page can fetch its previews now.
+        setGroups(applyReviewChanges([...loaded], pass.changes.values()))
+        if (!result.items.length && offset !== null) throw new Error('记录分页未前进，请刷新重试。')
       }
       if (!controller.signal.aborted) {
-        setGroups(pendingChanges.reduce(applyDetailChange, loaded))
-        metadataPending = false
-        pendingChanges.length = 0
-        setMetadataLimited(offset !== null)
+        pass.pending = false
+        pass.changes.clear()
+        setMetadataStatus(offset !== null && loaded.length >= MAX_GROUPS
+          && (initialCount === null || initialCount > MAX_GROUPS) ? 'capped' : 'complete')
       }
     })().catch(error => {
       if (!controller.signal.aborted) {
-        metadataPending = false
-        pendingChanges.length = 0
+        pass.pending = false
+        pass.changes.clear()
+        setMetadataStatus('error')
+        if (error instanceof ApiFailure && error.status === 401) {
+          previewController.current?.abort()
+          previewTransient.current.forEach(url => URL.revokeObjectURL(url))
+          previewTransient.current.clear()
+          previewCache.clear()
+          setPreviews({})
+        }
         setLoadError(errorText(error))
       }
     })
@@ -309,8 +370,12 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
     void api.queuedExperimentRuns(controller.signal)
       .then(runs => { if (!controller.signal.aborted) { queueSnapshot = runs; updateQueued() } })
       .catch(() => undefined)
-    return () => { controller.abort(); unsubscribe() }
-  }, [api, experimentId, reload, subscribeReviewChanges])
+    return () => {
+      controller.abort()
+      if (metadataPass.current === pass) metadataPass.current = null
+      unsubscribe()
+    }
+  }, [api, experimentId, reload, subscribeReviewChanges, applyAcceptedChanges, previewCache])
 
   const tiles = useMemo<Tile[]>(() => (groups ?? []).flatMap((job, offset): Tile[] => {
     const base = { offset, job, category: categoryOf(job) }
@@ -323,53 +388,78 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
   const searchIndex = useMemo(() => new Map((groups ?? []).map(job => [job.id, searchText(job)])), [groups])
   const search = useMemo(() => parseSearch(query), [query])
   const chipIndex = useMemo(() => new Map((groups ?? []).map(job => [job.id, drawChips(job)])), [groups])
+  const inventory = useMemo(() => drawInventory(recipeSnapshots), [recipeSnapshots])
+  const drawCatalog = useMemo(() => countDrawImages(inventory, groups ?? [], chipIndex, hideDiscarded), [inventory, groups, chipIndex, hideDiscarded])
   const drawFiltering = [...drawFilter.values()].some(keys => keys.size > 0)
-  const searching = search.include.length > 0 || search.exclude.length > 0 || drawFiltering
+  const templateFiltering = templateScope !== ALL_DRAW_SCOPES
+  const searching = search.include.length > 0 || search.exclude.length > 0 || drawFiltering || templateFiltering
   const visible = useMemo(() => tiles.filter(tile => (category === 'all' || tile.category === category)
     && !(hideDiscarded && tile.index !== null && tile.job.discarded_images?.includes(tile.index))
     && ((!search.include.length && !search.exclude.length) || matchesSearch(searchIndex.get(tile.job.id) ?? '', search))
-    && (!drawFiltering || matchesDraws(chipIndex.get(tile.job.id) ?? [], drawFilter))), [tiles, category, hideDiscarded, searchIndex, search, drawFiltering, chipIndex, drawFilter])
-  // Draw groups present in this set with per-chip image counts (before draw filtering).
-  const drawGroups = useMemo(() => {
-    const result = new Map<string, { label: string; chips: Map<string, { label: string; count: number }> }>()
-    for (const tile of tiles) {
-      if (hideDiscarded && tile.index !== null && tile.job.discarded_images?.includes(tile.index)) continue
-      for (const chip of chipIndex.get(tile.job.id) ?? []) {
-        const group = result.get(chip.group) ?? { label: chip.groupLabel, chips: new Map() }
-        const entry = group.chips.get(chip.key) ?? { label: chip.label, count: 0 }
-        entry.count += 1
-        group.chips.set(chip.key, entry)
-        result.set(chip.group, group)
-      }
-    }
-    return result
-  }, [tiles, chipIndex, hideDiscarded])
-  function toggleDraw(group: string, key: string) {
+    && (!templateFiltering || drawScope(tile.job) === templateScope)
+    && (!drawFiltering || matchesDraws(chipIndex.get(tile.job.id) ?? [], drawFilter))), [tiles, category, hideDiscarded, searchIndex, search, templateFiltering, templateScope, drawFiltering, chipIndex, drawFilter])
+  const visibleImageCount = useMemo(() => visible.filter(tile => tile.index !== null && tile.job.status === 'succeeded').length, [visible])
+  const changeTemplate = useCallback((scope: string) => {
+    setTemplateScope(scope)
+    setDrawFilter(new Map())
+    setPage(0)
+  }, [])
+  const clearDraws = useCallback(() => {
+    setTemplateScope(ALL_DRAW_SCOPES)
+    setDrawFilter(new Map())
+    setPage(0)
+  }, [])
+  const toggleDraw = useCallback((scope: string, group: string, key: string) => {
     setDrawFilter(current => {
-      const next = new Map(current)
+      // A job belongs to exactly one frozen template: never AND incompatible versions.
+      const next = scope === templateScope ? new Map(current) : new Map<string, ReadonlySet<string>>()
       const keys = new Set(next.get(group) ?? [])
       if (keys.has(key)) keys.delete(key)
       else keys.add(key)
-      next.set(group, keys)
+      if (keys.size) next.set(group, keys)
+      else next.delete(group)
       return next
     })
+    setTemplateScope(scope)
     setPage(0)
-  }
+  }, [templateScope])
   const pages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE))
-  const current = Math.min(page, pages - 1)
+  // A partial refresh must not jump a later-page selection back to page one.
+  const current = metadataComplete ? Math.min(page, pages - 1) : page
   useEffect(() => { scrollRef.current?.scrollTo({ top: 0 }) }, [current])
   const shown = useMemo(() => visible.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE), [visible, current])
-  const shownPaths = shown.flatMap(tile => tile.index === null ? [] : [{ key: tile.key, path: tile.job.image_urls[tile.index] }])
-  const pathKey = shownPaths.map(item => item.key).join('|')
-  const discardedCount = tiles.filter(tile => tile.index !== null && tile.job.discarded_images?.includes(tile.index)).length
-  const cleanupCount = (groups ?? []).reduce((count, group) => {
-    if (group.status !== 'succeeded') return count
-    const targets = new Set((group.discarded_images ?? []).filter(index => !imagePurged(group, index)))
-    group.purge_pending_images?.forEach(index => targets.add(index))
-    return count + targets.size
-  }, 0)
-  const cleanupPendingCount = (groups ?? []).reduce((count, group) => count + (group.purge_pending_images?.length ?? 0), 0)
-  const failedCount = (groups ?? []).filter(group => group.status === 'failed').length
+  const shownPaths = useMemo(() => shown.flatMap(tile => tile.index === null ? [] : [{
+    key: tile.key, path: tile.job.image_urls[tile.index], expiresAt: tile.job.result_expires_at ?? Infinity,
+  }]), [shown])
+  const shownText = useMemo(() => new Map(shown.map(tile => {
+    const item = tile.job.parameters.experiment?.item
+    const override = tile.job.caption_override ?? null
+    return [tile.key, {
+      prompt: override ?? item?.prompt ?? '',
+      zh: override ? translatePrompt(override) : item ? datasetItemZh(item) : '',
+    }]
+  })), [shown])
+  const pathKey = shownPaths.map(item => `${item.key}@${item.path}@${item.expiresAt}`).join('|')
+  const { discardedCount, cleanupCount, cleanupPendingCount, failedCount, categoryCounts } = useMemo(() => {
+    let discarded = 0
+    const counts = new Map<string, number>()
+    for (const tile of tiles) {
+      if (tile.index !== null && tile.job.discarded_images?.includes(tile.index)) discarded += 1
+      counts.set(tile.category, (counts.get(tile.category) ?? 0) + 1)
+    }
+    let cleanup = 0
+    let pending = 0
+    let failed = 0
+    for (const group of groups ?? []) {
+      pending += group.purge_pending_images?.length ?? 0
+      if (group.status === 'failed') failed += 1
+      if (group.status !== 'succeeded') continue
+      const targets = new Set((group.discarded_images ?? []).filter(index => !imagePurged(group, index)))
+      group.purge_pending_images?.forEach(index => targets.add(index))
+      cleanup += targets.size
+    }
+    return { discardedCount: discarded, cleanupCount: cleanup, cleanupPendingCount: pending, failedCount: failed, categoryCounts: counts }
+  }, [tiles, groups])
   const reruns = useMemo(() => rerunCounts(groups ?? []), [groups])
   // Made plus still queued on the server: what quick picks treat as already replaced.
   const replaced = useMemo(() => {
@@ -379,15 +469,17 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
     return counts
   }, [reruns, queued, detailReplacements])
   useEffect(() => { replacementCountsRef.current = replaced }, [replaced])
-  const queuedCount = [...queued.values()].reduce((sum, count) => sum + count, 0)
+  const queuedCount = useMemo(() => [...queued.values()].reduce((sum, count) => sum + count, 0), [queued])
   // A reload drops selections whose tile no longer exists (e.g. an image expired).
   useEffect(() => {
-    if (!groups) return
+    if (!groups || !metadataComplete) return
     const keys = new Set(tiles.map(tile => tile.key))
     setSelected(current => [...current].every(key => keys.has(key)) ? current : new Set([...current].filter(key => keys.has(key))))
-  }, [groups, tiles])
+  }, [groups, tiles, metadataComplete])
   const selectedTiles = useMemo(() => tiles.filter(tile => selected.has(tile.key)), [tiles, selected])
-  const hiddenSelected = selectedTiles.length - selectedTiles.filter(tile => visible.includes(tile)).length
+  const selectedReady = selectedTiles.length === selected.size
+  const visibleKeys = useMemo(() => new Set(visible.map(tile => tile.key)), [visible])
+  const hiddenSelected = useMemo(() => selectedTiles.reduce((count, tile) => count + (visibleKeys.has(tile.key) ? 0 : 1), 0), [selectedTiles, visibleKeys])
   // Quick picks select only what still needs a replacement, so nothing is paid for twice.
   const pendingFailedTiles = useMemo(() => tiles.filter(tile => tile.job.status === 'failed' && !(replaced.get(tile.job.id) ?? 0)), [tiles, replaced])
   const pendingDiscardedTiles = useMemo(() => (groups ?? []).flatMap(group => {
@@ -398,6 +490,12 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
   }), [groups, replaced])
 
   // Groups (not images) a bulk caption edit touches: succeeded groups of the chosen tiles.
+  const captionScopeReady = captionEdit?.scope === 'selected' ? selectedReady : metadataComplete
+  const captionScopeCounts = useMemo(() => ({
+    selected: new Set(selectedTiles.map(tile => tile.job.id)).size,
+    visible: new Set(visible.map(tile => tile.job.id)).size,
+    all: groups?.length ?? 0,
+  }), [selectedTiles, visible, groups])
   const captionPlan = useMemo(() => {
     if (!captionEdit) return null
     const scoped = captionEdit.scope === 'selected' ? selectedTiles : captionEdit.scope === 'visible' ? visible : tiles
@@ -415,28 +513,63 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
       if (after === null ? job.caption_override == null : after === before) continue
       changes.push({ job, before, after })
     }
-    return { jobs: jobs.length, ready: operation !== null, changes, blank }
-  }, [captionEdit, selectedTiles, visible, tiles])
+    return { jobs: jobs.length, ready: operation !== null && captionScopeReady, changes, blank }
+  }, [captionEdit, selectedTiles, visible, tiles, captionScopeReady])
 
-  // Previews for the shown page only; every Blob URL is revoked when the page changes.
+  useEffect(() => {
+    // A newly accepted metadata batch may remove a slot that is cached off-page.
+    for (const group of groups ?? []) {
+      for (let index = 0; index < group.image_count; index += 1) {
+        if (group.status !== 'succeeded' || imagePurged(group, index) || !group.image_urls[index]
+          || (group.result_expires_at !== null && group.result_expires_at <= Date.now() / 1000)) {
+          previewCache.discard(`/api/generation-results/${group.id}/images/${index}`)
+        }
+      }
+    }
+  }, [groups, previewCache])
+
+  // Page scheduling is independent of the selection-owned compressed WebP LRU.
   useEffect(() => {
     const controller = new AbortController()
-    const owned: string[] = []
+    previewController.current = controller
+    const transient = new Set<string>()
+    previewTransient.current = transient
     const queue = [...shownPaths]
-    setPreviews({})
+    previewCache.pin(shownPaths.map(item => item.path))
+    const cached: Record<string, string> = {}
+    for (const item of shownPaths) {
+      const url = previewCache.get(item.path, item.expiresAt)
+      if (url) cached[item.key] = url
+    }
+    setPreviews(cached)
     async function worker() {
       for (let item = queue.shift(); item && !controller.signal.aborted; item = queue.shift()) {
-        const { key, path } = item
+        const { key, path, expiresAt } = item
+        if (cached[key]) continue
+        if (expiresAt <= Date.now() / 1000) {
+          setPreviews(currentPreviews => ({ ...currentPreviews, [key]: 'error' }))
+          continue
+        }
         for (let attempt = 0; ; attempt += 1) {
           try {
             const blob = await api.thumbnail(path, controller.signal)
             if (controller.signal.aborted) return
-            const url = URL.createObjectURL(blob)
-            owned.push(url)
-            setPreviews(currentPreviews => ({ ...currentPreviews, [key]: url }))
+            if (expiresAt <= Date.now() / 1000) throw new Error('预览已过期。')
+            const retained = previewCache.retain(path, blob, expiresAt)
+            if (!retained.cached) transient.add(retained.url)
+            setPreviews(currentPreviews => ({ ...currentPreviews, [key]: retained.url }))
             break
           } catch (error) {
             if (controller.signal.aborted) return
+            if (error instanceof ApiFailure && error.status === 401) {
+              controller.abort()
+              metadataPass.current?.controller.abort()
+              transient.forEach(url => URL.revokeObjectURL(url))
+              transient.clear()
+              previewCache.clear()
+              setPreviews({})
+              return
+            }
             if (error instanceof ApiFailure && error.code === 'thumbnail_busy' && attempt < BUSY_RETRIES) {
               await wait(800 * (attempt + 1), controller.signal).catch(() => undefined)
               continue
@@ -450,11 +583,13 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
     void Promise.all(Array.from({ length: PREVIEW_CONCURRENCY }, worker))
     return () => {
       controller.abort()
-      owned.forEach(url => URL.revokeObjectURL(url))
+      if (previewController.current === controller) previewController.current = null
+      transient.forEach(url => URL.revokeObjectURL(url))
+      transient.clear()
     }
     // shownPaths is derived from pathKey; re-running on identity changes would refetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, pathKey])
+  }, [api, pathKey, previewCache])
 
   const toggle = useCallback(async (tile: Tile) => {
     if (tile.index === null || busyKeys.has(tile.key) || purging || imagePurged(tile.job, tile.index)) return
@@ -464,19 +599,13 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
     setActionError('')
     try {
       await api.setImageDiscarded(tile.job.id, index, discarded)
-      setGroups(currentGroups => currentGroups?.map(group => {
-        if (group.id !== tile.job.id) return group
-        const marks = new Set(group.discarded_images ?? [])
-        if (discarded) marks.add(index)
-        else marks.delete(index)
-        return { ...group, discarded_images: [...marks].sort((left, right) => left - right) }
-      }) ?? null)
+      applyAcceptedChanges([{ kind: 'discard', jobId: tile.job.id, index, discarded }])
     } catch (error) {
-      setActionError(`${ordinalLabel(tile.job)}标记未保存：${errorText(error)}`)
+      if (mounted.current) setActionError(`${ordinalLabel(tile.job)}标记未保存：${errorText(error)}`)
     } finally {
-      setBusyKeys(keys => { const next = new Set(keys); next.delete(tile.key); return next })
+      if (mounted.current) setBusyKeys(keys => { const next = new Set(keys); next.delete(tile.key); return next })
     }
-  }, [api, busyKeys, purging])
+  }, [api, busyKeys, purging, applyAcceptedChanges])
 
   function selectKeys(keys: readonly string[], value = true) {
     setSelected(current => {
@@ -494,7 +623,7 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
   }
 
   function openBatch() {
-    if (!selectedTiles.length || submitting || purging) return
+    if (!selectedTiles.length || !selectedReady || submitting || purging) return
     const id = newBatchId()
     if (!id) return
     setRerunMessage('')
@@ -549,8 +678,9 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
       setBatch(null)
       onQueued?.(run)
       setRerunMessage(`已加入服务器队列：${sources.length} 张${run.queue_position ? `，前面还有 ${run.queue_position} 个任务` : '，马上开始'}。可以关闭页面，进度见「实验与训练集队列」；生成完成后点「刷新」查看新图。`)
-      setReload(value => value + 1)
+      refreshMetadata()
     } catch (error) {
+      if (!mounted.current) return
       const definite = error instanceof ApiFailure && error.status >= 400 && error.status < 500
       if (definite) {
         // Not accepted: a later submission is a new batch.
@@ -562,12 +692,12 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
         setActionError(`提交结果未知：${errorText(error)} 请先在「实验与训练集队列」核对；不修改内容直接再点「加入队列」不会重复排队。`)
       }
     } finally {
-      setSubmitting(false)
+      if (mounted.current) setSubmitting(false)
     }
   }
 
   async function applyCaptions() {
-    if (!captionPlan || !captionPlan.changes.length || captionBusy || purging) return
+    if (!captionPlan?.ready || !captionPlan.changes.length || captionBusy || purging) return
     const { changes } = captionPlan
     if (!window.confirm(`修改 ${changes.length} 条的训练词？只影响导出的 caption，不会重新生成。可再用「恢复默认」撤销。`)) return
     setCaptionBusy(true)
@@ -578,16 +708,16 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
       for (let start = 0; start < changes.length; start += 3000) {
         const chunk = changes.slice(start, start + 3000)
         await api.setCaptions(experimentId, chunk.map(change => ({ job_id: change.job.id, caption: change.after })))
-        const updated = new Map(chunk.map(change => [change.job.id, change.after]))
-        setGroups(current => current?.map(group => updated.has(group.id) ? { ...group, caption_override: updated.get(group.id) ?? null } : group) ?? null)
+        if (!mounted.current) return
+        applyAcceptedChanges(chunk.map(change => ({ kind: 'caption', jobId: change.job.id, caption: change.after })))
         saved += chunk.length
       }
       setCaptionEdit(null)
       setRerunMessage(`已修改 ${saved} 条的训练词（只影响导出）。`)
     } catch (error) {
-      setActionError(`训练词修改在第 ${saved + 1} 条处停止（已保存 ${saved} 条）：${errorText(error)}`)
+      if (mounted.current) setActionError(`训练词修改在第 ${saved + 1} 条处停止（已保存 ${saved} 条）：${errorText(error)}`)
     } finally {
-      setCaptionBusy(false)
+      if (mounted.current) setCaptionBusy(false)
     }
   }
 
@@ -600,7 +730,8 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
     setCleanupMessage('')
     setCleanupError('')
     setActionError('')
-    // Immediately release this page's previews while server cleanup is in flight.
+    // Stop old pages before purge; they must not republish pre-tombstone metadata.
+    invalidateReads()
     setGroups(null)
     try {
       const result = await onPurge()
@@ -622,51 +753,42 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
     <div className="review-grid-toolbar">
       <label className="field review-grid-filter"><span>分类</span>
         <select value={category} onChange={event => { setCategory(event.target.value); setPage(0) }}>
-          <option value="all">全部（{tiles.length}）</option>
-          {categories.map(id => <option key={id} value={id}>{CATEGORY_LABELS[id] ?? id}（{tiles.filter(tile => tile.category === id).length}）</option>)}
+          <option value="all">{metadataComplete ? '全部' : '已读取'}（{tiles.length}）</option>
+          {categories.map(id => <option key={id} value={id}>{CATEGORY_LABELS[id] ?? id}（{categoryCounts.get(id) ?? 0}）</option>)}
         </select></label>
       <label className="field review-grid-search"><span>搜索训练词</span>
         <span className="review-grid-search-input"><Search size={14} aria-hidden="true" />
           <input type="search" value={query} maxLength={500} spellCheck={false} placeholder="如 red hair, -hat"
             title="在训练词（含中文释义）里搜索，不区分大小写；逗号分隔多个词时须全部包含，词前加 - 表示排除"
             onChange={event => { setQuery(event.target.value); setPage(0) }} /></span></label>
-      {drawGroups.size > 0 && <button className="text-action" type="button" aria-expanded={drawPanel} onClick={() => setDrawPanel(value => !value)}>
-        按随机词筛选{drawFiltering ? `（${[...drawFilter.values()].reduce((sum, keys) => sum + keys.size, 0)}）` : ''}</button>}
+      {(drawCatalog.scopes.length > 0 || templateFiltering) && <button className="text-action" type="button" aria-expanded={drawPanel} onClick={() => setDrawPanel(value => !value)}>
+        模板命中与筛选{drawFiltering ? `（${[...drawFilter.values()].reduce((sum, keys) => sum + keys.size, 0)}）` : ''}</button>}
       <label className="history-select"><input type="checkbox" checked={hideDiscarded} onChange={event => { setHideDiscarded(event.target.checked); setPage(0) }} /> 隐藏已弃置</label>
-      <span className="subtle" role="status">{searching ? `搜索到 ${visible.length} 张 · ` : ''}已弃置 {discardedCount} 张 · 失败 {failedCount} 条</span>
+      <span className="subtle" role="status">{metadataLimited ? '已读取记录：' : ''}{searching ? `筛选到 ${visibleImageCount} 张图片${visible.length > visibleImageCount ? `、${visible.length - visibleImageCount} 条无可用图片记录` : ''} · ` : ''}已弃置 {discardedCount} 张 · 失败 {failedCount} 条</span>
       {cleanupPendingCount > 0 && <span className="subtle" role="status">待重试清理 {cleanupPendingCount} 张</span>}
       {queuedCount > 0 && <span className="subtle" role="status">排队中的重跑 {queuedCount} 张</span>}
-      <button className="text-action" type="button" disabled={(!groups && !loadError) || submitting || purging} onClick={() => setReload(value => value + 1)}><RefreshCw size={14} aria-hidden="true" /> 刷新</button>
-      <button className="text-action" type="button" disabled={!selectedTiles.length || batch !== null || submitting} title="为所选图片各重跑 1 张；可先改画风和训练词"
+      <button className="text-action" type="button" disabled={(!groups && !loadError) || submitting || purging} onClick={refreshMetadata}><RefreshCw size={14} aria-hidden="true" /> 刷新</button>
+      <button className="text-action" type="button" disabled={!selectedTiles.length || !selectedReady || batch !== null || submitting} title="为所选图片各重跑 1 张；可先改画风和训练词"
         onClick={openBatch}><Dices size={14} aria-hidden="true" /> 重跑所选（{selectedTiles.length}）</button>
-      <button className="text-action" type="button" disabled={!groups || captionEdit !== null || captionBusy} title="对已选、当前筛选或全部条目的训练词做替换、加前缀、加后缀；只影响导出"
+      <button className="text-action" type="button" disabled={!groups || captionEdit !== null || captionBusy || (!metadataComplete && (!selectedTiles.length || !selectedReady))} title="对已选、当前筛选或全部条目的训练词做替换、加前缀、加后缀；只影响导出"
         onClick={() => setCaptionEdit({ scope: selectedTiles.length ? 'selected' : 'all', kind: 'replace', find: '', text: '' })}><PencilLine size={14} aria-hidden="true" /> 批量改训练词</button>
       <button className="text-action danger-text" type="button" disabled={!groups || purging || submitting || captionBusy || busyKeys.size > 0 || batch !== null || captionEdit !== null || (!cleanupCount && !metadataLimited)}
         title="永久删除当前训练集全部已弃置图片，包含所有分页和重跑图片，不受筛选与选择影响"
         onClick={() => void cleanupDiscarded()}><Trash2 size={14} aria-hidden="true" /> {purging ? '正在清理…' : '清理已弃置图片'}{cleanupCount ? `（${metadataLimited ? '至少 ' : ''}${cleanupCount}）` : ''}</button>
       <button className="icon-button" type="button" disabled={purging} title="返回单张查看" aria-label="返回单张查看" onClick={onClose}><X size={18} /></button>
     </div>
-    {drawPanel && drawGroups.size > 0 && <div className="review-draw-filter" role="group" aria-label="按随机词筛选">
-      <p className="prompt-hint">不同分区之间须同时满足，同一分区内任选其一；数字为图片张数。只对随机配方生成的条目有效。</p>
-      {[...drawGroups.entries()].map(([group, entry]) => <div key={group} className="review-draw-group">
-        <strong>{entry.label}</strong>
-        {[...entry.chips.entries()].sort((a, b) => b[1].count - a[1].count).map(([key, chip]) => {
-          const active = drawFilter.get(group)?.has(key) ?? false
-          return <button key={key} type="button" className={`recipe-chip ${active ? 'only' : ''}`} aria-pressed={active} onClick={() => toggleDraw(group, key)}>{chip.label} {chip.count}</button>
-        })}
-      </div>)}
-      <button className="text-action" type="button" disabled={!drawFiltering} onClick={() => { setDrawFilter(new Map()); setPage(0) }}>清除随机词筛选</button>
-    </div>}
+    {drawPanel && <ReviewDrawPanel catalog={drawCatalog} scope={templateScope} filter={drawFilter} complete={metadataComplete}
+      hideDiscarded={hideDiscarded} onScope={changeTemplate} onToggle={toggleDraw} onClear={clearDraws} />}
     {groups && <div className="review-grid-selection" role="group" aria-label="多选">
-      <span role="status">已选 <strong>{selectedTiles.length}</strong> 张{hiddenSelected > 0 ? `（${hiddenSelected} 张不在当前筛选中）` : ''}</span>
-      <button className="text-action" type="button" disabled={!pendingFailedTiles.length || batch !== null} title="生成失败、还没补跑过也不在重跑队列中的条目"
+      <span role="status">已选 <strong>{selected.size}</strong> 张{hiddenSelected > 0 ? `（${hiddenSelected} 张不在当前筛选中）` : ''}{!selectedReady ? `（${selected.size - selectedTiles.length} 张记录尚未读取）` : ''}</span>
+      <button className="text-action" type="button" disabled={!metadataComplete || !pendingFailedTiles.length || batch !== null} title="生成失败、还没补跑过也不在重跑队列中的条目"
         onClick={() => selectKeys(pendingFailedTiles.map(tile => tile.key))}>选择全部失败（{pendingFailedTiles.length}）</button>
-      <button className="text-action" type="button" disabled={!pendingDiscardedTiles.length || batch !== null} title="已弃置、还没重跑过也不在重跑队列中的图片"
+      <button className="text-action" type="button" disabled={!metadataComplete || !pendingDiscardedTiles.length || batch !== null} title="已弃置、还没重跑过也不在重跑队列中的图片"
         onClick={() => selectKeys(pendingDiscardedTiles)}>选择全部已弃置（{pendingDiscardedTiles.length}）</button>
       <button className="text-action" type="button" disabled={!shown.length || batch !== null} onClick={() => selectKeys(shown.map(tile => tile.key))}>选择本页</button>
-      <button className="text-action" type="button" disabled={!visible.length || batch !== null} title="当前分类、搜索和筛选下的全部图片（所有页）"
+      <button className="text-action" type="button" disabled={!metadataComplete || !visible.length || batch !== null} title="当前分类、搜索和筛选下的全部图片（所有页）；须等记录读取完整"
         onClick={() => selectKeys(visible.map(tile => tile.key))}>{searching ? '选择搜索结果' : '选择筛选结果'}（{visible.length}）</button>
-      {searching && <button className="text-action" type="button" disabled={!visible.some(tile => selected.has(tile.key)) || batch !== null}
+      {searching && <button className="text-action" type="button" disabled={!metadataComplete || selectedTiles.length === hiddenSelected || batch !== null}
         title="只取消当前搜索结果中的已选图片" onClick={() => selectKeys(visible.map(tile => tile.key), false)}>取消选择搜索结果</button>}
       <button className="text-action" type="button" disabled={!selected.size || batch !== null} onClick={() => setSelected(new Set())}>清空选择</button>
     </div>}
@@ -676,14 +798,18 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
     {purging && <p className="subtle" role="status">正在永久清理当前训练集的已弃置图片…</p>}
     {cleanupMessage && <p className="subtle" role="status">{cleanupMessage}</p>}
     {cleanupError && <p className="alert" role="alert">{cleanupError}</p>}
-    {metadataLimited && <p className="prompt-hint">本次只展示前 {MAX_GROUPS} 条记录；清理仍覆盖当前训练集全部已弃置图片。</p>}
+    {groups && <p className="prompt-hint" role="status">
+      已读取 {groups.length}{expectedGroups !== null ? ` / 本次开始时 ${expectedGroups}` : ''} 条记录
+      {metadataStatus === 'loading' ? '，正在继续读取；已显示的图片可以检查。' : metadataStatus === 'capped' ? `；达到本次 ${MAX_GROUPS} 条读取上限。` : metadataStatus === 'error' ? '，后续记录读取中断，可刷新重试。' : '。新生成的结果可点击刷新查看。'}
+      {metadataLimited ? ' 读取完整前可选择本页或操作已选图片；全量选择及按全部或筛选范围改词须等记录读取完整，清理仍覆盖当前训练集全部已弃置图片。' : ''}
+    </p>}
     {rerunMessage && <p className="subtle" role="status">{rerunMessage}</p>}
     {captionEdit && captionPlan && <div className="rerun-batch" role="group" aria-label="批量改训练词">
       <p><strong>批量改训练词</strong>：只改导出的 caption（内容标签部分），不重新生成、不付费。触发词、导出前缀和角色训练集的画风仍在导出时自动加在最前面。失败的条目没有图片，不处理。</p>
       <div className="caption-bulk-row" role="radiogroup" aria-label="范围">
         <span>范围</span>
-        {([['selected', `已选（${new Set(selectedTiles.map(tile => tile.job.id)).size} 条）`], ['visible', `当前筛选（${new Set(visible.map(tile => tile.job.id)).size} 条）`], ['all', `全部（${groups?.length ?? 0} 条）`]] as const).map(([value, label]) =>
-          <label key={value} className="history-select"><input type="radio" name="caption-scope" checked={captionEdit.scope === value} disabled={captionBusy}
+        {([['selected', `已选（${captionScopeCounts.selected} 条）`], ['visible', `当前筛选（${captionScopeCounts.visible} 条）`], ['all', `全部（${captionScopeCounts.all} 条）`]] as const).map(([value, label]) =>
+          <label key={value} className="history-select"><input type="radio" name="caption-scope" checked={captionEdit.scope === value} disabled={captionBusy || (value === 'selected' ? !selectedReady : !metadataComplete)}
             onChange={() => setCaptionEdit({ ...captionEdit, scope: value })} /> {label}</label>)}
       </div>
       <div className="caption-bulk-row" role="radiogroup" aria-label="操作">
@@ -705,12 +831,12 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
         <input type="text" value={captionEdit.text} maxLength={1000} spellCheck={false} disabled={captionBusy}
           onChange={event => setCaptionEdit({ ...captionEdit, text: event.target.value })} /></label>}
       {captionEdit.kind === 'reset' && <p className="prompt-hint">把范围内改过的训练词恢复为由提示词自动生成的训练词。</p>}
-      <p role="status">{captionPlan.ready ? `范围内 ${captionPlan.jobs} 条成功条目，将修改 ${captionPlan.changes.length} 条${captionPlan.blank ? `；${captionPlan.blank} 条改完会变空，已跳过` : ''}。` : '填写内容后显示预览。'}</p>
+      <p role="status">{!captionScopeReady ? '正在读取范围内的记录，读取完整后可保存。' : captionPlan.ready ? `范围内 ${captionPlan.jobs} 条成功条目，将修改 ${captionPlan.changes.length} 条${captionPlan.blank ? `；${captionPlan.blank} 条改完会变空，已跳过` : ''}。` : '填写内容后显示预览。'}</p>
       {captionPlan.changes.length > 0 && <ol className="caption-bulk-preview">{captionPlan.changes.slice(0, 3).map(change => <li key={change.job.id}>
         <span>{ordinalLabel(change.job)}</span><span className="subtle">原：{change.before}</span><span>新：{change.after ?? contentCaption(change.job.parameters)}</span>
       </li>)}</ol>}
       <div className="rerun-batch-actions">
-        <button type="button" disabled={captionBusy || !captionPlan.changes.length} onClick={() => void applyCaptions()}>
+        <button type="button" disabled={captionBusy || !captionPlan.ready || !captionPlan.changes.length} onClick={() => void applyCaptions()}>
           <PencilLine size={14} aria-hidden="true" /> {captionBusy ? '正在保存...' : `修改 ${captionPlan.changes.length} 条`}</button>
         <button className="secondary" type="button" disabled={captionBusy} onClick={() => setCaptionEdit(null)}>取消</button>
       </div>
@@ -769,14 +895,12 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
       </div>
     </div>}
     {!groups && !loadError && <p className="subtle" role="status">正在读取训练集记录…</p>}
-    {groups && !visible.length && <p className="subtle" role="status">当前筛选下没有可查看的图片。</p>}
+    {groups && !visible.length && <p className="subtle" role="status">{metadataComplete ? '当前筛选下没有可查看的图片。' : '已读取记录中暂无符合筛选的图片。'}</p>}
     {groups && <ul className="review-grid-tiles">{shown.map(tile => {
       const discarded = tile.index !== null && tile.job.discarded_images?.includes(tile.index) === true
       const preview = previews[tile.key]
-      const item = tile.job.parameters.experiment?.item
       const override = tile.job.caption_override ?? null
-      const prompt = override ?? item?.prompt ?? ''
-      const zh = override ? translatePrompt(override) : item ? datasetItemZh(item) : ''
+      const { prompt = '', zh = '' } = shownText.get(tile.key) ?? {}
       const chosen = selected.has(tile.key)
       return <li key={tile.key} className={`${discarded ? 'discarded' : ''}${chosen ? ' selected' : ''}`.trim() || undefined}>
         <button type="button" className="review-grid-tile" disabled={batch !== null} aria-pressed={chosen}
@@ -802,7 +926,7 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
     })}</ul>}
     {groups && pages > 1 && <div className="review-grid-pages">
       <button className="secondary" type="button" disabled={current === 0} onClick={() => setPage(current - 1)}>上一页</button>
-      <span>第 {current + 1} / {pages} 页 · 共 {visible.length} 张</span>
+      <span>第 {current + 1}{metadataComplete ? ` / ${pages}` : ''} 页 · {metadataComplete ? '共' : '已读取'} {visible.length} 项</span>
       <button className="secondary" type="button" disabled={current >= pages - 1} onClick={() => setPage(current + 1)}>下一页</button>
     </div>}
   </section>

@@ -745,7 +745,7 @@
             "items": {
               "$ref": "#/components/schemas/DatasetDraw"
             },
-            "maxItems": 128,
+            "maxItems": 1024,
             "title": "Draws",
             "type": "array"
           },
@@ -947,6 +947,38 @@
         "title": "DatasetRecipe",
         "type": "object"
       },
+      "DatasetRecipeSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "recipe": {
+            "$ref": "#/components/schemas/DatasetRecipe"
+          },
+          "recipe_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Recipe Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "recipe_id",
+          "name",
+          "recipe"
+        ],
+        "title": "DatasetRecipeSnapshot",
+        "type": "object"
+      },
       "DatasetRunCreate": {
         "properties": {
           "character": {
@@ -1000,6 +1032,14 @@
           },
           "parameters": {
             "$ref": "#/components/schemas/GenerationRequest"
+          },
+          "recipe_snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetRecipeSnapshot"
+            },
+            "maxItems": 16,
+            "title": "Recipe Snapshots",
+            "type": "array"
           },
           "styles": {
             "anyOf": [
@@ -1315,6 +1355,13 @@
             ],
             "title": "Next Offset"
           },
+          "recipe_snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetRecipeSnapshot"
+            },
+            "title": "Recipe Snapshots",
+            "type": "array"
+          },
           "summary": {
             "$ref": "#/components/schemas/ExperimentSummary"
           }
@@ -1469,6 +1516,10 @@
             "title": "Kind",
             "type": "string"
           },
+          "member_count": {
+            "title": "Member Count",
+            "type": "integer"
+          },
           "name": {
             "anyOf": [
               {
@@ -1493,6 +1544,7 @@
           "id",
           "total",
           "group_count",
+          "member_count",
           "completed_count",
           "image_count",
           "created_at",
@@ -2593,6 +2645,18 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
           }
         },
         "required": [
@@ -3506,6 +3570,7 @@
               "additionalProperties": true,
               "type": "object"
             },
+            "maxItems": 1024,
             "title": "Draws",
             "type": "array"
           },
@@ -4469,6 +4534,16 @@
           "corrections": {
             "$ref": "#/components/schemas/WorkflowCorrections"
           },
+          "dataset_mode": {
+            "default": "both",
+            "enum": [
+              "both",
+              "gpt",
+              "novelai"
+            ],
+            "title": "Dataset Mode",
+            "type": "string"
+          },
           "design_notes": {
             "default": "",
             "maxLength": 4000,
@@ -4691,8 +4766,15 @@
             ]
           },
           "gpt_run_id": {
-            "title": "Gpt Run Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpt Run Id"
           },
           "id": {
             "title": "Id",
@@ -4709,8 +4791,15 @@
             ]
           },
           "novelai_run_id": {
-            "title": "Novelai Run Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Novelai Run Id"
           },
           "workflow_id": {
             "title": "Workflow Id",

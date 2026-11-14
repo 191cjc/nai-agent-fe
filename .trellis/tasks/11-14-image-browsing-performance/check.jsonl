@@ -1,0 +1,19 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Python 3.14 frozen synthetic tests, Ruff, lock and no private-content probes"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Explicit private transactional migrations, schema readiness and immutable history"}
+{"file": ".trellis/spec/backend/api-contract.md", "reason": "Preserve public browser API and deliberate OpenAPI review"}
+{"file": ".trellis/spec/backend/image-retention-contract.md", "reason": "Private files, capacity reserve, availability checks and intentional thumbnail contract revision"}
+{"file": ".trellis/spec/backend/dataset-review-contract.md", "reason": "Whole-set purge, stable indexes, tombstone gates and derivative cleanup"}
+{"file": ".trellis/spec/backend/durable-experiment-contract.md", "reason": "Atomic run claims, admission compatibility and no duplicate paid work"}
+{"file": ".trellis/spec/frontend/viewer-cache-contract.md", "reason": "Bounded image ownership, no-store, session cleanup and deliberate grid cache lifecycle revision"}
+{"file": ".trellis/spec/frontend/workspace-contract.md", "reason": "Same-origin paths and independent saved-viewer/session behavior"}
+{"file": ".trellis/spec/backend/deployment-contract.md", "reason": "API-first migration compatibility, retained state and no automatic live restore"}
+{"file": ".trellis/tasks/11-14-image-browsing-performance/research/api-metadata.md", "reason": "Validated history-wide query costs, exact summary/row-order parity and migration design"}
+{"file": ".trellis/tasks/11-14-image-browsing-performance/research/frontend-loading.md", "reason": "First-paint dependency, request and memory ownership, progressive scope guards"}
+{"file": ".trellis/tasks/11-14-image-browsing-performance/research/storage-and-thumbnails.md", "reason": "Synthetic render/sweep evidence and private derivative boundaries"}
+{"file": ".trellis/tasks/11-14-image-browsing-performance/research/backend-plan-review.md", "reason": "Projection completeness and race/idempotent purge corrections"}
+{"file": ".trellis/tasks/11-14-image-browsing-performance/research/frontend-plan-review.md", "reason": "Cleanup overlap, write replay, incomplete global scope and pinned-cache edge cases"}
+{"file": ".trellis/spec/backend/dataset-recipe-contract.md", "reason": "Full future template snapshots, sampling trace and review hit semantics"}
+{"file": ".trellis/spec/backend/dataset-run-contract.md", "reason": "Frozen run identity, continuation and inherited rerun metadata"}
+{"file": ".trellis/spec/frontend/style-experiment-contract.md", "reason": "Draft and request lifecycle, typed review filters"}
+{"file": ".trellis/tasks/11-14-image-browsing-performance/research/future-recipe-snapshot-design.md", "reason": "Source-grounded bounded run snapshot persistence and first-page projection"}
+{"file": ".trellis/tasks/11-14-image-browsing-performance/research/future-recipe-frontend-design.md", "reason": "Selected-entry handoff, version isolation and bounded review catalog"}

@@ -7,6 +7,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
+from .dataset_recipe_snapshots import (
+    MAX_RECIPE_SNAPSHOTS,
+    DatasetRecipeSnapshot,
+    frozen_snapshots,
+)
 from .generations import (
     DatasetItem,
     ExperimentContext,
@@ -161,6 +166,10 @@ class DatasetRunCreate(BaseModel):
     id: UUID
     parameters: GenerationRequest
     items: list[DatasetItem] = Field(min_length=1, max_length=MAX_ITEMS)
+    recipe_snapshots: list[DatasetRecipeSnapshot] = Field(
+        default_factory=list, max_length=MAX_RECIPE_SNAPSHOTS,
+        exclude_if=lambda value: not value,
+    )
     # Optional rotation pool; absent keeps the single frozen style (stored runs unchanged).
     styles: list[str] | None = Field(default=None, min_length=1, max_length=12)
     character: CharacterRequest | None = None
@@ -187,6 +196,7 @@ class DatasetRunCreate(BaseModel):
 
     @model_validator(mode="after")
     def valid_plan(self) -> Self:
+        self._validate_recipe_snapshots()
         parameters = self.parameters
         if (parameters.experiment is not None or parameters.reference is not None
                 or parameters.preparation is not None):
@@ -267,6 +277,48 @@ class DatasetRunCreate(BaseModel):
             )
         return self
 
+    def _validate_recipe_snapshots(self) -> None:
+        snapshots = {item.id: item for item in self.recipe_snapshots}
+        if len(snapshots) != len(self.recipe_snapshots):
+            raise ValueError("Duplicate recipe snapshot id")
+        frozen_snapshots(self.recipe_snapshots)
+        partitions = {
+            key: {part.id: {option.id for option in part.options}
+                  for part in snapshot.recipe.partitions}
+            for key, snapshot in snapshots.items()
+        }
+        slots = {
+            key: {slot.id: {value.id for value in slot.values} for slot in snapshot.recipe.slots}
+            for key, snapshot in snapshots.items()
+        }
+        rules = {key: {rule.id for rule in snapshot.recipe.rules}
+                 for key, snapshot in snapshots.items()}
+        used: set[str] = set()
+        for item in self.items:
+            reference = item.recipe
+            if reference is None or reference.snapshot_id is None:
+                continue
+            snapshot_id = reference.snapshot_id
+            snapshot = snapshots.get(snapshot_id)
+            if snapshot is None or snapshot.recipe_id != reference.id:
+                raise ValueError("Dataset item references an unknown or mismatched recipe snapshot")
+            used.add(snapshot_id)
+            for draw in item.draws:
+                if draw.partition == "-rule":
+                    if draw.option not in rules[snapshot_id]:
+                        raise ValueError("Draw rule does not exist in its recipe snapshot")
+                elif draw.partition not in ("-style", "-meta"):
+                    options = partitions[snapshot_id].get(draw.partition)
+                    if options is None or (
+                        draw.option not in ("-skip", "-removed") and draw.option not in options
+                    ):
+                        raise ValueError("Draw option does not exist in its recipe snapshot")
+                for slot_id, value_id in (draw.values or {}).items():
+                    if value_id not in slots[snapshot_id].get(slot_id, set()):
+                        raise ValueError("Draw value does not exist in its recipe snapshot")
+        if used != set(snapshots):
+            raise ValueError("Recipe snapshots must be referenced by selected dataset items")
+
     def definition(
         self, references: list[ReferenceImageUse] | None = None,
     ) -> tuple[str, str]:
@@ -275,6 +327,8 @@ class DatasetRunCreate(BaseModel):
             "parameters": self.parameters.model_dump(mode="json"),
             "items": [item.model_dump() for item in self.items],
         }
+        if self.recipe_snapshots:
+            definition["recipe_snapshots"] = frozen_snapshots(self.recipe_snapshots)
         if self.item_seeds is not None:
             definition["seeds"] = self.item_seeds
         if self.styles is not None:

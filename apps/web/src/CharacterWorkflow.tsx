@@ -16,7 +16,7 @@ import { datasetItems, GPT_SIZES, NAI_SHAPE_SIZES, MAX_STYLE_POOL, MAX_TRAITS_LE
 import { VIEW_LABELS, workflowActive, type WorkflowAdvice, type WorkflowDraft, type WorkflowProviderConfig, type WorkflowView } from './character-workflow-types'
 import type { CharacterWorkflowStore } from './character-workflow-store'
 
-const STEPS = ['角色视图', '角色特征', '双训练集']
+const STEPS = ['角色视图', '角色特征', '训练集']
 const STATUS = { queued: '等待执行', claimed: '执行中', succeeded: '已完成', failed: '失败' }
 const RUN_STATUS_ORDER = { running: 0, stopping: 1, stopped: 2, completed: 2 }
 const time = (value: number) => new Date(value * 1000).toLocaleString()
@@ -249,7 +249,7 @@ const ProviderEditor = observer(({ app, branch }: { app: AppStore; branch: 'gpt'
   function setEntries(value: SetStateAction<DatasetEntry[]>) { update({ editor_entries: typeof value === 'function' ? value(restoredEntries(store.draft![branch]!)) : value }) }
   return <section className="workflow-provider" aria-label={`${title}分支设置`}>
     <h3>{title}</h3><p className="prompt-hint">已选 {entries.filter(entry => entry.selected).length} 条 · 每条 {p.sample_count} 张 · 共 {entries.filter(entry => entry.selected).length * p.sample_count} 张 · {config.styles.length} 个画风轮换</p>
-    <p className="prompt-hint">{branch === 'gpt' ? '每条同时使用已确认的三张参考图；独立于 NovelAI 参数。' : '每条轮流使用一张确认参考图；仅 V4.5 模型，独立计算 Anlas。'} 按条目构图自动使用竖图、方图或横图尺寸。</p>
+    <p className="prompt-hint">{branch === 'gpt' ? `每条同时使用已确认的${store.viewLabel}；独立于 NovelAI 参数。` : '每条轮流使用一张确认参考图；仅 V4.5 模型，独立计算 Anlas。'} 按条目构图自动使用竖图、方图或横图尺寸。</p>
     <div className="experiment-range-fields">
       {branch === 'gpt' ? <>
         <label className="field"><span>服务器配置的 GPT 模型</span><input value={store.capabilities?.gpt_image_model ?? p.model} readOnly /></label>
@@ -286,7 +286,7 @@ const ProviderEditor = observer(({ app, branch }: { app: AppStore; branch: 'gpt'
   </section>
 })
 
-const RunBranch = observer(({ app, label, run, id, onReview }: { app: AppStore; label: string; run: ExperimentRunState | null; id: string; onReview: () => void }) => {
+const RunBranch = observer(({ app, label, run, id, onReview }: { app: AppStore; label: string; run: ExperimentRunState | null; id: string; onReview: (id: string) => void }) => {
   if (!run) return <div className="workflow-run"><strong>{label}</strong><p className="subtle">训练集已删除，不会自动重建。</p></div>
   // Either observer can be disconnected; same-second updates must also advance monotonically.
   const current = [run, app.styleRuns.runs.find(item => item.id === id), app.styleRuns.finished.find(item => item.id === id)]
@@ -297,27 +297,39 @@ const RunBranch = observer(({ app, label, run, id, onReview }: { app: AppStore; 
   return <div className="workflow-run"><strong>{label}</strong><span className="subtle">{id.slice(0, 8)}</span>
     <p role="status">{current ? `${current.processed_count} / ${current.total} 条 · 成功 ${current.succeeded_count} · 失败 ${current.failed_count} · ${{ running: '执行或排队中', stopping: '正在停止', stopped: '已停止', completed: '已结束' }[current.status]}` : '状态暂不可用'}</p>
     <div className="experiment-config-actions">{active && <button className="secondary" type="button" disabled={app.styleRuns.isStopping(id) || current?.status === 'stopping'} onClick={() => void app.styleRuns.stop(id)}>停止此分支</button>}
-      <button className="text-action" type="button" onClick={onReview}>检查图片／编辑 caption／导出</button></div>
+      <button className="text-action" type="button" onClick={() => onReview(id)}>检查图片／编辑 caption／导出</button></div>
   </div>
 })
 
 const DatasetStep = observer(({ app }: { app: AppStore }) => {
   const store = app.characterWorkflows
   const draft = store.draft!
-  const invalid = configError(draft.gpt, 'gpt', draft.traits, store.capabilities?.gpt_concurrency_max ?? 16) || configError(draft.novelai, 'precise', draft.traits, 16)
+  const mode = draft.dataset_mode ?? 'both'
+  const useGpt = mode !== 'novelai'
+  const useNovelai = mode !== 'gpt'
+  const invalid = (useGpt && configError(draft.gpt, 'gpt', draft.traits, store.capabilities?.gpt_concurrency_max ?? 16))
+    || (useNovelai && configError(draft.novelai, 'precise', draft.traits, 16))
+  const missingProvider = useGpt && !store.capabilities?.gpt_image || useNovelai && !store.capabilities?.novelai_images
+  const providerLabel = mode === 'both' ? 'GPT 与 NovelAI' : mode === 'gpt' ? 'GPT' : 'NovelAI'
   function review(id: string) { store.close(); void app.savedResults.openExperiment(id) }
   return <>
     <SelectedViews app={app} />
     <p className="workflow-traits"><strong>共用角色特征：</strong>{draft.traits || '尚未填写'}</p>
     {!store.traitsReviewed && <p className="alert">请在第二步检查并确认当前{store.viewLabel}的角色特征。</p>}
-    <div className="workflow-providers"><ProviderEditor app={app} branch="gpt" /><ProviderEditor app={app} branch="novelai" /></div>
-    <p className="prompt-hint">一次操作会保存同一份{store.viewLabel}与角色特征，接受 GPT 和 NovelAI 两个关联任务。现有队列可能延后执行；两条分支各自继续、失败或停止。之后修改本工作流不会改变已启动的训练集。</p>
-    <button className="primary" type="button" disabled={store.actionLocked || !store.traitsReviewed || !store.completeViews || Boolean(invalid) || !store.capabilities?.gpt_image || !store.capabilities.novelai_images}
-      onClick={() => void store.launch()}><Layers size={15} aria-hidden="true" /> 同时创建 GPT 与 NovelAI 训练集（付费）</button>
-    {store.capabilities && (!store.capabilities.gpt_image || !store.capabilities.novelai_images) && <p className="alert">双训练集需要同时配置 GPT 与 NovelAI 生图服务。</p>}
+    <label className="field"><span>训练集生图服务</span><select value={mode}
+      onChange={event => store.update(current => ({ ...current, dataset_mode: event.target.value as WorkflowDraft['dataset_mode'] }))}>
+      <option value="gpt">仅 GPT</option><option value="novelai">仅 NovelAI</option><option value="both">同时使用</option>
+    </select></label>
+    <div className="workflow-providers">{useGpt && <ProviderEditor app={app} branch="gpt" />}{useNovelai && <ProviderEditor app={app} branch="novelai" />}</div>
+    <p className="prompt-hint">{mode === 'both'
+      ? `一次操作会依据同一份${store.viewLabel}与角色特征，创建 GPT 和 NovelAI 两套训练集；两套训练集各自继续、失败或停止。`
+      : `一次操作会依据已确认的${store.viewLabel}与角色特征，创建一套 ${providerLabel} 训练集。`}现有队列可能延后执行，之后修改本工作流不会改变已启动的训练集。</p>
+    <button className="primary" type="button" disabled={store.actionLocked || !store.traitsReviewed || !store.completeViews || Boolean(invalid) || missingProvider}
+      onClick={() => void store.launch()}><Layers size={15} aria-hidden="true" /> {mode === 'both' ? '同时创建 GPT 与 NovelAI 训练集（付费）' : `创建 ${providerLabel} 训练集（付费）`}</button>
+    {store.capabilities && missingProvider && <p className="alert">{mode === 'both' ? '请同时配置 GPT 与 NovelAI 生图服务。' : `请配置 ${providerLabel} 生图服务。`}</p>}
     {app.styleRuns.stopError && <p className="alert">{app.styleRuns.stopError}</p>}
     <div className="workflow-launches">{store.launches.map(launch => <article className="workflow-launch" key={launch.id}><h3>{time(launch.created_at)} · 保存版本 {launch.draft_version}</h3>
-      <div className="workflow-providers"><RunBranch app={app} label="GPT" run={launch.gpt_run} id={launch.gpt_run_id} onReview={() => review(launch.gpt_run_id)} /><RunBranch app={app} label="NovelAI" run={launch.novelai_run} id={launch.novelai_run_id} onReview={() => review(launch.novelai_run_id)} /></div>
+      <div className="workflow-providers">{launch.gpt_run_id !== null && <RunBranch app={app} label="GPT" run={launch.gpt_run} id={launch.gpt_run_id} onReview={review} />}{launch.novelai_run_id !== null && <RunBranch app={app} label="NovelAI" run={launch.novelai_run} id={launch.novelai_run_id} onReview={review} />}</div>
     </article>)}</div>
     {store.launchesNext !== null && <button className="text-action" type="button" disabled={store.moreLoading} onClick={() => void store.loadMore('launches')}>加载更早的训练集</button>}
   </>
@@ -363,7 +375,7 @@ export const CharacterWorkflow = observer(({ app }: { app: AppStore }) => {
             {store.step === 0 ? <PreparationStep key={store.detail.id} app={app} /> : store.step === 1 ? <TraitsStep key={store.detail.id} app={app} /> : <DatasetStep key={store.detail.id} app={app} />}
           </fieldset>
           <footer className="workflow-step-footer"><button type="button" className="secondary" disabled={store.step === 0} onClick={() => { store.step -= 1 }}>上一步</button><button type="button" className="secondary" disabled={store.step === 2} onClick={() => { store.step += 1 }}>下一步</button></footer>
-        </> : !store.loading && <div className="workflow-empty"><Sparkles size={28} aria-hidden="true" /><p>创建或打开一个角色，依次准备四视图、确认特征并启动两套训练集。已有三视图工作流可继续打开使用。</p></div>}
+        </> : !store.loading && <div className="workflow-empty"><Sparkles size={28} aria-hidden="true" /><p>创建或打开一个角色，依次准备四视图、确认特征，再选择 GPT、NovelAI 或同时使用来创建训练集。已有三视图工作流可继续打开使用。</p></div>}
       </div></div>
       <footer className="snapshot-dialog-footer"><span className="prompt-hint">关闭仅离开界面，服务器继续执行。生成和建议只由明确按钮触发。</span><button className="secondary" type="button" onClick={store.close}>关闭</button></footer>
     </div>

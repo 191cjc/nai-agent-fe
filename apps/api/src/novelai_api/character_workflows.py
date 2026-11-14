@@ -1,4 +1,4 @@
-"""Saved owner-private character preparation, advice and atomic dataset pairs."""
+"""Saved owner-private character preparation, advice and atomic selected-provider datasets."""
 
 import asyncio
 import hashlib
@@ -137,6 +137,9 @@ class WorkflowProviderConfig(BaseModel):
 
 class WorkflowDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    dataset_mode: Literal["both", "gpt", "novelai"] = Field(
+        default="both", exclude_if=lambda value: value == "both",
+    )
     view_mode: Literal["three", "four"] = Field(
         default="three", exclude_if=lambda value: value == "three",
     )
@@ -255,11 +258,17 @@ class WorkflowLaunch(BaseModel):
     id: str
     workflow_id: str
     draft_version: int
-    gpt_run_id: str
-    novelai_run_id: str
+    gpt_run_id: str | None
+    novelai_run_id: str | None
     gpt_run: RunState | None
     novelai_run: RunState | None
     created_at: int
+
+    @model_validator(mode="after")
+    def requested_branch(self) -> Self:
+        if self.gpt_run_id is None and self.novelai_run_id is None:
+            raise ValueError("A launch requires at least one dataset branch")
+        return self
 
 
 class WorkflowPage(BaseModel):
@@ -759,8 +768,10 @@ class WorkflowStore:
                     "created_at",
                 )
             },
-            gpt_run=self.runs.get(user_id, row["gpt_run_id"]),
-            novelai_run=self.runs.get(user_id, row["novelai_run_id"]),
+            gpt_run=self.runs.get(user_id, row["gpt_run_id"]) if row["gpt_run_id"] else None,
+            novelai_run=(
+                self.runs.get(user_id, row["novelai_run_id"]) if row["novelai_run_id"] else None
+            ),
         )
 
     def launch_get(self, user_id, workflow_id, launch_id):
@@ -801,12 +812,17 @@ class WorkflowStore:
             if row["request_json"] != canonical(payload):
                 fail(409, "workflow_operation_conflict", "Launch identity already used")
             return self.launch_item(user_id, row)
-        if self.manager.gpt_provider is None or self.manager.provider is None:
-            fail(503, "provider_unavailable", "Both image providers must be configured")
         detail = self.get(user_id, workflow_id)
         if detail.version != payload.expected_version:
             fail(409, "workflow_version_conflict", "Workflow changed; reload before launching")
         draft, fingerprint = detail.draft, detail.selection_fingerprint
+        branches = [
+            ("gpt", "gpt", draft.gpt, self.manager.gpt_provider),
+            ("novelai", "precise", draft.novelai, self.manager.provider),
+        ]
+        branches = [branch for branch in branches if draft.dataset_mode in ("both", branch[0])]
+        if any(provider is None for _branch, _mode, _config, provider in branches):
+            fail(503, "provider_unavailable", "Selected image providers must be configured")
         if fingerprint is None:
             fail(422, "workflow_views_incomplete", "Confirm all consistent workflow views")
         if not draft.traits.strip() or draft.traits_reviewed_fingerprint != fingerprint:
@@ -818,10 +834,10 @@ class WorkflowStore:
         for reference in refs:
             if self.resolver.read(user_id, reference) is None:
                 fail(422, "reference_not_found", "Selected view image is unavailable")
-        requests = []
-        for mode, config in (("gpt", draft.gpt), ("precise", draft.novelai)):
+        requests = {}
+        for branch, mode, config, _provider in branches:
             if config is None:
-                fail(422, "workflow_configuration_invalid", "Configure both dataset branches")
+                fail(422, "workflow_configuration_invalid", "Configure selected dataset branches")
             character = {
                 "mode": mode,
                 "traits": draft.traits,
@@ -861,7 +877,7 @@ class WorkflowStore:
                 "gpt"
             ):
                 fail(422, "gpt_concurrency_too_high", "GPT concurrency exceeds the server limit")
-            requests.append(request)
+            requests[branch] = request
         with self.database.connect(write=True) as connection:
             # Recheck retry inside the same transaction before the mutable draft/version.
             row = connection.execute(
@@ -876,14 +892,14 @@ class WorkflowStore:
                 self.own(connection, user_id, workflow_id, payload.expected_version)
                 self._dependencies(connection, user_id, workflow_id, refs)
                 try:
-                    first = self.runs.create_in_transaction(
-                        connection, user_id, requests[0], references=refs
-                    )
-                    second = self.runs.create_in_transaction(
-                        connection, user_id, requests[1], references=refs
-                    )
+                    runs = {
+                        branch: self.runs.create_in_transaction(
+                            connection, user_id, request, references=refs
+                        )
+                        for branch, request in requests.items()
+                    }
                 except RunConflict as exc:
-                    fail(409, exc.code, "Both runs need available queue space")
+                    fail(409, exc.code, "Selected runs need available queue space")
                 except ReferenceMissing:
                     fail(422, "reference_not_found", "Selected view is unavailable")
                 connection.execute(
@@ -897,8 +913,8 @@ class WorkflowStore:
                         canonical(payload),
                         canonical(draft),
                         payload.expected_version,
-                        first.id,
-                        second.id,
+                        runs["gpt"].id if "gpt" in runs else None,
+                        runs["novelai"].id if "novelai" in runs else None,
                         int(time.time()),
                     ),
                 )

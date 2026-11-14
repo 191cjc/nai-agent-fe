@@ -21,7 +21,10 @@ the former seven-day policy; SQLite still contains no PNG.
 - `GET /api/style-experiments?limit=20&offset=0` returns a page of summaries.
   `GET /api/style-experiments/{id}?limit=1&offset=0` returns summary, paginated
   GenerationView items and next_offset. Summary fields: id, total, group_count,
-  completed_count, image_count, created_at and updated_at.
+  member_count, completed_count, image_count, created_at and updated_at.
+  `member_count` counts every saved valid member including reruns; `group_count`
+  continues to count originals. The web freezes member_count for a bounded
+  metadata pass; this is not a transactional cursor snapshot.
 
 ## Contracts
 
@@ -30,9 +33,11 @@ the former seven-day policy; SQLite still contains no PNG.
   manifests use `expires_at: null`; disk results expose `result_expires_at: null`.
   Never use stored expiry or directory age to delete or hide completed results,
   including corrupt result directories. Do not rewrite legacy manifests.
-  Startup, periodic and admission sweeps reclaim only abandoned managed
+  Original-retention startup, periodic and admission sweeps reclaim only abandoned managed
   `.tmp-<uuid>` directories and `.reserve-<uuid>` files (one-hour age outside
   startup). The injected in-memory test cache retains its separate short TTL.
+  The bounded generated-WebP cache may separately reclaim its managed derivatives
+  and owned temporary sidecars; it never evicts retained originals.
   Existing legacy records without bytes remain reusable parameter history.
 - Private directories 0700/files 0600, safe UUID paths, bounded manifests,
   no symlink following, exclusive temp writes and atomic publication. Preserve
@@ -56,7 +61,7 @@ the former seven-day policy; SQLite still contains no PNG.
   Ordinal/total are canonical positive strings, <=1000 digits, ordinal<=total.
   Weight list 1–1500, unique tag_index 0..2999, labels nonblank/aggregate<=3000,
   canonical decimal weight <=100 chars. Detail sorts length(ordinal), ordinal,
-  job id rather than coercing to float/SQLite integer. List sorts newest first
+  original job rowid rather than coercing to float/SQLite integer. List sorts newest first
   with id tie-breaker. Queries are parameterized and owner scoped.
 - Images and history/experiment metadata remain until explicitly deleted.
   Explicit terminal history deletion removes its files and group association. Foreign jobs,
@@ -124,10 +129,11 @@ or paid generation/advice. Real operator interaction stays a separate gate.
   `nosniff`. Same rules as the full PNG: owner-only (404 otherwise), job
   `succeeded`, retained original present (`describe`), index in
   range; 401 without a session.
-- `thumbnails.ThumbnailCache`: memory-only LRU keyed by `(job_id, index)` and
-  bound to the owner, 32 MiB total. Nothing is written to the result
-  directory, so retention sweeps, budgets and lock-free reads are unchanged.
-  Original image identities never change in place; explicit
+- `thumbnails.ThumbnailCache`: owner-bound 32 MiB WebP memory LRU. Generated
+  results also support private versioned derivatives through
+  `DiskResultStore.thumbnail(job_id,user_id,index)` and
+  `put_thumbnail(job_id,user_id,index,data)`. Original image identities never
+  change in place; explicit
   [per-image purge](./dataset-review-contract.md) can remove a slot without
   renumbering siblings. Every hit is gated by current result metadata and purge
   intent, and successful job deletion or per-image purge evicts affected previews.
@@ -135,4 +141,55 @@ or paid generation/advice. Real operator interaction stays a separate gate.
   decoding; a fresh image is saved so no PNG text/ICC/EXIF survives. At most
   2 concurrent renders; a request that waits 20 s returns 503
   `thumbnail_busy` (retryable, never a paid action).
-- Tests: `tests/test_thumbnails.py`.
+- `get_or_render(job_id,user_id,index,source,*,read=None,write=None,formats=("PNG",))`
+  checks memory/private disk before loading source bytes. Active misses coalesce
+  by owner/job/index before source reads; at most 64 active keys, with completed/
+  failed records released. Invalidation prevents a late render refilling memory.
+  Reference previews retain their existing memory-only API.
+- Sidecars are `thumbnail-v1-<index>.webp` inside the existing private result
+  directory, 0600 with descriptor-relative no-follow access and atomic temp-file
+  publication. Validate bounded WebP (≤1 MiB, ≤384 px, no EXIF/ICC) without
+  decoding originals. Startup recovers only filename/size accounting, bounded
+  by 256 MiB and 8192 entries; no original decode or eager dataset backfill.
+  Thumbnail hits/writes never scan the entire retained store. Original reads
+  remain lock-free; derivative filesystem mutations serialize with purge/delete.
+- Include derivative bytes and pending generation reservations in storage budget/
+  free-reserve admission. Optional persistence failure falls back to a rendered
+  memory response; it cannot fail or retry paid generation. Cache eviction removes
+  only derivatives. Corrupt derivatives are discarded and rendered lazily again.
+- Publish only while the original slot and manifest remain available under the
+  storage mutation lock; never recreate a deleted result directory. Every serve
+  still checks durable DB purge intent after reads/render. These two boundaries
+  prevent serving pending purges and resurrecting physically removed slots;
+  SQLite intent and filesystem rename are not one atomic transaction.
+- Selected-image purge removes its sidecar and owned temp files even when the
+  PNG is already missing. Derivative cleanup failure remains pending/retryable;
+  deletion/missing counters keep their original-PNG meanings. Whole-result
+  deletion removes all derivatives. Original PNGs/manifests are not rewritten
+  just to create cache entries.
+- Byte routes use `JobStore.image_metadata(user_id,job_id)` for narrow owned
+  status/count checks, rather than full frozen-request/provider JSON parsing.
+  Current original availability and initial/final purge gates remain mandatory.
+
+### Preview validation
+
+| Condition | Required behavior |
+| --- | --- |
+| Memory miss / persisted valid sidecar | Return WebP without source PNG read/render |
+| Corrupt/missing derivative | Render lazily with normal bounds |
+| Capacity/write failure | Serve valid rendered preview; decline persistence |
+| Same-key concurrent misses | One source read/render; bounded active key records |
+| Purge during render / missing original | No tombstoned response or physical resurrection |
+| PNG already absent but sidecar remains | Retry sidecar removal; truthful pending outcome |
+
+Good: a synthetic restart reuses a private WebP after live metadata checks.
+Base: an old result has no derivative and renders on its first authorized read.
+Bad: serving a sidecar after its original is deleted or exposing it via Nginx.
+
+Tests: synthetic `test_thumbnails.py`, retention and purge regressions must cover
+restart/no-source-read, owner isolation, byte/entry eviction, reserve admission,
+symlinks/corrupt cache, write/rename failure with no temp leak, same-key coalescing,
+purge races and derivative retry after original absence. Never inspect real media.
+
+Wrong: decode the original before a cache lookup, or return early from purge when
+the PNG is absent. Correct: lazy source loading and idempotent derivative cleanup.

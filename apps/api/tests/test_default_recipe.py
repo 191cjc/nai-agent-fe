@@ -6,7 +6,7 @@ import pytest
 
 from novelai_api.generations import DatasetItem
 from novelai_api.prompt_weights import strip_prompt_weights
-from novelai_api.recipe_engine import resolve_style, sample, tag_key
+from novelai_api.recipe_engine import MAX_DRAW_RECORDS, resolve_style, sample, tag_key
 from novelai_api.recipe_templates import (
     BANGS,
     BODY_TAGS,
@@ -223,7 +223,7 @@ def test_default_items_fit_run_and_editor_limits(batch):
     for item in batch.items:
         DatasetItem(id=item.id, prompt=item.prompt, draws=item.draws, style_edits=item.style_edits)
         assert len(item.prompt) <= 1000
-        assert len(item.draws) <= 128
+        assert len(item.draws) <= MAX_DRAW_RECORDS
         assert len(item.style_edits["remove"]) <= 192
 
 

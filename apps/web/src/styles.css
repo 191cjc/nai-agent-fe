@@ -59,6 +59,7 @@ h1, h2, h3 { letter-spacing: 0; }
 .workflow-selected > div { width: 100px; display: grid; gap: 7px; font-size: 12px; }
 .workflow-selected .reference-thumb { width: 100px; height: 130px; }
 .workflow-providers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.workflow-providers > :only-child { grid-column: 1 / -1; }
 .workflow-provider .experiment-range-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .workflow-provider .dataset-categories { margin: 0; }
 .workflow-provider .dataset-custom { margin-bottom: 6px; }
@@ -1004,6 +1005,24 @@ h1, h2, h3 { letter-spacing: 0; }
 .review-draw-group strong { min-width: 90px; color: #d4c7df; font-size: 11px; }
 .review-draw-filter .recipe-chip { height: 24px; padding: 0 9px; border: 1px solid #474a58; border-radius: 12px; background: transparent; color: #cfcbd6; font-size: 12px; }
 .review-draw-filter .recipe-chip.only { border-color: #5f9c95; background: #1d3330; color: #b9e0db; }
+.review-draw-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
+.review-draw-controls .field { min-width: 180px; margin: 0; }
+.review-draw-search { flex: 1; }
+.review-draw-selected { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 6px 0; }
+.review-draw-selected strong { font-size: 12px; }
+.review-draw-selected .recipe-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; white-space: normal; height: auto; min-height: 24px; }
+.review-draw-options { max-height: min(46vh, 440px); overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 3px; }
+.review-draw-template-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.review-draw-template-list .prompt-hint { flex-basis: 100%; }
+.review-draw-group-picker { margin: 0; }
+.review-draw-group-picker select { max-width: 100%; }
+.review-draw-choice { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; height: auto; min-height: 34px; padding: 6px 9px; border: 1px solid #44414c; border-radius: 4px; background: #202028; color: #cfcbd6; text-align: left; }
+.review-draw-choice.active { border-color: #5f9c95; background: #1d3330; color: #b9e0db; }
+.review-draw-choice > span:first-child { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.review-draw-choice b { font-size: 12px; font-weight: 500; }
+.review-draw-choice small { font-size: 11px; color: #b5aabd; }
+.review-draw-count { flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: 12px; }
+.review-draw-pages { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 
 @container (max-width: 760px) {
   .recipe-option-head { display: none; }

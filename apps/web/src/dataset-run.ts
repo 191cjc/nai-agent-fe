@@ -1,5 +1,6 @@
 import type { CharacterPrompt, CharacterRunRequest, DatasetItem, PreciseType } from './api'
-import { previewStyle, validateStyleEdits, type DatasetDraw, type StyleEdits } from './recipe'
+import { previewStyle, validateStyleEdits, type DatasetDraw, type DatasetRecipeSnapshot, type RecipeReference, type StyleEdits } from './recipe'
+import { validateRecipeSnapshotBudget } from './recipe-snapshots'
 import type { CharacterMode } from './character-prompts'
 import { compilePromptComments } from './prompt-weights'
 
@@ -40,7 +41,9 @@ export interface DatasetEntry {
   draws?: readonly DatasetDraw[]
   styleEdits?: StyleEdits
   negativeEdits?: StyleEdits
-  recipe?: { id: string; name: string }
+  recipe?: RecipeReference
+  /** Shared in memory; only the reference above is serialized on each wire item. */
+  recipeSnapshot?: DatasetRecipeSnapshot
   /** Recipe canvas hint; wins over the tag heuristic when automatic shapes are on. */
   shape?: ItemShape | null
 }
@@ -119,6 +122,26 @@ export function itemShape(prompt: string, characters: readonly string[] = []): I
   if (lying || horizontal || tags.has('wide shot') || tags.has('scenery') || (group && tags.has('full body'))) return 'landscape'
   if (tags.has('full body') || tags.has('cowboy shot')) return 'portrait'
   return 'square'
+}
+
+/** Only selected entries contribute full templates, once per immutable snapshot id. */
+export function datasetRecipeSnapshots(entries: readonly DatasetEntry[]): DatasetRecipeSnapshot[] {
+  const snapshots = new Map<string, DatasetRecipeSnapshot>()
+  for (const entry of entries) {
+    if (!entry.selected || !entry.recipe?.snapshot_id) continue
+    const snapshot = entry.recipeSnapshot
+    if (!snapshot || snapshot.id !== entry.recipe.snapshot_id || snapshot.recipe_id !== entry.recipe.id) {
+      throw new Error('训练词的模板快照不完整，请从配方重新加入。')
+    }
+    const previous = snapshots.get(snapshot.id)
+    if (previous && previous !== snapshot && JSON.stringify(previous) !== JSON.stringify(snapshot)) {
+      throw new Error('模板快照编号冲突，请从配方重新加入。')
+    }
+    snapshots.set(snapshot.id, snapshot)
+  }
+  const result = [...snapshots.values()].sort((left, right) => left.id.localeCompare(right.id))
+  validateRecipeSnapshotBudget(result)
+  return result
 }
 
 export function datasetItems(entries: readonly DatasetEntry[], styles: readonly string[], traits = '', nativeCharacters = true, sizes?: Record<ItemShape, ItemSize>, negative = ''): DatasetItem[] {

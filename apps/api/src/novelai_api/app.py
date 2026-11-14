@@ -58,6 +58,7 @@ from .generations import (
     ResultStore,
 )
 from .gpt_images import GptImageProvider
+from .image_results import DiskResultStore
 from .mcp_account import NovelAiMcpBalanceProvider
 from .mcp_images import NovelAiMcpProvider
 from .prompt_snapshots import (
@@ -396,6 +397,15 @@ def create_app(
 
     def own_job(user: UserInfo, job_id: str):
         job = manager.store.get(user.id, job_id)
+        if job is None:
+            raise HTTPException(
+                status_code=404,
+                detail=ApiError(code="not_found", message="Generation not found").model_dump(),
+            )
+        return job
+
+    def own_image_job(user: UserInfo, job_id: str):
+        job = manager.store.image_metadata(user.id, job_id)
         if job is None:
             raise HTTPException(
                 status_code=404,
@@ -884,6 +894,8 @@ def create_app(
         return ExperimentDetail(
             summary=summary, items=manager.views(items, user.id),
             next_offset=next_offset,
+            recipe_snapshots=manager.store.recipe_snapshots(user.id, str(experiment_id))
+            if offset == 0 else [],
         )
 
     class CaptionEdit(BaseModel):
@@ -1022,10 +1034,11 @@ def create_app(
     def get_image(
         job_id: str, image_id: int, user: Annotated[UserInfo, Depends(require_user)]
     ) -> Response:
-        job = own_job(user, job_id)
+        job = own_image_job(user, job_id)
         image = (
             manager.cache.image(job_id, user.id, image_id)
-            if job.status == "succeeded" and not manager.store.is_purged(user.id, job_id, image_id)
+            if job.status == "succeeded" and 0 <= image_id < job.image_count
+            and not manager.store.is_purged(user.id, job_id, image_id)
             else None
         )
         if image is None or manager.store.is_purged(user.id, job_id, image_id):
@@ -1061,22 +1074,31 @@ def create_app(
     ) -> Response:
         # Same ownership/expiry rules as the full PNG; a cached preview is only served
         # while the retained original is still available.
-        job = own_job(user, job_id)
-        info = manager.cache.describe(job_id, user.id) if job.status == "succeeded" else None
+        job = own_image_job(user, job_id)
+        info = (
+            manager.cache.describe(job_id, user.id)
+            if job.status == "succeeded" and 0 <= image_id < job.image_count else None
+        )
         data = None
         if info is not None and 0 <= image_id < info.image_count and not (
             manager.store.is_purged(user.id, job_id, image_id)
         ):
-            data = thumbnails.get(job_id, user.id, image_id)
-            if data is None:
+            def source() -> bytes | None:
                 image = manager.cache.image(job_id, user.id, image_id)
-                if image is not None:
-                    try:
-                        data = thumbnails.render(job_id, user.id, image_id, image.data)
-                    except ThumbnailBusy:
-                        return error(503, "thumbnail_busy", "Previews are busy", retryable=True)
-                    except (OSError, ValueError):
-                        data = None
+                return image.data if image is not None else None
+
+            disk = manager.cache if isinstance(manager.cache, DiskResultStore) else None
+            try:
+                data = thumbnails.get_or_render(
+                    job_id, user.id, image_id, source,
+                    read=(lambda: disk.thumbnail(job_id, user.id, image_id)) if disk else None,
+                    write=(lambda value: disk.put_thumbnail(job_id, user.id, image_id, value))
+                    if disk else None,
+                )
+            except ThumbnailBusy:
+                return error(503, "thumbnail_busy", "Previews are busy", retryable=True)
+            except (OSError, ValueError):
+                data = None
         if manager.store.is_purged(user.id, job_id, image_id):
             thumbnails.discard(job_id)
             data = None

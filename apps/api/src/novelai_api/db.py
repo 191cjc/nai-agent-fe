@@ -9,7 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from urllib.parse import quote
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 19
 
 
 def _restrict_existing_file(path: Path, *, missing_ok: bool = False) -> None:
@@ -92,12 +92,20 @@ class Database:
                 (15, "0015_provider_image_links.sql"),
                 (16, "0016_character_workflows.sql"),
                 (17, "0017_four_view_workflows.sql"),
+                (18, "0018_experiment_membership.sql"),
+                (19, "0019_workflow_dataset_modes.sql"),
             ):
                 if version >= next_version:
                     continue
                 script = files("novelai_api").joinpath("migrations", filename).read_text()
                 try:
                     connection.executescript(script)
+                    if next_version == 18:
+                        # The SQL leaves its transaction open: validation/backfill and
+                        # the version marker must commit together, including on retry.
+                        self._backfill_experiment_membership(connection)
+                        connection.execute("PRAGMA user_version = 18")
+                        connection.commit()
                 except BaseException:
                     connection.rollback()
                     raise
@@ -105,6 +113,26 @@ class Database:
             connection.execute("PRAGMA journal_mode = WAL")
         finally:
             connection.close()
+
+    @staticmethod
+    def _backfill_experiment_membership(connection: sqlite3.Connection) -> None:
+        # Import only during explicit administration, after db.py is initialized.
+        # Reuse the existing validator instead of approximating it with SQL shapes.
+        from .generations import EXPERIMENT_MEMBERSHIP_SELECT, _valid_experiment
+
+        connection.create_function("valid_experiment", 1, _valid_experiment)
+        try:
+            # SQLite streams each row through the validator; no Python history list.
+            # Keep raw SQL-extracted values just as the former read query did, even
+            # for valid legacy UUID spellings that Pydantic would normalize.
+            connection.execute(
+                "INSERT INTO experiment_membership " + EXPERIMENT_MEMBERSHIP_SELECT
+                + " WHERE json_valid(settings_json) "
+                "AND json_type(settings_json, '$.experiment') = 'object' "
+                "AND valid_experiment(settings_json) = 1",
+            )
+        finally:
+            connection.create_function("valid_experiment", 1, None)
 
     def check_ready(self) -> bool:
         try:
@@ -126,6 +154,10 @@ class Database:
                 connection.execute("SELECT completed_at FROM purged_images LIMIT 1")
                 connection.execute("SELECT 1 FROM dataset_recipes LIMIT 1")
                 connection.execute("SELECT 1 FROM provider_image_links LIMIT 1")
+                connection.execute(
+                    "SELECT experiment_id, ordinal, total, row_order, kind, rerun_of, "
+                    "has_reference FROM experiment_membership LIMIT 1",
+                )
                 for table in ("character_workflows", "character_workflow_revisions",
                               "character_workflow_advice", "character_workflow_launches",
                               "character_workflow_dependencies"):

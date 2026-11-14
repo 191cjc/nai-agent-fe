@@ -8,7 +8,7 @@ runs are dataset runs (`kind: "dataset"`) and inherit every rule in
 [Dataset Runs and Export](./dataset-run-contract.md) and
 [Durable Experiments](./durable-experiment-contract.md).
 
-Saved preparation, workflow-origin references and paired launches follow
+Saved preparation, workflow-origin references and selected-provider launches follow
 [Saved Character LoRA Workflow](./character-workflow-contract.md). Library
 trait advice below remains stateless; only explicit saved workflow advice is
 persisted. Legacy `{id, sha256}` references omit the default library origin;

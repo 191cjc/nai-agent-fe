@@ -30,7 +30,6 @@ from .generations import (
     JobStore,
     ReferenceImageUse,
     ResultStorageUnavailable,
-    _experiment_connection,
 )
 from .reruns import RerunBatchCreate, RerunBatchItem, RerunRefused, rerun_parameters
 from .style_plan import ExperimentRange, create_style_plan
@@ -81,6 +80,9 @@ def run_lane(request: "RunCreate | DatasetRunCreate") -> Lane:
 
 class RunState(BaseModel):
     _plan_version: Literal[1, 2] = PrivateAttr(default=2)
+    # Already validated on admission. Keep raw templates out of recurring public
+    # queue payloads and avoid recipe validation for every scheduler hydration.
+    _recipe_snapshots: list[dict] = PrivateAttr(default_factory=list)
     id: str
     # "rerun": a durable batch of paid re-runs of one training set's finished groups.
     kind: Literal["style", "dataset", "rerun"] = "style"
@@ -190,10 +192,15 @@ def continuation_request(
     label = (name or "").strip()
     if label:
         label = label[:80 - len(CONTINUATION_SUFFIX)].rstrip() + CONTINUATION_SUFFIX
+    remaining_snapshots = {
+        item.recipe.snapshot_id for item in run.items[offset:] if item.recipe is not None
+    }
     request = DatasetRunCreate.model_validate({
         "id": str(new_id),
         "parameters": parameters.model_dump(mode="json"),
         "items": [item.model_dump(mode="json") for item in run.items[offset:]],
+        "recipe_snapshots": [snapshot for snapshot in run._recipe_snapshots
+                             if snapshot["id"] in remaining_snapshots],
         **({"styles": styles} if styles else {}),
         **({"character": character} if character else {}),
         **({"name": label} if label else {}),
@@ -257,6 +264,7 @@ class RunStore:
             sample_count=definition["parameters"]["sample_count"],
         )
         state._plan_version = version
+        state._recipe_snapshots = definition.get("recipe_snapshots", [])
         return state
 
     def create(
@@ -320,7 +328,6 @@ class RunStore:
         ).fetchone()[0]
         if active >= MAX_ACTIVE_RUNS:
             raise RunConflict("experiment_run_queue_full")
-        _experiment_connection(connection)
         used = connection.execute(
             EXPERIMENT_ROWS + "SELECT 1 FROM experiment_rows WHERE experiment_id = ? LIMIT 1",
             (user_id, run_id),
@@ -521,7 +528,6 @@ class RunStore:
                 or row["next_ordinal"] != ordinal or int(ordinal) > int(row["total"])
             ):
                 return None
-            _experiment_connection(connection)
             existing = connection.execute(
                 EXPERIMENT_ROWS + "SELECT id FROM experiment_rows "
                 "WHERE experiment_id = ? AND ordinal = ? AND rerun_of IS NULL LIMIT 1",

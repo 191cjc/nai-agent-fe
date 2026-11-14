@@ -7,7 +7,7 @@ import {
   clone, deleteOption, deletePartition, describeCondition, describeEffects, emptyRecipe, findReferences, glossOption, glossTag,
   attributeIssues, bulkStyleTags, expandStylePattern, missingGlosses, moveOrCopy, newId, normalizeRecipeAttributes, normalizeStyleTags, optionAttributeTargets, optionLabel, optionRef, optionSlotIds, previewStyle, resolveOptionPreview, splitStyleTags, splitTags, stylePatternIssues, styleTagKey, targetOptions, validateStylePattern,
   type BulkTarget, type Condition, type Effects, type ListEffect, type Partition, type Recipe, type RecipeOption, type RecipeSummary,
-  type Rule, type SampleItem, type SampleResult,
+  type Rule, type SampleItem, type SampleResult, type DatasetRecipeSnapshot, type RecipeReference,
 } from './recipe'
 import { MAX_DATASET_ITEMS } from './dataset-run'
 import {
@@ -52,7 +52,8 @@ type Tab = 'partitions' | 'order' | 'rules' | 'slots' | 'regions' | 'glossary' |
 
 export interface RecipeDraftResult {
   items: SampleItem[]
-  recipe: { id: string; name: string }
+  recipe: RecipeReference
+  snapshot: DatasetRecipeSnapshot
   replace: boolean
 }
 
@@ -1449,7 +1450,12 @@ function SamplePanel({ api, open, recipe, style, negative, recipeRef, saved, onG
     adding.current = true
     try {
       const next = await run()
-      if (next && mounted.current && latestKey.current === key) onGenerate({ items: next.items, recipe: recipeRef, replace })
+      if (next && mounted.current && latestKey.current === key) {
+        const snapshot: DatasetRecipeSnapshot = { id: crypto.randomUUID(), recipe_id: recipeRef.id, name: recipeRef.name, recipe: clone(recipe) }
+        onGenerate({ items: next.items, recipe: { ...recipeRef, snapshot_id: snapshot.id }, snapshot, replace })
+      }
+    } catch (failure) {
+      if (mounted.current && latestKey.current === key) setFailure({ key, message: errorText(failure) })
     } finally { adding.current = false }
   }
 

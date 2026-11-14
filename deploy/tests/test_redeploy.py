@@ -128,7 +128,7 @@ class PrivacyAndFilesystemTests(SyntheticTest):
     def database(self):
         path = self.root / "synthetic.sqlite3"
         with contextlib.closing(sqlite3.connect(path)) as connection:
-            connection.execute("PRAGMA user_version=17")
+            connection.execute("PRAGMA user_version=19")
             for table in redeploy.ACTIVE_QUERIES:
                 connection.execute(
                     f"CREATE TABLE {table}(status TEXT, private_payload TEXT)"
@@ -162,6 +162,14 @@ class PrivacyAndFilesystemTests(SyntheticTest):
             connection.execute("DROP TABLE character_workflow_advice")
             connection.commit()
         with self.assertRaisesRegex(redeploy.DeployError, "missing"):
+            redeploy.active_counts(path)
+
+    def test_status_preflight_accepts_latest_and_refuses_future_schema(self):
+        path = self.database()
+        self.assertEqual(redeploy.active_counts(path)["generation_jobs"], 1)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA user_version=20")
+        with self.assertRaisesRegex(redeploy.DeployError, "Unsupported live schema"):
             redeploy.active_counts(path)
 
     def test_shared_assets_preserve_old_bytes_and_refuse_collision_or_symlink(self):

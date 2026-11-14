@@ -1,4 +1,5 @@
 import { makeAutoObservable, runInAction } from 'mobx'
+import { clone, type DatasetRecipeSnapshot } from './recipe'
 import { copyPromptMetadata } from './prompt-sections'
 import { ApiFailure, errorText, type CharacterRunRequest, type DatasetItem, type ExperimentRunDefinition, type ExperimentRunRange, type ExperimentRunState, type GenerationRequest, WorkspaceApi } from './api'
 
@@ -151,13 +152,14 @@ export class StyleRunStore {
   }
 
   /** Fixed-style dataset run: same single POST, reconciliation and Stop safeguards. */
-  async startDataset(parameters: GenerationRequest, items: DatasetItem[], extra: { styles?: string[]; character?: CharacterRunRequest; name?: string; gptConcurrency?: number } = {}): Promise<void> {
+  async startDataset(parameters: GenerationRequest, items: DatasetItem[], extra: { styles?: string[]; character?: CharacterRunRequest; name?: string; gptConcurrency?: number; recipeSnapshots?: DatasetRecipeSnapshot[] } = {}): Promise<void> {
     if (this.locked || !this.observing) return
     const id = this.newRunId()
     if (!id) return
     await this.create({
       id, kind: 'dataset', parameters: StyleRunStore.frozenParameters(parameters), ranges: [],
-      items: items.map(item => ({ ...item })),
+      items: clone(items),
+      ...(extra.recipeSnapshots?.length ? { recipe_snapshots: clone(extra.recipeSnapshots) } : {}),
       ...(extra.styles ? { styles: [...extra.styles] } : {}),
       ...(extra.character ? { character: { ...extra.character, reference_ids: [...extra.character.reference_ids] } } : {}),
       ...(extra.name?.trim() ? { name: extra.name.trim() } : {}),

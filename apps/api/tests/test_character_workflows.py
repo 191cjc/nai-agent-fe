@@ -6,6 +6,7 @@ import json
 import sqlite3
 import time
 from importlib.resources import files
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -14,6 +15,7 @@ from pydantic import ValidationError
 from test_character_runs import ReferenceProvider, owner, png
 from test_generations import INPUT, ORIGIN, login
 
+from novelai_api import db as db_module
 from novelai_api.advice import AdviceService
 from novelai_api.app import create_app
 from novelai_api.character_workflows import (
@@ -403,6 +405,152 @@ def test_pair_atomic_queue_bound_retry_after_edit_and_deleted_branch(state):
     assert store.launch(user, detail.id, operation, gpt_model="synthetic").gpt_run is None
 
 
+def test_dataset_mode_defaults_preserve_legacy_identity_and_review(state):
+    _database, user, _manager, store, _service, detail, _fake = state
+    legacy = WorkflowDraft()
+    explicit = WorkflowDraft(dataset_mode="both")
+    assert legacy.model_dump(mode="json") == explicit.model_dump(mode="json")
+    assert "dataset_mode" not in legacy.model_dump(mode="json")
+    with pytest.raises(ValidationError):
+        WorkflowDraft(dataset_mode="unsupported")
+    ready = selected(state, review=True, configs=True)
+    original = ready.draft.model_dump(mode="json")
+    for mode in ("gpt", "novelai", "both"):
+        draft = ready.draft.model_copy(update={"dataset_mode": mode})
+        ready = store.save(
+            user, detail.id,
+            WorkflowSave(expected_version=ready.version, name=ready.name, draft=draft),
+        )
+        assert store.get(user, detail.id).draft.dataset_mode == mode
+        assert ready.draft.traits_reviewed_fingerprint == ready.selection_fingerprint
+        assert ready.draft.gpt.model_dump(mode="json") == original["gpt"]
+        assert ready.draft.novelai.model_dump(mode="json") == original["novelai"]
+    assert "dataset_mode" not in ready.draft.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("mode", ["gpt", "novelai"])
+@pytest.mark.parametrize("inactive", ["missing", "invalid"])
+def test_single_dataset_uses_selected_provider_and_config_only(state, mode, inactive):
+    database, user, manager, store, _service, detail, _fake = state
+    ready = selected(state, review=True, configs=True)
+    other = "novelai" if mode == "gpt" else "gpt"
+    draft = ready.draft.model_copy(deep=True)
+    draft.dataset_mode = mode
+    if inactive == "missing":
+        setattr(draft, other, None)
+    else:
+        # Saveable editor state but not executable; irrelevant to this launch.
+        getattr(draft, other).items = []
+        getattr(draft, other).styles = [""]
+        if other == "gpt":
+            draft.gpt.gpt_concurrency = 16
+    ready = store.save(
+        user, detail.id,
+        WorkflowSave(expected_version=ready.version, name=ready.name, draft=draft),
+    )
+    if mode == "gpt":
+        manager.provider = None
+    else:
+        manager.gpt_provider = None
+    launch = store.launch(
+        user, detail.id,
+        WorkflowOperation(operation_id=uuid4(), expected_version=ready.version),
+        gpt_model="synthetic-gpt",
+    )
+    run = getattr(launch, f"{mode}_run")
+    assert run.lane == mode and run.character.traits == ready.draft.traits
+    assert len(run.character.references) == 3
+    assert getattr(launch, f"{mode}_run_id") == run.id
+    assert getattr(launch, f"{other}_run_id") is None
+    assert getattr(launch, f"{other}_run") is None
+    with database.connect() as connection:
+        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT count(*) FROM character_workflow_launches",
+        ).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("mode", ["gpt", "novelai"])
+def test_single_dataset_fits_last_slot_and_replays_after_mode_edit_restart_and_delete(state, mode):
+    database, user, manager, store, _service, detail, _fake = state
+    ready = selected(state, review=True, configs=True)
+    draft = ready.draft.model_copy(update={"dataset_mode": mode})
+    ready = store.save(
+        user, detail.id,
+        WorkflowSave(expected_version=ready.version, name=ready.name, draft=draft),
+    )
+    for _ in range(9):
+        RunStore(database).create(user, RunCreate(
+            id=uuid4(), parameters={**INPUT, "seed": 7, "style_prompt": "artist:fixture"},
+            ranges=[{"tag_index": 0, "min": "1", "max": "1", "step": "1"}],
+        ))
+    operation = WorkflowOperation(operation_id=uuid4(), expected_version=ready.version)
+    accepted = store.launch(user, detail.id, operation, gpt_model="synthetic-gpt")
+    run_id = getattr(accepted, f"{mode}_run_id")
+    assert run_id is not None
+    with pytest.raises(WorkflowFailure, match="experiment_run_queue_full"):
+        store.launch(user, detail.id, operation.model_copy(update={"operation_id": uuid4()}),
+                     gpt_model="synthetic-gpt")
+    changed = ready.draft.model_copy(update={"dataset_mode": "both", "gpt": None, "novelai": None})
+    store.save(user, detail.id, WorkflowSave(
+        expected_version=ready.version, name=ready.name, draft=changed,
+    ))
+    manager.provider = manager.gpt_provider = None
+    restarted = WorkflowStore(Database(database.path), manager, RunStore(Database(database.path)))
+    assert restarted.launch(user, detail.id, operation, gpt_model="changed") == accepted
+    with pytest.raises(WorkflowFailure, match="workflow_operation_conflict"):
+        restarted.launch(user, detail.id, operation.model_copy(update={"expected_version": 999}),
+                         gpt_model="changed")
+    with database.connect(write=True) as connection:
+        connection.execute("DELETE FROM style_experiment_runs WHERE user_id=? AND id=?",
+                           (user, run_id))
+    deleted = restarted.launch(user, detail.id, operation, gpt_model="changed")
+    assert getattr(deleted, f"{mode}_run_id") == run_id
+    assert deleted.gpt_run is None and deleted.novelai_run is None
+    assert restarted.launch_list(user, detail.id, limit=20, offset=0).items == [deleted]
+    with database.connect() as connection:
+        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 9
+        assert connection.execute(
+            "SELECT count(*) FROM character_workflow_launches",
+        ).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("mode", ["gpt", "novelai"])
+@pytest.mark.parametrize("failure", ["provider", "config", "items", "styles", "version"])
+def test_single_dataset_refuses_invalid_selected_branch_without_partial_state(state, mode, failure):
+    database, user, manager, store, _service, detail, _fake = state
+    ready = selected(state, review=True, configs=True)
+    draft = ready.draft.model_copy(deep=True)
+    draft.dataset_mode = mode
+    if failure == "config":
+        setattr(draft, mode, None)
+    elif failure == "items":
+        getattr(draft, mode).items = []
+    elif failure == "styles":
+        getattr(draft, mode).styles = [""]
+    ready = store.save(user, detail.id, WorkflowSave(
+        expected_version=ready.version, name=ready.name, draft=draft,
+    ))
+    if failure == "provider":
+        if mode == "gpt":
+            manager.gpt_provider = None
+        else:
+            manager.provider = None
+    code = {"provider": "provider_unavailable", "version": "workflow_version_conflict"}.get(
+        failure, "workflow_configuration_invalid",
+    )
+    with pytest.raises(WorkflowFailure, match=code):
+        store.launch(user, detail.id, WorkflowOperation(
+            operation_id=uuid4(),
+            expected_version=ready.version - (failure == "version"),
+        ), gpt_model="synthetic-gpt")
+    with database.connect() as connection:
+        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT count(*) FROM character_workflow_launches",
+        ).fetchone()[0] == 0
+
+
 def test_pair_executes_with_frozen_workflow_refs_in_both_lanes(state):
     database, user, manager, store, _service, detail, fake = state
     ready = selected(state, review=True, configs=True)
@@ -563,6 +711,140 @@ def test_upgrade_15_is_additive_and_no_constructor_effects(tmp_path):
         ReferenceImageStore(database).get(user, original.id).sha256
         == hashlib.sha256(png()).hexdigest()
     )
+
+
+def test_schema18_dataset_mode_migration_preserves_launches_and_rolls_back_failure(
+    tmp_path, monkeypatch,
+):
+    database = Database(tmp_path / "synthetic-v18.sqlite3")
+    with sqlite3.connect(database.path) as connection:
+        for resource in sorted(files("novelai_api").joinpath("migrations").iterdir(),
+                               key=lambda resource: resource.name):
+            if resource.name <= "0018_experiment_membership.sql":
+                connection.executescript(resource.read_text())
+                if resource.name == "0018_experiment_membership.sql":
+                    Database._backfill_experiment_membership(connection)
+                    connection.execute("PRAGMA user_version = 18")
+                    connection.commit()
+    user = owner(database)
+    fake = ReferenceProvider()
+    manager = GenerationManager(database, fake, gpt_provider=fake, cache=ResultCache())
+    manager.start()
+    try:
+        store = WorkflowStore(database, manager, RunStore(database))
+        service = WorkflowService(store, AdviceService(None))
+        reference = ReferenceImageStore(database).add(user, png(), source="upload")
+        detail = store.create(user, WorkflowCreate(
+            id=uuid4(), name="Synthetic migration", draft=WorkflowDraft(
+                source_reference_ids=[reference.id],
+            ),
+        ))
+        ready = selected((database, user, manager, store, service, detail, fake),
+                         review=True, configs=True)
+        operations = [WorkflowOperation(operation_id=uuid4(), expected_version=ready.version)
+                      for _ in range(2)]
+        launches = [store.launch(user, detail.id, operation, gpt_model="synthetic-gpt")
+                    for operation in operations]
+        tables = ("character_workflows", "character_workflow_revisions",
+                  "character_workflow_dependencies", "character_workflow_launches",
+                  "style_experiment_runs", "generation_jobs")
+        with database.connect(write=True) as connection:
+            for rowid, launch in zip((7, 99), launches, strict=True):
+                connection.execute(
+                    "UPDATE character_workflow_launches SET rowid=?,created_at=123 WHERE id=?",
+                    (rowid, launch.id),
+                )
+            before = {table: [tuple(row) for row in connection.execute(
+                f"SELECT rowid,* FROM {table} ORDER BY rowid",
+            )] for table in tables}
+            constraints = {
+                "pk": [tuple(row) for row in connection.execute(
+                    "PRAGMA index_info(sqlite_autoindex_character_workflow_launches_1)",
+                )],
+                "fk": [tuple(row) for row in connection.execute(
+                    "PRAGMA foreign_key_list(character_workflow_launches)",
+                )],
+            }
+        assert not database.check_ready()
+        real_files = db_module.files
+
+        def interrupted_files(package):
+            resources = real_files(package)
+
+            def joinpath(*parts):
+                resource = resources.joinpath(*parts)
+                if parts[-1] == "0019_workflow_dataset_modes.sql":
+                    return SimpleNamespace(read_text=lambda: resource.read_text().replace(
+                        "PRAGMA user_version = 19;", "SELECT * FROM synthetic_missing_table;",
+                    ))
+                return resource
+
+            return SimpleNamespace(joinpath=joinpath)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(db_module, "files", interrupted_files)
+            with pytest.raises(sqlite3.OperationalError, match="synthetic_missing_table"):
+                database.migrate()
+        with database.connect() as connection:
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 18
+            assert [tuple(row) for row in connection.execute(
+                "SELECT rowid,* FROM character_workflow_launches ORDER BY rowid",
+            )] == before["character_workflow_launches"]
+            assert all(row["notnull"] for row in connection.execute(
+                "PRAGMA table_info(character_workflow_launches)",
+            ) if row["name"] in ("gpt_run_id", "novelai_run_id"))
+        database.migrate()
+        database.migrate()
+        assert database.check_ready()
+        with database.connect() as connection:
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 19
+            assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+            for table, expected in before.items():
+                assert [tuple(row) for row in connection.execute(
+                    f"SELECT rowid,* FROM {table} ORDER BY rowid",
+                )] == expected
+            assert [tuple(row) for row in connection.execute(
+                "PRAGMA index_info(sqlite_autoindex_character_workflow_launches_1)",
+            )] == constraints["pk"]
+            assert [tuple(row) for row in connection.execute(
+                "PRAGMA foreign_key_list(character_workflow_launches)",
+            )] == constraints["fk"]
+        assert [launch.id for launch in store.launch_list(
+            user, detail.id, limit=20, offset=0,
+        ).items] == [launch.id for launch in reversed(launches)]
+        manager.provider = manager.gpt_provider = None
+        for operation, original in zip(operations, launches, strict=True):
+            replay = store.launch(user, detail.id, operation, gpt_model="changed")
+            assert (replay.gpt_run_id, replay.novelai_run_id) == (
+                original.gpt_run_id, original.novelai_run_id,
+            )
+        insert = (
+            "INSERT INTO character_workflow_launches "
+            "(user_id,workflow_id,id,request_json,snapshot_json,draft_version,"
+            "gpt_run_id,novelai_run_id,created_at) VALUES (?,?,?,'{}','{}',1,?,?,1)"
+        )
+        with database.connect(write=True) as connection:
+            for gpt_id, novelai_id in ((str(uuid4()), None), (None, str(uuid4()))):
+                connection.execute(insert, (user, detail.id, str(uuid4()), gpt_id, novelai_id))
+            with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint"):
+                connection.execute(insert, (user, detail.id, str(uuid4()), None, None))
+            with pytest.raises(sqlite3.IntegrityError, match="UNIQUE constraint"):
+                connection.execute(insert, (user, detail.id, launches[0].id, "synthetic", None))
+            with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY constraint"):
+                connection.execute(insert, (user, str(uuid4()), str(uuid4()), "synthetic", None))
+            final_rows = [tuple(row) for row in connection.execute(
+                "SELECT rowid,* FROM character_workflow_launches ORDER BY rowid",
+            )]
+        backup = tmp_path / "synthetic-backup.sqlite3"
+        database.backup(backup)
+        assert Database(backup).check_ready()
+        with Database(backup).connect() as connection:
+            assert [tuple(row) for row in connection.execute(
+                "SELECT rowid,* FROM character_workflow_launches ORDER BY rowid",
+            )] == final_rows
+            assert len(final_rows) == 4
+    finally:
+        manager.stop()
 
 
 def test_preparation_cannot_enter_ordinary_generation_or_run_api(state, tmp_path):

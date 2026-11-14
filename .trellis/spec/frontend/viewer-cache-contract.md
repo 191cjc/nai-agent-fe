@@ -167,12 +167,41 @@ acceptance; do not issue paid requests for cache verification.
 ## Dataset grid review (2026-11-03)
 
 - 「网格检查」 in the saved viewer of a dataset experiment (`ReviewGrid.tsx`,
-  lazy chunk). Reads group metadata in 100-group pages (≤12000 groups, enough for a 4000-item set plus re-runs), then
-  shows 60 tiles per page; only the shown page fetches WebP previews
-  (`WorkspaceApi.thumbnail`, 4 at a time, `thumbnail_busy` retried ≤3 times)
-  and every preview Blob URL is revoked on page change/close. Previews never
+  lazy chunk). Publishes metadata progressively in 100-group pages: the first
+  batch starts preview loading before later metadata requests complete. Freeze
+  the first summary's `member_count` including reruns, bounded by 12000 groups;
+  old APIs without that additive count retain the fixed 12000 cap. This bounds
+  a growing run without filtering rows or changing server-offset identity; it is
+  not a transactional snapshot. Shows 60 tiles per page; only the shown page
+  fetches WebP previews (`WorkspaceApi.thumbnail`, 4 at a time,
+  `thumbnail_busy` retried ≤3 times). Previews never
   enter the full-PNG LRU; 「查看原图」 opens the normal viewer via
   `SavedResultsStore.showGroup(offset, image)`.
+- Metadata completeness distinguishes loading/complete/capped/partial-error.
+  Display loaded/expected counts; partial filtered/cleanup counts are lower bounds.
+  Keep global search selection, all-failed/discarded quick picks and whole-filter
+  caption actions disabled until complete, including capped/error outcomes.
+  Page-local/explicit selected actions and detail remain usable. Fully hidden
+  early batches must not falsely declare the whole dataset empty. Permanent purge
+  still targets the entire server set, with a lower-bound displayed confirmation.
+- Future recipe catalogs arrive once with the first metadata page and are reset
+  under the same pass/selection guards. Their zero-hit inventory and image-hit
+  aggregates must remain independent of preview arrivals and must not delay
+  progressive publication until all records arrive. Bound mounted catalog rows
+  and retained inventory (shared slot arrays must not expand into a complete
+  per-partition Cartesian product),
+  explicitly mark partial counts, and preserve the whole-set-action gates. The
+  snapshot/version/filter/count contracts are in
+  [Recipe Snapshots](../backend/dataset-recipe-contract.md#future-template-snapshots-and-image-coverage-2026-11-14).
+- `ReviewThumbnailCache` owns an open-grid WebP LRU: 240 entries AND 16 MiB of
+  compressed Blob bytes. Reuse validated paths on page/filter changes and pin
+  displayed URLs. Page scheduling cancellation does not clear cached ownership.
+  Oversize/all-pinned admission uses page-owned transient URLs, revoked on page
+  leave; never exceed cache bounds or revoke a displayed URL for admission.
+  Prune expiry and unavailable/purged paths against accepted metadata. Explicit
+  refresh, cleanup, full close/replacement/logout/401/dispose clear ownership and
+  reject late reads. No HTTP disk/Web Storage/IndexedDB persistence is added.
+  Preview arrivals do not recompute unrelated whole-set/category/selection totals.
 - The per-tile ⊘ / ↶ button toggles the discard mark (same PUT/DELETE as the
   viewer); clicking the image itself only selects it. Filters:
   item category (from the frozen item id prefix) and 「隐藏已弃置」.
@@ -186,8 +215,9 @@ acceptance; do not issue paid requests for cache verification.
   `saved.grid` controls the detail dialog's visibility, not the grid's lifetime:
   opening/closing detail preserves page, filters, selection, editors, scroll and
   grid-owned preview URLs. Ordinary saved generations and style experiments
-  retain inline detail. Explicit refresh, changed visible paths and full
-  selection teardown still follow the existing invalidation rules.
+  retain inline detail. Explicit refresh and full selection teardown still follow
+  invalidation rules; changed visible paths cancel page workers while preserving
+  eligible selection-owned WebP entries.
 - Render the existing dataset detail in a body-portaled native modal dialog.
   Close/X, Escape and backdrop call `saved.showGrid()`, not `saved.close()`;
   detail images/preload are released independently of grid previews. Guard
@@ -201,8 +231,12 @@ acceptance; do not issue paid requests for cache verification.
   grid after detail navigation/close, but never a replaced selection. Clear
   listeners on full close/reset and unsubscribe with the grid metadata effect.
 - Apply caption/discard events as targeted job/slot field patches, preserving
-  unrelated grid changes. Buffer events while initial metadata is pending so
-  an older read cannot erase an accepted write. Merge accepted reruns with the
+  unrelated grid changes. Replay both detail events and grid-owned caption/
+  discard writes over every progressive metadata batch, so later raw reads
+  cannot erase accepted writes. Do not prune retained selection against a partial
+  refreshed list. Before purge, abort/invalidate the metadata pass and preview
+  work/cache, then start a fresh bounded pass in finally, even after partial
+  failure; stale pages cannot republish removed slots. Merge accepted reruns with the
   initial queue snapshot by run ID, retaining the newer `updated_at` / cursor,
   before deriving pending source counts. Preserve accepted source replacement
   counts until explicit refresh for conservative quick-pick exclusion; the
@@ -228,6 +262,10 @@ acceptance; do not issue paid requests for cache verification.
 | Open/close detail on a filtered later page | Same grid instance, scroll, selection and preview URLs; no grid refetch |
 | Accepted caption/discard after detail closes or changes job | Patch original job in the retained selection only |
 | Accepted write races with initial metadata | Replay targeted patch over accepted metadata |
+| Later pages pending or fail | Keep first batch usable; global actions require complete metadata |
+| A→B→A within WebP budgets | Reuse eligible preview URLs without downloading again |
+| All cache entries pinned / oversized WebP | Page-owned transient URL; no visible URL eviction |
+| Purge while metadata is loading | Invalidate old pass/cache first; fresh pass after mutation settles |
 | Rerun acceptance overlaps initial queue read | Merge by run ID without double counting |
 | Escape in nested reference preview | Close preview, preserve parent detail dialog |
 | Full close/replacement/logout/401/dispose | Unmount grid, revoke owned URLs and reject late handlers |

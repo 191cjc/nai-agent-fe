@@ -26,10 +26,12 @@ from pydantic import (
     model_validator,
 )
 
+from .dataset_recipe_snapshots import DatasetRecipeSnapshot, SnapshotId
 from .db import Database
 from .lane_health import LaneHealth
 from .prompt_comments import compile_prompt_comments
 from .prompt_sections import PromptSections
+from .recipe_engine import MAX_DRAW_RECORDS
 from .recipe_style import StyleEdits as StyleEdits
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -226,6 +228,9 @@ class RecipeRef(BaseModel):
     # A string (not UUID) because run definitions are serialized with python-mode dumps.
     id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     name: str = Field(min_length=1, max_length=100)
+    snapshot_id: SnapshotId | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 class DatasetItem(BaseModel):
     id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9-]*$")
@@ -249,7 +254,7 @@ class DatasetItem(BaseModel):
     # stay byte-identical): what the recipe drew (review filtering), per-item style tag
     # edits applied on top of the run's style (never captioned) and the source recipe.
     draws: list[DatasetDraw] = Field(
-        default_factory=list, max_length=128, exclude_if=lambda value: not value,
+        default_factory=list, max_length=MAX_DRAW_RECORDS, exclude_if=lambda value: not value,
     )
     style_edits: StyleEdits | None = Field(default=None, exclude_if=lambda value: value is None)
     negative_edits: StyleEdits | None = Field(
@@ -509,6 +514,14 @@ class HistoryPage(BaseModel):
     next_offset: int | None
 
 
+@dataclass(frozen=True)
+class ImageMetadata:
+    """The small owned-job projection needed to serve existing image bytes."""
+
+    status: str
+    image_count: int
+
+
 MAX_EXPERIMENT_NAME = 80
 
 
@@ -547,6 +560,8 @@ class ExperimentSummary(BaseModel):
     kind: Literal["style", "dataset"] = "style"
     total: str
     group_count: int
+    # Includes re-runs: freezes one finite metadata pass while a live run grows.
+    member_count: int
     completed_count: int
     image_count: int
     created_at: int
@@ -569,36 +584,51 @@ class ExperimentDetail(BaseModel):
     summary: ExperimentSummary
     items: list[GenerationView]
     next_offset: int | None
+    # Sent only on page zero; full templates never repeat inside individual jobs.
+    recipe_snapshots: list[DatasetRecipeSnapshot] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
 
 
 class ExperimentConflict(Exception):
     """The transaction refused duplicate or inconsistent run metadata."""
 
 
-# Metadata is validated before write, and checked again when reading old/private DBs.
+# Metadata is validated once on write and during explicit historical migration.
+# This SELECT is shared with the migration to preserve the former raw JSON-field
+# semantics (including rowid ordering) without parsing requests during every read.
+EXPERIMENT_MEMBERSHIP_SELECT = """
+SELECT id, user_id, json_extract(settings_json, '$.experiment.id'),
+    json_extract(settings_json, '$.experiment.ordinal'),
+    json_extract(settings_json, '$.experiment.total'), rowid,
+    json_extract(settings_json, '$.experiment.kind'),
+    json_extract(settings_json, '$.experiment.rerun_of'),
+    CASE WHEN json_type(settings_json, '$.reference') = 'object' THEN 1 ELSE 0 END
+FROM generation_jobs
+"""
 # Decimal strings stay strings: SQLite INTEGER/REAL cannot order arbitrary ordinals.
 EXPERIMENT_ROWS = """
 WITH experiment_rows AS (
-    SELECT *, rowid AS row_order, json_extract(settings_json, '$.experiment.id') AS experiment_id,
-        json_extract(settings_json, '$.experiment.ordinal') AS ordinal,
-        json_extract(settings_json, '$.experiment.total') AS total,
-        json_extract(settings_json, '$.experiment.rerun_of') AS rerun_of
-    FROM generation_jobs
-    WHERE user_id = ? AND json_valid(settings_json)
-        AND json_type(settings_json, '$.experiment') = 'object'
-        AND valid_experiment(settings_json) = 1
+    SELECT jobs.*, membership.row_order, membership.experiment_id, membership.ordinal,
+        membership.total, membership.rerun_of, membership.kind AS experiment_kind,
+        membership.has_reference
+    FROM experiment_membership AS membership
+    JOIN generation_jobs AS jobs
+        ON jobs.id = membership.job_id AND jobs.user_id = membership.user_id
+    WHERE membership.user_id = ?
 )
 """
 EXPERIMENT_SUMMARY = """
 SELECT experiment_id AS id,
-    COALESCE(MAX(json_extract(settings_json, '$.experiment.kind')), 'style') AS kind,
+    COALESCE(MAX(experiment_kind), 'style') AS kind,
     total, SUM(CASE WHEN rerun_of IS NULL THEN 1 ELSE 0 END) AS group_count,
+    SUM(COUNT(*)) OVER (PARTITION BY experiment_id) AS member_count,
     SUM(CASE WHEN rerun_of IS NULL AND status IN ('succeeded', 'failed') THEN 1 ELSE 0 END)
         AS completed_count,
     SUM(image_count) AS image_count, MIN(created_at) AS created_at,
     MAX(updated_at) AS updated_at, MAX(names.name) AS name,
-    CASE WHEN MAX(json_extract(settings_json, '$.experiment.kind')) IS NOT 'dataset' THEN NULL
-        WHEN MAX(CASE WHEN json_type(settings_json, '$.reference') = 'object' THEN 1 ELSE 0 END) = 1
+    CASE WHEN MAX(experiment_kind) IS NOT 'dataset' THEN NULL
+        WHEN MAX(has_reference) = 1
         THEN 'character' ELSE 'style' END AS dataset_type,
     -- One pass: the minimum sortable key of eligible rows carries the cover job id.
     -- Ordinals are exact decimal strings of any length: order by (length, text) like
@@ -625,10 +655,6 @@ def _valid_experiment(settings_json: str) -> int:
     return 1
 
 
-def _experiment_connection(connection: sqlite3.Connection) -> None:
-    connection.create_function("valid_experiment", 1, _valid_experiment, deterministic=True)
-
-
 class JobStore:
     def __init__(self, database: Database):
         self.database = database
@@ -649,7 +675,6 @@ class JobStore:
         job_id = str(uuid4())
         now = int(time.time())
         if parameters.experiment is not None and parameters.experiment.rerun_of is not None:
-            _experiment_connection(connection)
             context = parameters.experiment
             # A re-run joins an existing ordinal of the owner's server-owned dataset run.
             source = connection.execute(
@@ -663,7 +688,6 @@ class JobStore:
             if not rerun or source is None:
                 raise ExperimentConflict("Re-run source group not found")
         elif parameters.experiment is not None:
-            _experiment_connection(connection)
             context = parameters.experiment
             server_run = connection.execute(
                 "SELECT 1 FROM style_experiment_runs WHERE user_id = ? AND id = ?",
@@ -687,6 +711,11 @@ class JobStore:
                 parameters.model_dump_json(), parameters.seed, now, now,
             )
         )
+        if parameters.experiment is not None:
+            connection.execute(
+                "INSERT INTO experiment_membership " + EXPERIMENT_MEMBERSHIP_SELECT
+                + " WHERE id = ?", (job_id,),
+            )
         return job_id
 
     def mark_interrupted(self) -> None:
@@ -730,7 +759,6 @@ class JobStore:
         after this commits.
         """
         with self.database.connect(write=True) as connection:
-            _experiment_connection(connection)
             run = connection.execute(
                 "SELECT status FROM style_experiment_runs WHERE user_id = ? AND id = ?",
                 (user_id, run_id),
@@ -771,7 +799,6 @@ class JobStore:
                 (user_id, run_id),
             ).fetchone()
             if known is None:
-                _experiment_connection(connection)
                 known = connection.execute(
                     EXPERIMENT_ROWS
                     + "SELECT 1 FROM experiment_rows WHERE experiment_id = ? LIMIT 1",
@@ -828,9 +855,8 @@ class JobStore:
                 (user_id, experiment_id),
             ).fetchone()
             groups = connection.execute(
-                "SELECT DISTINCT json_extract(settings_json, '$.experiment.kind') AS kind "
-                "FROM generation_jobs WHERE user_id = ? AND json_valid(settings_json) "
-                "AND json_extract(settings_json, '$.experiment.id') = ?",
+                "SELECT DISTINCT kind FROM experiment_membership "
+                "WHERE user_id = ? AND experiment_id = ?",
                 (user_id, experiment_id),
             ).fetchall()
             if run is None and not groups:
@@ -842,11 +868,12 @@ class JobStore:
             rows = connection.execute(
                 "SELECT d.job_id, d.image_index FROM discarded_images AS d "
                 "JOIN generation_jobs AS j ON j.id = d.job_id AND j.user_id = d.user_id "
+                "JOIN experiment_membership AS membership "
+                "ON membership.job_id = j.id AND membership.user_id = j.user_id "
                 "LEFT JOIN purged_images AS p ON p.user_id = d.user_id "
                 "AND p.job_id = d.job_id AND p.image_index = d.image_index "
                 "WHERE d.user_id = ? AND j.status = 'succeeded' "
-                "AND d.image_index < j.image_count AND json_valid(j.settings_json) "
-                "AND json_extract(j.settings_json, '$.experiment.id') = ? "
+                "AND d.image_index < j.image_count AND membership.experiment_id = ? "
                 "AND p.completed_at IS NULL ORDER BY d.job_id, d.image_index",
                 (user_id, experiment_id),
             ).fetchall()
@@ -925,16 +952,11 @@ class JobStore:
             now = int(time.time())
             for job_id, caption in entries:
                 row = connection.execute(
-                    "SELECT settings_json FROM generation_jobs WHERE id = ? AND user_id = ?",
-                    (job_id, user_id),
+                    "SELECT 1 FROM experiment_membership WHERE job_id = ? AND user_id = ? "
+                    "AND experiment_id = ? AND kind = 'dataset'",
+                    (job_id, user_id, experiment_id),
                 ).fetchone()
-                context = (
-                    json.loads(row["settings_json"]).get("experiment")
-                    if row is not None and _valid_experiment(row["settings_json"]) else None
-                )
-                if not context or context.get("kind") != "dataset" or (
-                    str(context.get("id")) != experiment_id
-                ):
+                if row is None:
                     raise _ForeignCaption(job_id)
                 if caption is None:
                     connection.execute(
@@ -1015,6 +1037,15 @@ class JobStore:
             ).fetchone()
         return self._item(row) if row else None
 
+    def image_metadata(self, user_id: str, job_id: str) -> ImageMetadata | None:
+        """Authorize bytes without loading private request or provider snapshots."""
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT status, image_count FROM generation_jobs WHERE id = ? AND user_id = ?",
+                (job_id, user_id),
+            ).fetchone()
+        return ImageMetadata(row["status"], row["image_count"]) if row else None
+
     def list(
         self, user_id: str, *, limit: int, offset: int, manual_only: bool = False,
     ) -> HistoryPage:
@@ -1036,7 +1067,6 @@ class JobStore:
 
     def experiments(self, user_id: str, *, limit: int, offset: int) -> ExperimentPage:
         with self.database.connect() as connection:
-            _experiment_connection(connection)
             rows = connection.execute(
                 EXPERIMENT_ROWS + EXPERIMENT_SUMMARY +
                 " GROUP BY experiment_id, total ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
@@ -1051,7 +1081,6 @@ class JobStore:
         self, user_id: str, experiment_id: str, *, limit: int, offset: int,
     ) -> tuple[ExperimentSummary, list[HistoryItem], int | None] | None:
         with self.database.connect() as connection:
-            _experiment_connection(connection)
             summary = connection.execute(
                 EXPERIMENT_ROWS + EXPERIMENT_SUMMARY +
                 " WHERE experiment_id = ? GROUP BY experiment_id, total",
@@ -1070,10 +1099,24 @@ class JobStore:
             offset + limit if len(rows) > limit else None,
         )
 
+    def recipe_snapshots(self, user_id: str, experiment_id: str) -> list[DatasetRecipeSnapshot]:
+        """Read just the owned catalog, without instantiating all frozen run items."""
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT json_extract(definition_json, '$.recipe_snapshots') AS snapshots "
+                "FROM style_experiment_runs WHERE user_id = ? AND id = ?",
+                (user_id, experiment_id),
+            ).fetchone()
+        if row is None or row[0] is None:
+            return []
+        return [DatasetRecipeSnapshot.model_validate(item) for item in json.loads(row[0])]
+
     def delete(self, user_id: str, job_id: str) -> str | None:
         with self.database.connect(write=True) as connection:
             row = connection.execute(
-                "SELECT status, settings_json FROM generation_jobs WHERE id = ? AND user_id = ?",
+                "SELECT jobs.status, membership.experiment_id FROM generation_jobs AS jobs "
+                "LEFT JOIN experiment_membership AS membership ON membership.job_id = jobs.id "
+                "AND membership.user_id = jobs.user_id WHERE jobs.id = ? AND jobs.user_id = ?",
                 (job_id, user_id),
             ).fetchone()
             if row is None:
@@ -1085,11 +1128,10 @@ class JobStore:
                 return "workflow_in_use"
             if row["status"] in ("queued", "running"):
                 return "active"
-            if _valid_experiment(row["settings_json"]):
-                context_id = json.loads(row["settings_json"])["experiment"]["id"]
+            if row["experiment_id"] is not None:
                 active = connection.execute(
                     "SELECT 1 FROM style_experiment_runs WHERE user_id = ? AND id = ? "
-                    "AND status IN ('running', 'stopping')", (user_id, context_id),
+                    "AND status IN ('running', 'stopping')", (user_id, row["experiment_id"]),
                 ).fetchone()
                 if active:
                     return "experiment_active"

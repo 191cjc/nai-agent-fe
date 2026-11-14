@@ -28,7 +28,7 @@ generated image bytes to it.
   directories or change the process-wide umask.
 - Admin migrations run before API readiness. DB schema lives in the ordered SQL
   files under `migrations/`, from `0001_auth.sql` through
-  `0017_four_view_workflows.sql`, with `PRAGMA user_version` and transactional scripts.
+  `0019_workflow_dataset_modes.sql`, with `PRAGMA user_version` and transactional scripts.
   Store job parameters, effective
   seed, timestamps and outcome, including optional experiment metadata in
   settings_json. Durable compact run/cursor/seed/Stop state uses the schema3 run table; see
@@ -68,6 +68,29 @@ generated image bytes to it.
 - Deploy the API on a trusted, private data volume. Existing parent directory
   modes and Windows ACLs require operator review; these POSIX modes do not
   protect against an attacker who can replace paths inside the directory.
+- Schema18 adds `experiment_membership`, a job-keyed derived scalar projection
+  with owner, raw validated experiment ID/ordinal/total, original job rowid,
+  kind, rerun source and reference-object presence. It contains no prompt,
+  caption, provider request or image bytes. Creation is atomic with job insertion;
+  job deletion cascades. Index owner/experiment/ordinal length/ordinal/row order.
+  Full experiment validation happens once on write and once for legacy backfill,
+  not across history on every list/detail/claim. Preserve raw legacy JSON-field
+  spellings and exact total grouping even where model validation normalizes them.
+- Migration18 SQL intentionally leaves its transaction open. Explicit
+  `Database.migrate()` invokes `_backfill_experiment_membership` using the shared
+  `ExperimentContext` validator, then publishes version18 and commits. SQLite
+  streams the insert/validation; do not materialize full history in Python or
+  commit the version before validated backfill succeeds. Failure rolls back both
+  table/index creation and projection rows; retry starts from the prior schema.
+  Readiness requires the membership columns. API construction/lifespan never
+  migrates or backfills; verification uses synthetic databases only.
+- Schema19 rebuilds only `character_workflow_launches`, making `gpt_run_id` and
+  `novelai_run_id` nullable with at least one nonnull. Copy explicit rowids and
+  every existing column unchanged, including canonical request/snapshot text;
+  preserve `(user_id, workflow_id, id)` primary key and owner/workflow foreign
+  key. Publish version19 in the same transaction. Null means unrequested, not a
+  sentinel/dummy run; deleted requested runs retain their ids. No job/run JSON
+  or image bytes are rewritten. Keep the compatible API after this migration.
 
 ## Validation & Error Matrix
 
@@ -79,6 +102,10 @@ generated image bytes to it.
 | Backup path exists or is a symlink | Reject exclusive creation without overwrite |
 | Backup fails after creating destination | Close connections and remove only that destination |
 | Missing/unsupported schema | Readiness false / reject future schema version |
+| Valid/invalid schema17 experiment contexts | Backfill valid membership only; preserve all frozen jobs |
+| Migration18 backfill fails | Roll back projection and version together; retry safely |
+| Schema18 launch upgrade / failed schema19 rebuild | Preserve every launch value/rowid; rollback version/table/data together on failure |
+| New launch with both branch ids NULL | SQLite CHECK rejects it |
 
 ## Good / Base / Bad Cases
 
@@ -101,6 +128,15 @@ generated image bytes to it.
 - Verify a permissive umask in a subprocess rather than changing pytest's
   global process umask; check WAL/SHM, existing v1 data and mode `0600`
   backups. POSIX-specific assertions should skip on non-POSIX systems.
+- Exercise schema17→18 valid/invalid/malformed context parity, raw legacy field
+  semantics, immutable rowids and huge decimal ordering, failure/retry, atomic
+  creation/cascade and read-time validation counts with synthetic fixtures.
+  A detail page may deserialize returned request models; summary/claim queries
+  must not validate unreturned request/context JSON. Exact scalar aggregates may
+  still scan indexed members; do not claim constant-time totals.
+- Exercise synthetic schema18→19 launch preservation, rowids/order, owner PK/FK,
+  single/null constraints, repeated migration, failure/retry and online backup.
+  Historical migration18 rollback assertions still target their historical version.
 
 ## Wrong vs Correct
 
@@ -109,6 +145,11 @@ generated image bytes to it.
 - Correct: create the DB with exclusive restrictive mode, tighten existing
   DB/WAL/SHM before migration, and use SQLite's online backup API into an
   exclusively created file.
+- Wrong: index a Python validation UDF or use SQL shape checks to approximate
+  valid legacy contexts, then validate all history again on each read.
+- Correct: validate once into the derived projection, use scalar indexed reads,
+  and retain compatible API code after schema18 migration; old writers do not
+  maintain the projection and cannot be a blind rollback target.
 
 ## Four-view workflow preservation (schema17)
 

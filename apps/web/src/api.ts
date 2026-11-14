@@ -1,5 +1,6 @@
+import { isRecipeSnapshotList } from './recipe-snapshots'
 import { isSnapshot, isSnapshotPage, validRequestSections, type PromptSections, type PromptSnapshot, type PromptSnapshotCreate, type PromptSnapshotPage } from './prompt-sections'
-import type { DatasetDraw, Recipe, RecipeSummary, SampleResult, StoredRecipe, StyleEdits } from './recipe'
+import type { DatasetDraw, DatasetRecipeSnapshot, RecipeReference, Recipe, RecipeSummary, SampleResult, StoredRecipe, StyleEdits } from './recipe'
 import { workflowDraftPayload, type WorkflowAdvice, type WorkflowDetail, type WorkflowDraft, type WorkflowLaunch, type WorkflowOperation, type WorkflowPage, type WorkflowPreparation, type WorkflowPreparationResult, type WorkflowRevision, type WorkflowSave, type WorkflowSummary, type WorkflowView } from './character-workflow-types'
 export type { PromptSections, PromptSnapshot, PromptSnapshotCreate, PromptSnapshotEntry, PromptSnapshotSummary, PromptSnapshotPage } from './prompt-sections'
 
@@ -39,7 +40,7 @@ export interface DatasetItem {
   draws?: DatasetDraw[]
   style_edits?: StyleEdits
   negative_edits?: StyleEdits
-  recipe?: { id: string; name: string }
+  recipe?: RecipeReference
 }
 
 export interface RerunEdits {
@@ -209,6 +210,8 @@ export interface ExperimentSummary {
   kind?: ExperimentKind
   total: string
   group_count: number
+  /** All saved member rows, including reruns; freezes a bounded review pass. */
+  member_count?: number
   completed_count: number
   image_count: number
   created_at: number
@@ -230,6 +233,8 @@ export interface ExperimentPage {
 }
 
 export interface ExperimentDetailPage {
+  /** Complete frozen templates; provided only on the first metadata page. */
+  recipe_snapshots?: DatasetRecipeSnapshot[]
   summary: ExperimentSummary
   items: GenerationView[]
   next_offset: number | null
@@ -258,6 +263,8 @@ export interface RerunBatchCreate {
 }
 
 export interface ExperimentRunDefinition {
+  /** Create-only template bodies, stored once; recurring run responses omit them. */
+  recipe_snapshots?: DatasetRecipeSnapshot[]
   id: string
   /** "rerun": a server-side batch of re-runs of one training set's groups. */
   kind?: ExperimentKind | 'rerun'
@@ -397,6 +404,7 @@ function checkedWorkflowDetail(value: WorkflowDetail, id?: string): WorkflowDeta
       return (draft.selected_views[view] == null || workflowUuid(draft.selected_views[view]))
         && (draft.corrections[view] === undefined || typeof draft.corrections[view] === 'string')
     }) || draft.view_mode !== undefined && !['three', 'four'].includes(draft.view_mode)
+    || draft.dataset_mode !== undefined && !['both', 'gpt', 'novelai'].includes(draft.dataset_mode)
     || draft.design_notes !== undefined && (typeof draft.design_notes !== 'string' || draft.design_notes.length > 4000)
     || typeof draft.traits !== 'string' || !Array.isArray(draft.translations) || !draft.preparation
     || !Array.isArray(value.selected_revisions) || !Array.isArray(value.active_revisions)
@@ -419,10 +427,19 @@ function checkedWorkflowOperation<T extends WorkflowAdvice | WorkflowRevision | 
       || !workflowUuid(value.front_reference.id) || !/^[0-9a-f]{64}$/.test(value.front_reference.sha256)))) {
     throw new ApiFailure(0, 'invalid_response', '视图的方向或正面参考信息无效，请重新载入核对。')
   }
-  if ('gpt_run' in value) {
-    if (!workflowUuid(value.gpt_run_id) || !workflowUuid(value.novelai_run_id)) throw new ApiFailure(0, 'invalid_response', '训练集编号无效。')
-    if (value.gpt_run !== null && checkedRun(value.gpt_run).id !== value.gpt_run_id
-      || value.novelai_run !== null && checkedRun(value.novelai_run).id !== value.novelai_run_id) throw new ApiFailure(0, 'invalid_response', '训练集编号不匹配。')
+  return value
+}
+
+function checkedWorkflowLaunch(value: WorkflowLaunch, workflowId: string, operationId?: string): WorkflowLaunch {
+  checkedWorkflowOperation(value, workflowId, operationId)
+  if (!(value.gpt_run_id === null || workflowUuid(value.gpt_run_id))
+    || !(value.novelai_run_id === null || workflowUuid(value.novelai_run_id))
+    || value.gpt_run_id === null && value.novelai_run_id === null) {
+    throw new ApiFailure(0, 'invalid_response', '训练集编号无效。')
+  }
+  if (value.gpt_run !== null && checkedRun(value.gpt_run).id !== value.gpt_run_id
+    || value.novelai_run !== null && checkedRun(value.novelai_run).id !== value.novelai_run_id) {
+    throw new ApiFailure(0, 'invalid_response', '训练集编号不匹配。')
   }
   return value
 }
@@ -523,7 +540,7 @@ export function errorText(error: unknown): string {
       workflow_advice_stale: '这份建议对应先前的视图选择，请使用当前视图的建议或手动确认特征。',
       workflow_preparation_active: '此视图已有排队或执行中的任务，请等待完成。',
       workflow_advice_active: '已有排队或执行中的角色建议，请等待完成。',
-      workflow_configuration_invalid: '请检查并填写两套训练集的内容、画风池和生成设置。',
+      workflow_configuration_invalid: '请检查所选训练集的内容、画风池和生成设置。',
       workflow_reference_in_use: '这张参考图由已保存的工作流保留，暂时不能删除。',
       workflow_generation_in_use: '这张角色视图由已保存的工作流保留，暂时不能清理。',
       reference_not_found: '参考图不存在或已删除，请重新选择。',
@@ -628,6 +645,9 @@ export class WorkspaceApi {
   async experiment(id: string, offset = 0, limit = 1, signal?: AbortSignal): Promise<ExperimentDetailPage> {
     const page = await this.request<ExperimentDetailPage>(`/api/style-experiments/${encodeURIComponent(id)}?offset=${offset}&limit=${limit}`, { signal })
     page.items.forEach(checkedHistoryItem)
+    if (page.recipe_snapshots !== undefined && !isRecipeSnapshotList(page.recipe_snapshots)) {
+      throw new ApiFailure(0, 'invalid_response', '训练集模板快照无效，请刷新重试。')
+    }
     return page
   }
 
@@ -662,6 +682,7 @@ export class WorkspaceApi {
   async createDatasetRun(definition: ExperimentRunDefinition, signal?: AbortSignal): Promise<ExperimentRunState> {
     const body = {
       id: definition.id, parameters: definition.parameters, items: definition.items,
+      ...(definition.recipe_snapshots?.length ? { recipe_snapshots: definition.recipe_snapshots } : {}),
       ...(definition.styles ? { styles: definition.styles } : {}),
       ...(definition.character ? { character: definition.character } : {}),
       ...(definition.name ? { name: definition.name } : {}),
@@ -838,16 +859,17 @@ export class WorkspaceApi {
     return checkedWorkflowOperation(await this.request<WorkflowAdvice>(`/api/character-workflows/${encodeURIComponent(id)}/advice/${encodeURIComponent(operationId)}`, { signal }), id, operationId)
   }
 
-  workflowLaunches(id: string, offset = 0, signal?: AbortSignal): Promise<WorkflowPage<WorkflowLaunch>> {
-    return this.request(`/api/character-workflows/${encodeURIComponent(id)}/launches?limit=20&offset=${offset}`, { signal })
+  async workflowLaunches(id: string, offset = 0, signal?: AbortSignal): Promise<WorkflowPage<WorkflowLaunch>> {
+    const page = await this.request<WorkflowPage<WorkflowLaunch>>(`/api/character-workflows/${encodeURIComponent(id)}/launches?limit=20&offset=${offset}`, { signal })
+    return { ...page, items: page.items.map(item => checkedWorkflowLaunch(item, id)) }
   }
 
   async launchWorkflow(id: string, value: WorkflowOperation, signal?: AbortSignal): Promise<WorkflowLaunch> {
-    return checkedWorkflowOperation(await this.request<WorkflowLaunch>(`/api/character-workflows/${encodeURIComponent(id)}/launches`, { method: 'POST', body: JSON.stringify(value), signal }), id, value.operation_id)
+    return checkedWorkflowLaunch(await this.request<WorkflowLaunch>(`/api/character-workflows/${encodeURIComponent(id)}/launches`, { method: 'POST', body: JSON.stringify(value), signal }), id, value.operation_id)
   }
 
   async workflowLaunch(id: string, operationId: string, signal?: AbortSignal): Promise<WorkflowLaunch> {
-    return checkedWorkflowOperation(await this.request<WorkflowLaunch>(`/api/character-workflows/${encodeURIComponent(id)}/launches/${encodeURIComponent(operationId)}`, { signal }), id, operationId)
+    return checkedWorkflowLaunch(await this.request<WorkflowLaunch>(`/api/character-workflows/${encodeURIComponent(id)}/launches/${encodeURIComponent(operationId)}`, { signal }), id, operationId)
   }
 
   referenceImages(signal?: AbortSignal): Promise<{ items: ReferenceImage[] }> {

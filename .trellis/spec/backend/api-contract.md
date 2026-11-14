@@ -11,7 +11,7 @@ and review how the web app consumes the change.
 - `create_app(settings: Settings, database: Database | None = None, ...) -> FastAPI`
   creates the browser API; schema generation must not connect to a provider
   or create a SQLite database.
-- `GET /api/generations/{job_id}` returns saved parameters and seven-day
+- `GET /api/generations/{job_id}` returns saved parameters and retained
   owner-only image URLs. `POST /api/generations` returns `202` with a job ID.
 - `GenerationView.provider_request: dict[str, Any] | None = None` adds the
   captured MCP `generate_image` arguments to generation and experiment-group
@@ -33,9 +33,15 @@ and review how the web app consumes the change.
   10,000 records.
 - `GenerationRequest.experiment` optionally saves exact group metadata in
   settings_json; /api/style-experiments list/detail pages expose it only to
-  its owner. Images use separate private seven-day files. See
+  its owner. Images use separate private files retained until explicit deletion. See
   [Image Retention](./image-retention-contract.md) for signatures/bounds,
   exact refusal pairs, pagination and storage lifecycle.
+- `ExperimentSummary.member_count: int` counts every valid saved member row,
+  including reruns and historical distinct-total groups with the same experiment
+  identity. Existing `group_count`/`completed_count` retain original-only,
+  exact-total grouping semantics. This additive count freezes a finite metadata
+  traversal; it does not promise a transactional snapshot of offset pages.
+  The web accepts its absence for compatibility and retains a fixed traversal cap.
 - `/api/style-experiment-runs` creates and observes server-owned background
   runs; GET `/active`, GET `/{id}` and POST `/{id}/stop` are owner scoped.
   See [Durable Experiments](./durable-experiment-contract.md) for exact shapes,
@@ -43,6 +49,13 @@ and review how the web app consumes the change.
 - `POST /api/dataset-runs` creates a fixed-style dataset run of the same
   durable kind; reads/Stop use the style run routes. See
   [Dataset Runs and Export](./dataset-run-contract.md).
+- Future recipe dataset creation accepts bounded `recipe_snapshots`, saved once
+  in the immutable run definition; each item's `recipe.snapshot_id` is a compact
+  reference. Only experiment detail `offset=0` returns full snapshots when
+  present; later pages and queue polling omit them. Reads extract the owner/run's
+  snapshot field without hydrating its item list. See
+  [Recipe Snapshots](./dataset-recipe-contract.md#future-template-snapshots-and-image-coverage-2026-11-14)
+  for exact bounds, reference validation, continuation and historical hit counts.
 - `DELETE /api/style-experiments/{experiment_id}/discarded-images` permanently
   cleans discarded images of the current owner dataset. Generation views add
   stable-index purge/pending metadata; restoring a purged index returns 409.
@@ -62,13 +75,16 @@ and review how the web app consumes the change.
   validated prompt_sections metadata while retaining effective provider fields.
   See [Prompt Sections and Snapshots](./prompt-sections-contract.md) for exact
   types, exclusion of hidden text, idempotency, errors and schema4.
-- `/api/character-workflows` provides saved three-view preparation, explicit
-  persisted trait advice and atomic paired GPT/NovelAI dataset acceptance.
+- `/api/character-workflows` provides saved character-view preparation, explicit
+  persisted trait advice and atomic selected-provider GPT/NovelAI dataset acceptance.
+  Saved `dataset_mode` defaults to `both` (omitted canonically), or `gpt`/`novelai`.
+  Launch operation input is unchanged; required nullable branch ids distinguish
+  unrequested branches from deleted requested runs, with at least one id required.
   `/api/character-workflow-references/{revision_id}/image|thumbnail` serves
   retained preparation results only to their owner. Configuration capabilities
   add `novelai_images` and `trait_advice`. See
   [Saved Character LoRA Workflow](./character-workflow-contract.md) for wire
-  shapes, optimistic versions, uncertain-operation reconciliation and schema16.
+  shapes, optimistic versions, uncertain-operation reconciliation and schema19.
 
 ## Contracts
 
@@ -141,7 +157,7 @@ does not. The JSON `ApiError` shape is unchanged.
 ## Good / Base / Bad Cases
 
 - Good: an authenticated owner polls a `202` job, receives parameter-only
-  history, and accesses a private retained image during its seven-day lifetime.
+  history, and accesses a private retained image before explicit deletion.
 - Base: schema generation with fake settings produces no SQLite file and
   no network activity.
 - Good: current/saved image details show complete private workspace inputs

@@ -3,7 +3,7 @@
 ## 1. Scope / Trigger
 
 Use when changing the saved character workflow, preparation generations,
-workflow-origin references, persisted trait advice or paired dataset launch.
+workflow-origin references, persisted trait advice or selected-provider dataset launch.
 This is a private three-stage dataset preparation feature, not GPU LoRA
 training. Standalone dataset creation and general stateless advice retain
 their existing contracts.
@@ -25,7 +25,7 @@ Origin. All reads are private/no-store. Route paths below exclude the web base.
 | `GET/POST .../{id}/advice` | Bounded advice history / explicit `{operation_id, expected_version}` |
 | `GET .../{id}/advice/{operation_id}` | Reconcile persisted advice without a provider call |
 | `GET/POST .../{id}/launches` | Bounded launch history / explicit `{operation_id, expected_version}` |
-| `GET .../{id}/launches/{launch_id}` | Reconcile the original accepted pair |
+| `GET .../{id}/launches/{launch_id}` | Reconcile the original accepted dataset branch(es) |
 | `GET /api/character-workflow-references/{revision_id}/image` or `/thumbnail` | Owner-only retained successful preparation result |
 
 Collections use `{items, next_offset}`, default `limit=20`, bounds 1..100.
@@ -33,6 +33,8 @@ Draft versions are integers. Operation identities are client-generated UUIDs.
 Timestamps use epoch seconds. Migration16 adds owner-scoped workflow, revision,
 advice, launch and media dependency records; migration17 extends revision views
 with `left` and `right`, retaining legacy `side` rows and every existing value.
+Migration19 permits nullable launch branch ids with at least one required,
+preserving all old launch values and explicit rowids.
 Bytes remain outside SQLite.
 
 ## 3. Contracts
@@ -43,7 +45,10 @@ The saved draft contains `source_reference_ids` (0..4 while drafting),
 `view_mode`, `selected_views`, per-view `corrections`, unified `design_notes`
 (up to 4000 characters), editable `traits` and `translations`,
 `traits_reviewed_fingerprint`, preparation image settings, and independent
-`gpt` / `novelai` provider configurations. New browser drafts explicitly use
+`gpt` / `novelai` provider configurations. `dataset_mode` is `both` (default),
+`gpt` or `novelai`; omit the default during canonical serialization so old
+create/save/retry identities remain unchanged. This mode controls only the final
+dataset stage, never preparation, corrections or trait advice. New browser drafts explicitly use
 `view_mode=four`, with required order `front,left,back,right`. Missing mode
 means the existing `three` order `front,side,back`. The default three mode,
 empty notes, absent left/right selections and empty left/right corrections
@@ -171,22 +176,31 @@ remain visible in history. Changing the view set retains text and clears review.
 it requires no provider call. Claimed advice interrupted by restart records
 `outcome_unknown`, without automatic retry.
 
-### Atomic dataset pair
+### Atomic selected-provider datasets
 
-The server builds both dataset definitions from the acknowledged draft. Check
-the coherent selected required views, reviewed traits, both provider configurations,
-NovelAI V4.5 Precise restrictions, provider configuration and two free slots in
-the per-owner ten-unfinished-run limit. Recheck under a write transaction and
-insert both frozen runs plus launch record, or none. Existing schedulers run
-the two lanes independently after commit; queue waits are allowed. GPT freezes
+The server derives the requested branches from the acknowledged draft's saved
+`dataset_mode`; the launch request remains `{operation_id, expected_version}`.
+Check the coherent selected required views and reviewed traits for every mode.
+Validate executable configuration and provider availability only for requested
+branches (including NovelAI V4.5 Precise restrictions when selected). Inactive
+configurations remain saved; their launch-only errors do not block another branch.
+Single mode needs one free slot and both mode needs two in the per-owner
+ten-unfinished-run limit. Recheck under a write transaction and insert every
+requested frozen run, media dependency and launch record, or none. Existing schedulers run
+the selected lanes independently after commit; queue waits are allowed. GPT freezes
 all four selected references in new mode (three in legacy mode); Precise
 rotates the same frozen set one reference per item.
 
 An exact retry with the original operation id and draft version returns the
-original pair even after later draft edits or run progress. Changed id reuse
+original branch ids even after later mode/config edits, provider removal, restart
+or run progress. Replay precedes current version/provider/config validation. Changed id reuse
 conflicts. Uncertain clients reconcile the same identity instead of inventing
 another one. Later workflow edits never alter accepted definitions. A deleted
-completed branch returns a null run in launch history; it is not recreated.
+completed branch retains its nonnull id with a null run in launch history; it is
+not recreated. `WorkflowLaunch.gpt_run_id` and `novelai_run_id` are required nullable
+strings; at least one is nonnull. A null id means that branch was not requested,
+and its run must also be null. Do not add dummy runs or sentinel ids. The database
+enforces `CHECK(gpt_run_id IS NOT NULL OR novelai_run_id IS NOT NULL)`.
 Existing per-run Stop, review, caption edits, discard and export remain owners
 of those actions. Stopping one branch does not stop its sibling.
 
@@ -201,7 +215,13 @@ The dialog provides saved names and three stages, with independent per-view
 history/correction controls, confirmed-front then remaining-view actions,
 unified design notes and an explicit legacy upgrade, explicitly applied
 bilingual advice and separate
-provider content/style/settings editors. Defaults reuse
+provider content/style/settings editors. The final “训练集” stage saves the
+“仅 GPT / 仅 NovelAI / 同时使用” selection, shows only requested editors and gates
+launch only on their configs/capabilities. Switching mode retains both configs
+and does not itself invalidate view/trait review. Action labels reflect one or
+two datasets. History displays requested branches only, preserving the existing
+deleted-run message for nonnull ids with null run state. Browser guards reject
+both-null ids, invalid UUIDs, runs without an id and mismatched run ids. Defaults reuse
 `defaultCharacterStyles('gpt'|'precise')` and the existing 64/86-item libraries.
 
 All API/image access goes through the same-origin `WorkspaceApi`, supporting
@@ -226,10 +246,12 @@ review/export views keep ownership of result actions.
 | Stale draft or changed input with reused operation id | 409; no replacement or new paid attempt |
 | Active preparation for the same view | 409; other views/history remain intact |
 | Linked source/result deletion or purge | 409; dependency remains usable |
-| Fewer than two available unfinished-run slots | 409; neither run inserted |
-| Incomplete/stale required views / blank or unreviewed traits | 422; no pair inserted |
+| Fewer unfinished-run slots than requested branches | 409; no run or launch inserted |
+| Incomplete/stale required views / blank or unreviewed traits | 422; no run or launch inserted |
 | Four-mode dependent preparation without front/notes or mixed front batch | 422 before any paid admission |
-| Invalid content/style/settings or unsupported Precise model | 422 before provider execution |
+| Invalid selected content/style/settings or unsupported selected Precise model | 422 before provider execution |
+| Unselected provider/configuration absent or not launchable | Does not block the selected branch; preserve saved config |
+| Invalid `dataset_mode` | 422 model validation; no draft/launch mutation |
 | Advice application from another selected view set | Reject; preserve current draft and advice history |
 | Missing provider/storage/readiness | 503; no newly accepted paid work |
 | Claimed operation interrupted after possible submission | Terminal `outcome_unknown`; no automatic replay |
@@ -244,6 +266,8 @@ review/export views keep ownership of result actions.
   histories; polling performs no provider call.
 - Good: a lost launch response is reconciled with the original operation id
   after editing the style pool; the original run ids and definitions return.
+- Good: select only NovelAI with retained reviewed views; no GPT dataset provider
+  or executable GPT config is needed. View preparation/corrections still use GPT.
 - Bad: silently select a newly completed revision, overwrite manual text with
   late advice, or independently POST the two datasets from the browser.
 
@@ -255,6 +279,10 @@ offline HTTP boundaries. Never inspect real database/media/export content.
 - Synthetic schema16-to17 migration preserves revision rowids, all columns,
   indexes, foreign keys, queued work, dependency/history links and legacy
   create/preparation retry identities; repeat migration is idempotent.
+- Synthetic schema18-to19 migration preserves explicit launch rowids, every
+  column including canonical request/snapshot text, composite PK and workflow FK;
+  repeated migration is idempotent, single-branch inserts work, both-null fails,
+  and a failed rebuild rolls back schema/version/data atomically.
 - Migration/readiness and save/restore preserve settings, revision selections,
   advice history and run links; stale saves and foreign-owner ids fail safely.
 - Atomic batch/idempotency and per-view active limits; correction affects only
@@ -270,8 +298,13 @@ offline HTTP boundaries. Never inspect real database/media/export content.
   deletion and preparation-result purge fail without deleting private bytes.
 - Advice results stay historical, stale application fails, and explicit manual
   review allows launch without another advice call.
-- Queue/provider/configuration failures create zero runs; accepted launch and
-  retries create exactly two; later edits and missing branches do not recreate.
+- Queue/provider/configuration failures create zero runs/launches; each single
+  mode succeeds with the opposite provider/config absent and takes the last free
+  slot, while paired admission rolls back if two do not fit. Selected invalid
+  inputs fail; inactive executable errors do not block. Retries after mode edits,
+  provider loss, deletion and restart return original ids without recreation.
+- Missing/default-both draft mode has identical legacy canonical JSON; single
+  mode survives save/reopen and does not clear reviewed traits or either config.
 - Synthetic dual-lane execution must show GPT receives the complete frozen
   required view set and Precise receives its single-reference rotation; later draft changes
   cannot change accepted references, traits or styles. Nested editor draws and
@@ -291,7 +324,11 @@ await api.createDataset(novelaiDraft)
 
 Correct: save the workflow draft, await its acknowledged version, then submit
 one workflow launch operation. Reconcile that same identity after uncertainty.
-The backend inserts both frozen definitions in one transaction.
+The backend inserts the requested frozen definition(s) in one transaction.
+
+Wrong: treat every null run as an unrequested branch or rebuild it on retry.
+Correct: derive requested branches from their retained ids; null run with a
+nonnull id means deleted, and original operation replay never creates replacement work.
 
 Wrong: replay every claimed preparation/advice record after restart.
 Correct: resume only unclaimed pending work and preserve uncertain outcomes

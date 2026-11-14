@@ -350,7 +350,7 @@ def test_schema16_upgrade_preserves_legacy_rows_rowids_dependencies_and_retries(
     database.migrate()
     assert database.check_ready()
     with database.connect() as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 17
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 19
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
         for table, expected in before.items():
             observed = [tuple(row) for row in connection.execute(f"SELECT rowid,* FROM {table}")]

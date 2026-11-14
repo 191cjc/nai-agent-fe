@@ -41,6 +41,9 @@ from .recipe_style import (
 RECIPE_VERSION = 1
 MAX_PROMPT = 1000
 MAX_ITEMS = 4000
+# Recipe structure permits at most 400 draws, 40 skips, 100 rule hits and 128
+# style removals plus metadata. Leave room for the manual-edit marker as well.
+MAX_DRAW_RECORDS = 1024
 ID_PATTERN = r"^[a-z0-9][a-z0-9-]*$"
 _ID = re.compile(ID_PATTERN)
 _PLACEHOLDER = re.compile(r"\{([a-z0-9][a-z0-9-]*)\}")
@@ -1103,13 +1106,13 @@ def _record(item: _Item, recipe: DatasetRecipe, region_removed: list[str]) -> li
         records.append({"partition": "-meta", "option": "child", "label": "儿童"})
     for record in records:
         record["label"] = record["label"][:100]
-    return records[:128]
+    return records
 
 class SampleItem(BaseModel):
     id: str
     prompt: str
     shape: Literal["portrait", "square", "landscape"] | None = None
-    draws: list[dict[str, Any]]
+    draws: list[dict[str, Any]] = Field(max_length=MAX_DRAW_RECORDS)
     style_edits: dict[str, list[str]]
     negative_edits: StyleEdits | None = Field(
         default=None, exclude_if=lambda value: value is None or not (value.add or value.remove),

@@ -183,6 +183,14 @@ style drafts start empty. Items come from random recipes; see
 [Random Dataset Recipes](./dataset-recipe-contract.md). Older runs keep their
 category labels in the review grid.
 
+Future recipe-generated runs also freeze full template versions once in
+`definition_json.recipe_snapshots`; per-item `recipe.snapshot_id` references a
+version. Snapshot content participates in retry identity. Queue responses omit
+full templates, continuation carries only the remaining referenced versions,
+and reruns inherit their source reference. The exact bounded wire/read/validation
+contract and zero-hit review semantics belong to
+[Recipe Snapshots](./dataset-recipe-contract.md#future-template-snapshots-and-image-coverage-2026-11-14).
+
 ## Library composition v3 (2026-11-03)
 
 - 156 items, all default-selected: 111 adult female (incl. `angle` 16 and
