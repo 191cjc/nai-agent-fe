@@ -110,3 +110,10 @@ The operator later authorized deployment. The combined source was committed as
 configuration preservation and all retained-file checksums passed. See
 `../11-14-character-workflow-provider-choice/release.md`. Earlier no-deployment
 statements describe the implementation stage; the later release was authorized.
+
+The workflow follow-up was subsequently corrected to retain both original content
+pools for every provider mode. The final combined gate passed1397 backend tests
+and was deployed as `20261114T102556Z-787f7725f887`; earlier image browsing and
+template-hit changes remain intact. See
+`../11-14-character-workflow-provider-choice/correction-release.md` for private
+backup, schema19/count/config and all23141 retained-file preservation results.

@@ -21,6 +21,6 @@
   "children": [],
   "parent": null,
   "relatedFiles": [],
-  "notes": "Operator corrected prior single-pool interpretation and explicitly confirmed two retained training sets, both generated through selected service. Correct code, validate and replace mistaken release under existing redeployment authorization. Preserve historical accepted singles/pairs and privacy; no unrelated cleanup.",
+  "notes": "Corrected operator-confirmed two-content routing validated (1397 backend tests, web56 hashes, deploy42) and deployed as 20261114T102556Z-787f7725f887 from source787f772. Schema19, backup, all20 table counts/config and all23141 protected-file checksums preserved. No active run was stopped. Leave unrelated task and automatic archive/journal untouched.",
   "meta": {}
 }

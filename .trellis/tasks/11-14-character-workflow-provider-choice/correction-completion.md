@@ -55,3 +55,13 @@ At the final live status check the run had processed19/100, with one in-flight
 generation. The operator was asked to choose waiting for completion or explicitly
 stopping remaining generation after in-flight completion. No stop, service switch,
 real migration or new deployment has been performed for this correction yet.
+
+## Subsequently Authorized and Completed Release
+
+The operator then said “可以部署了”. A new status-only check found zero active
+work, so no task stop was needed. Corrected source787f772 was successfully deployed
+as `20261114T102556Z-787f7725f887` for API and web. Schema remains19; private backup,
+all20 table counts/integrity/foreign keys, configuration preservation and all23141
+protected-file checksums passed. HTTP/OpenAPI/static checks passed and private
+scratch was removed. See `correction-release.md`; the pending release notes above
+are historical. No remote push or automatic archival/journal action was performed.
