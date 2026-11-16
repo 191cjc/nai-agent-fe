@@ -254,3 +254,91 @@ must remain identical during production promotion.
 - Correct: prepare/upload the fixed tail independently, verify predecessor
   success without that lock, and inherit the shared lock only across tail launch
   and training.
+
+## Scenario: First-ready role in a fixed queue on a new GPU host
+
+### 1. Scope / Trigger
+
+Use the standalone two-role operation
+`/home/ubuntu/lora-kit/aoqi_training_1115_heilong_bailong` for the approved
+Heilong → Bailong queue on `root@i-2.gpushare.com:50371`. Each role merges its
+two pinned content pools. A new host must not inherit an unrelated old host's
+completed-stage prerequisite. Preserve accepted old operations unchanged.
+The subsequently authorized Bojiaqiu extension uses a separate
+`aoqi_training_1115_bojiaqiu` root. Its plan pins the original two-job operation's
+plan/prepared hashes, ordered jobs and exact final filenames; it uploads after
+Bailong upload, then starts only after verified successful original completion.
+
+### 2. Signatures
+
+- `ops.py init`: create or validate the plan-hash-pinned incremental identity.
+- `ops.py upload --job <fixed-job-name>`: transfer/verify only that selected job.
+- `ops.py start`: reconcile existing acceptance, then submit only if absent.
+- `ops.py acceptance` / `status` / `verify-completion`: metadata-only observation
+  and final artifact validation. There is no weight-download/backup action.
+- Fixed tail `ops.py predecessor`: return waiting, blocked or succeeded from
+  pinned original metadata and actual artifact checks; main polls it without
+  GPU locks, then invokes the reconciled `start` action.
+- `train_command(root, job, base, train_root)`: launch the actual trainer as
+  `[sys.executable, <train-root>/sdxl_train_network.py, *training_args]`.
+
+### 3. Contracts
+
+- Upload Heilong first; after its readiness and environment/base checks succeed,
+  start immediately, then upload Bailong during that detached trainer. Launcher
+  validation uses `verify_prepared(..., check_datasets=False)` for immutable
+  metadata and independently verifies the first ready job's actual files. An
+  absent later dataset must not delay the ready first trainer.
+- After a later job's `waiting_data` wait, revalidate all previous successful
+  artifacts immediately before creating the next actual trainer. A check made
+  only before a long wait leaves an artifact-change gap.
+- Acquire operation and shared GPU locks before acceptance; pass both into the
+  actual trainer. Accelerate 1.15.0's `simple_launcher` uses a second
+  `subprocess.Popen(cmd, env=current_env)` without `pass_fds`; passing descriptors
+  only into `accelerate launch` does not prove the GPU process retains them.
+- For this fixed single-GPU operation, invoke its exact Python child directly
+  with unchanged trainer arguments and equivalent bf16/CPU-thread/dynamo
+  environment (`ACCELERATE_USE_CPU=False`, `ACCELERATE_MIXED_PRECISION=bf16`,
+  `OMP_NUM_THREADS=8`, dynamo backend `NO`, mode `default`, graph/dynamic/regional
+  compilation flags `False`). Do not silently apply this to distributed jobs.
+- `accepted.json` records locally observed acceptance. A lost launch reply
+  requires remote reconciliation; an observed acceptance later disappearing
+  cannot become a fresh submission. Transport failure never proves absence.
+- Private export remains dedicated-program-only; source selection/status and
+  file counts/sizes/timestamps/checksums are the assistant-visible evidence.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required result |
+| --- | --- |
+| Heilong ready; Bailong files absent | Accept/start Heilong without a full-data barrier |
+| First job unready or corrupt | No trainer acceptance |
+| Previous artifact changes during later readiness wait | Fail before next child is created |
+| Controller dies but actual trainer survives | Actual trainer retains both locks |
+| Launch reply is lost | Observe existing acceptance; no blind resubmission |
+| Previously observed acceptance disappears | Block; never treat it as unstarted |
+
+### 5. Good / Base / Bad Cases
+
+- Good: Heilong is training while Bailong still transfers, with readiness and
+  actual trainer/checkpoint timestamps establishing overlap.
+- Base: both datasets are ready; the same controller still runs one at a time.
+- Bad: metadata-only controller verification paired with an all-datasets launcher
+  check, or a lock test that exercises a different process chain from production.
+
+### 6. Tests Required
+
+Use synthetic two-pool/two-role fixtures and real detached fake trainer processes.
+Prove launch succeeds with the later data absent, corruption during readiness
+waiting blocks the next launch, and the production `train_command` path produces
+the actual child PID with expected environment and inherited locks after its
+controller dies. Keep pairing/readiness/receiver exclusion, true exit/fresh
+artifact, fixed-order and lost-response acceptance tests. Live GPU/PID/FD and
+checkpoint metadata remain separate from synthetic test results.
+
+### 7. Wrong vs Correct
+
+- Wrong: assume descriptors survive an external launcher because the controller
+  passed `pass_fds` into its immediate child.
+- Correct: inspect the actual public launcher chain, retain descriptors in the
+  actual GPU trainer and test that exact command path with a surviving child.

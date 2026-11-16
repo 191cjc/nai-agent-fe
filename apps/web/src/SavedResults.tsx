@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
-import { ArrowLeft, ArrowRight, Ban, CheckSquare, Dices, Download, FlaskConical, Images, LayoutGrid, Layers, Pencil, RefreshCw, RotateCcw, Trash2, UserRound, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Ban, CheckSquare, Dices, Download, FlaskConical, FlipHorizontal, Images, LayoutGrid, Layers, Pencil, RefreshCw, RotateCcw, Trash2, UserRound, X } from 'lucide-react'
 import { ApiFailure, errorText, MAX_EXPERIMENT_NAME, type ExperimentRunState, type ExperimentSummary, type RerunEdits, type WorkspaceApi } from './api'
 import { datasetItemEditSummary, datasetItemText } from './dataset-run'
 import { CaptionEditor, DatasetExportPanel, DatasetItemGloss, ReviewGrid } from './dataset-lazy'
@@ -10,7 +10,7 @@ import type { SavedResultsStore } from './saved-results'
 import { ImageSaveButton, ImageSeedButton } from './ImageActions'
 import { preciseLabel } from './character-summary'
 import { ReferenceThumb } from './ReferencePreview'
-import { imagePurged } from './result-images'
+import { imageMirrored, imagePurged } from './result-images'
 
 /** Name shown in confirmations; unnamed sets fall back to kind and creation time. */
 function experimentLabel(experiment: ExperimentSummary): string {
@@ -82,6 +82,7 @@ export const SavedExperimentList = observer(({ saved, api, onView, activeIds = [
       source={{ kind: 'experiments', ids: chosen }} onClose={() => setExportingChosen(false)} /></Suspense>}
     <div className="history-list">{saved.experiments.map(experiment => <article className="history-item saved-experiment-item" key={experiment.id}>
       {experiment.kind === 'dataset' && experiment.cover_job_id && <ExperimentCover api={api} jobId={experiment.cover_job_id}
+        mirrored={experiment.cover_mirrored === true}
         label={experimentLabel(experiment)} onOpen={() => { void saved.openExperiment(experiment.id); onView() }} />}
       <div className="saved-experiment-body">
       {experiment.kind === 'dataset' && <label className="history-select"><input type="checkbox" checked={chosen.includes(experiment.id)} disabled={exportingChosen}
@@ -121,8 +122,8 @@ export const SavedExperimentList = observer(({ saved, api, onView, activeIds = [
 const COVER_BUSY_RETRIES = 3
 
 /** Training-set cover: thumbnail of its first succeeded image; hidden once expired or missing. */
-function ExperimentCover({ api, jobId, label, onOpen }: {
-  api: WorkspaceApi; jobId: string; label: string; onOpen: () => void
+function ExperimentCover({ api, jobId, mirrored, label, onOpen }: {
+  api: WorkspaceApi; jobId: string; mirrored: boolean; label: string; onOpen: () => void
 }) {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
@@ -157,7 +158,7 @@ function ExperimentCover({ api, jobId, label, onOpen }: {
   }, [api, jobId])
   if (failed) return null
   return <button className="experiment-cover" type="button" title="浏览图片" aria-label={`浏览 ${label} 的图片`} onClick={onOpen}>
-    {url ? <img src={url} alt="" /> : <span className="experiment-cover-placeholder" aria-hidden="true" />}
+    {url ? <img src={url} alt="" className={mirrored ? 'image-mirrored' : undefined} /> : <span className="experiment-cover-placeholder" aria-hidden="true" />}
   </button>
 }
 
@@ -288,6 +289,7 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
   const grid = datasetSelection && saved.grid
   const job = saved.job
   const image = saved.image
+  const mirrored = image !== null && job !== null && imageMirrored(job, image.index)
   const context = job?.parameters.experiment
   const isExperiment = selection.kind === 'experiment'
   const isDataset = datasetSelection || context?.kind === 'dataset'
@@ -347,7 +349,7 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
           <button className="icon-button experiment-image-arrow" type="button" title="上一个保存结果" aria-label="上一个保存结果"
             disabled={!saved.canPrevious} onClick={() => move(-1)}><ArrowLeft size={22} aria-hidden="true" /></button>
           <div className="experiment-image-frame" aria-busy={saved.loading || saved.imageLoading}>
-            {image && job ? <><img key={image.url} src={image.url} alt={`${groupLabel}，图像 ${image.index + 1}`} className={saved.currentDiscarded ? 'discarded' : ''} />
+            {image && job ? <><img key={image.url} src={image.url} alt={`${groupLabel}，图像 ${image.index + 1}`} className={[saved.currentDiscarded ? 'discarded' : '', mirrored ? 'image-mirrored' : ''].filter(Boolean).join(' ') || undefined} />
               {saved.currentDiscarded && <span className="discarded-badge" role="status">已弃置 · 导出时不包含</span>}
               <ImageSeedButton seed={job.effective_seed} onUseSeed={onUseSeed} /></>
               : <div className="canvas-placeholder" role="status"><FlaskConical size={32} aria-hidden="true" /><p>{placeholder}</p></div>}
@@ -357,8 +359,13 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
         </div>
         <figcaption className="canvas-caption">
           <span aria-live="polite" aria-atomic="true">{groupLabel}{job && (saved.retainedIndexes.length ? ` · 图像 ${saved.imageIndex + 1} / ${saved.imageSlots}` : ' · 无可用图片')}</span>
-          {image && job && <ImageSaveButton key={image.url} url={image.url} filename={isExperiment ? `style-experiment-${image.filename}` : image.filename}
-            isCurrent={() => canSave() && saved.selection === selection && saved.job?.id === job.id && saved.image?.url === image.url} />}
+          {image && job && <ImageSaveButton key={image.url} url={image.url} filename={isExperiment ? `style-experiment-${image.filename}` : image.filename} mirrored={mirrored}
+            isCurrent={() => canSave() && saved.selection === selection && saved.job?.id === job.id && saved.image?.url === image.url
+              && imageMirrored(saved.job, image.index) === mirrored} />}
+          {saved.canMirror && <button className="text-action" type="button" disabled={saved.mirrorBusy}
+            aria-pressed={mirrored} aria-describedby="saved-mirror-help" onClick={() => void saved.setMirrored(!mirrored)}>
+            {mirrored ? <RotateCcw size={15} aria-hidden="true" /> : <FlipHorizontal size={15} aria-hidden="true" />}
+            {saved.mirrorBusy ? '正在保存...' : mirrored ? '恢复原图' : '水平镜像'}</button>}
           {image && job && <button className="text-action" type="button" disabled={saved.discardBusy}
             aria-pressed={saved.currentDiscarded} onClick={() => void saved.toggleDiscard()}>
             {saved.currentDiscarded ? <RotateCcw size={15} aria-hidden="true" /> : <Ban size={15} aria-hidden="true" />}
@@ -389,6 +396,8 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
       <p className="prompt-hint" id="saved-navigation-help">左右箭头依次切换本组图片和下一个已保存组，聚焦图像区域后可按 ← / →。点击图片右下角种子可填入生成设置；浏览不会启动生成，只有训练集里点「重跑（新种子）」并确认「提交重跑」才会提交一次付费生成，提交前可修改这一张的训练词和画风。</p>
       {(saved.error || saved.imageError) && <p className="alert" role="alert">{saved.error || saved.imageError}</p>}
       {saved.discardError && <p className="alert" role="alert">弃置标记未保存：{saved.discardError}</p>}
+      {saved.canMirror && <p className="prompt-hint" id="saved-mirror-help">{mirrored ? '已水平镜像。' : ''}镜像会保存并应用于训练集导出，原图保留，可随时恢复。训练词不会自动修改，左右方向标签请手动检查。</p>}
+      {saved.mirrorError && <p className="alert" role="alert">镜像修改未保存：{saved.mirrorError}</p>}
       {rerunEdit && job && rerunEdit.jobId === job.id && saved.canRerun && <div className="rerun-batch" role="group" aria-label="重跑设置">
         <p><strong>重跑 1 张</strong>（新随机种子，一次付费生成{image !== null && !saved.currentDiscarded ? '；开始生成时当前图片会被标记弃置，可随时恢复' : ''}）。改过的训练词会成为新图的 caption。会加入服务器队列（和训练集同一队列），满了也只是排队等待，提交后可以关闭页面。</p>
         <label className="field"><span>{rerunEdit.characters.length ? '场景训练词' : '训练词'}</span>

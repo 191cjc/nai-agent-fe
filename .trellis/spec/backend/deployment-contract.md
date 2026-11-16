@@ -159,6 +159,18 @@ Captured provider requests use current schema5; see [Database](./database-guidel
   In a disposable recovery drill, disable/stop copied runs before application
   lifespan; a restored scheduler must never reach real configured providers.
 
+- Remote ComfyUI (schema 21, migration `0021_comfy.sql`) is additive: API-first
+  publication, no change to existing routes. The service needs outbound TCP
+  (the unit sets no address restrictions) and writes only inside
+  `/var/lib/novelai` (`comfy-keys/`, `comfy-images/`). After deployment the
+  operator imports the rented-host key once:
+  `sudo /srv/novelai/current/apps/api/.venv/bin/novelai-admin comfy-import-key
+  /home/ubuntu/.ssh/gpushare_ed25519 --name gpushare --state-dir /var/lib/novelai`.
+  The command prints only id/name/fingerprint. `deploy/redeploy.py` accepts live
+  schemas 3..21 and counts unfinished `comfy_runs` and running
+  `comfy_provision_jobs` as busy work. Back up `comfy-images/` with the
+  other private image directories. See [Remote ComfyUI](./remote-comfyui-contract.md).
+
 ## One-command Redeployment
 
 ### Scope / Trigger

@@ -61,6 +61,11 @@ and review how the web app consumes the change.
   stable-index purge/pending metadata; restoring a purged index returns 409.
   See [Dataset Review and Cleanup](./dataset-review-contract.md) for exact
   aggregate results, partial-failure retry and image-serving gates.
+- `PUT` / `DELETE /api/generations/{job_id}/images/{image_index}/mirror` sets or
+  clears a reversible dataset-only horizontal mirror. Generation details expose
+  `mirrored_images` and experiment summaries expose `cover_mirrored`; original
+  byte routes retain their meaning. See [Dataset Image Editing](./dataset-image-edit-contract.md)
+  for schema20, errors, browser presentation and sanitized export behavior.
 - `POST /api/advice` has a typed suggestion response. A default runner is
   wired only when `NAI_CODEX_API_KEY` is configured. Optional endpoint/model
   settings remain backend-only and do not change the browser schema; see

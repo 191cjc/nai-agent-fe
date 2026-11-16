@@ -2,7 +2,7 @@ import { Suspense, useEffect, useRef, useState, type FormEvent, type KeyboardEve
 import { observer } from 'mobx-react-lite'
 import {
   ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp,
-  Download, FlaskConical, History, Image as ImageIcon, Layers, LogOut, RefreshCw, Search, Send, Settings2,
+  Download, FlaskConical, History, Image as ImageIcon, Layers, LogOut, RefreshCw, Search, Send, Server, Settings2,
   Sparkles, Tags, Trash2, WandSparkles, X,
 } from 'lucide-react'
 import { ApiFailure, errorText } from './api'
@@ -13,12 +13,13 @@ import { effectiveCharacterPrompt, promptTextTargetKey, type PromptTextTarget } 
 import { SectionAssistantButton, SectionAssistantPopover, type AssistantOpening } from './SectionAssistant'
 import { PromptEditor } from './PromptEditor'
 import { StyleExperimentConfig, StyleExperimentProgress } from './StyleExperiment'
-import { CharacterWorkflow, DatasetExportPanel, DatasetRunConfig } from './dataset-lazy'
+import { CharacterWorkflow, ComfyWorkspace, DatasetExportPanel, DatasetRunConfig } from './dataset-lazy'
 import { PromptSummary } from './PromptSummary'
 import { GenerationParameters } from './GenerationParameters'
 import { SavedExperimentList, SavedResultViewer } from './SavedResults'
 import { AccountBalance } from './AccountBalance'
 import { ImageSaveButton, ImageSeedButton } from './ImageActions'
+import { imageMirrored } from './result-images'
 
 const SOURCE_URL = 'https://huggingface.co/spaces/SAkizuki/DanbooruSearch'
 const RESOLUTION_PRESETS = [
@@ -279,6 +280,7 @@ const Result = observer(({ store, hidden }: { store: AppStore; hidden: boolean }
   const selectedPosition = selection.jobId === jobId ? images.findIndex(image => image.index === selection.index) : -1
   const position = selectedPosition >= 0 ? selectedPosition : 0
   const image = images[position]
+  const mirrored = image !== undefined && job !== null && imageMirrored(job, image.index)
   const viewerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -321,7 +323,7 @@ const Result = observer(({ store, hidden }: { store: AppStore; hidden: boolean }
         <button className="icon-button experiment-image-arrow" type="button" title="上一张生成图片" aria-label="上一张生成图片"
           disabled={!image || position === 0} onClick={() => select(position - 1)}><ArrowLeft size={22} aria-hidden="true" /></button>
         <div className="experiment-image-frame" aria-busy={generation.busy || generation.checking || generation.activeId !== null}>
-          {image && job ? <><img key={image.url} src={image.url} alt={`本次生成图像 ${image.index + 1}`} />
+          {image && job ? <><img key={image.url} src={image.url} alt={`本次生成图像 ${image.index + 1}`} className={mirrored ? 'image-mirrored' : undefined} />
             <ImageSeedButton seed={job.effective_seed} onUseSeed={seed => generation.setField('seed', String(seed))} /></>
             : <div className="canvas-placeholder" role="status">
               {generation.experimentRunning ? <FlaskConical size={32} aria-hidden="true" /> : <ImageIcon size={32} aria-hidden="true" />}
@@ -335,16 +337,17 @@ const Result = observer(({ store, hidden }: { store: AppStore; hidden: boolean }
       <figcaption className="canvas-caption">
         <span aria-live="polite" aria-atomic="true">{image && job ? `图像 ${image.index + 1} / ${job.image_count}`
           : job ? `实际种子 ${job.effective_seed}` : '图像画布'}</span>
-        {image && job && !hidden && <ImageSaveButton key={image.url} url={image.url} filename={image.filename}
+        {image && job && !hidden && <ImageSaveButton key={image.url} url={image.url} filename={image.filename} mirrored={mirrored}
           isCurrent={() => store.auth.status === 'ready' && !store.auth.loggingOut && store.savedResults.selection === null
-            && generation.job?.id === job.id && generation.images.some(candidate => candidate.url === image.url)} />}
+            && generation.job?.id === job.id && imageMirrored(generation.job, image.index) === mirrored
+            && generation.images.some(candidate => candidate.url === image.url)} />}
       </figcaption>
     </figure>
     {(job || generation.activeId) && <div className="canvas-metadata">
       {images.length > 1 && <div className="image-selection-strip" role="group" aria-label="选择本次生成图片">
         {images.map(candidate => <button type="button" key={candidate.index} aria-pressed={image?.index === candidate.index}
           aria-label={`查看图像 ${candidate.index + 1}`} className={image?.index === candidate.index ? 'selected' : ''}
-          onClick={() => setSelection({ jobId, index: candidate.index })}><img src={candidate.url} alt="" /><span>{candidate.index + 1}</span></button>)}
+          onClick={() => setSelection({ jobId, index: candidate.index })}><img src={candidate.url} alt="" className={job && imageMirrored(job, candidate.index) ? 'image-mirrored' : undefined} /><span>{candidate.index + 1}</span></button>)}
       </div>}
       {generation.activeId && !job && <p className="prompt-hint">任务 ID：{generation.activeId}</p>}
       <Alert text={generation.imageError} />
@@ -582,7 +585,8 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
     }
   }}>
     <header className="app-header"><div className="brand"><ImageIcon size={21} aria-hidden="true" /><span>NovelAI</span><span className="brand-sub">图像工作台</span></div>
-      <div className="header-actions"><AccountBalance store={store.balance} /><span className="user-label">{store.auth.user?.label}</span>
+      <div className="header-actions"><button className="secondary header-comfy" type="button" aria-haspopup="dialog" onClick={() => void store.comfy.show()}><Server size={15} aria-hidden="true" /> ComfyUI 作图{store.comfy.activeRuns.length ? ` · ${store.comfy.activeRuns.length}` : ''}</button>
+        <AccountBalance store={store.balance} /><span className="user-label">{store.auth.user?.label}</span>
         <button className="icon-button" type="button" title="退出登录" aria-label="退出登录" disabled={store.auth.loggingOut}
           onClick={() => void store.auth.logout()}><LogOut size={19} /></button></div>
     </header>
@@ -632,6 +636,7 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
         <GenerateControls store={store} onOpenSettings={() => openPanel('settings')} />
       </div>
     </main>
+    {store.comfy.open && <Suspense fallback={<div className="workflow-loading" role="status">正在加载 ComfyUI 页面…<button className="secondary" type="button" onClick={store.comfy.close}>关闭</button></div>}><ComfyWorkspace store={store.comfy} /></Suspense>}
     {store.characterWorkflows.open && <Suspense fallback={<div className="workflow-loading" role="status">正在加载角色工作流…<button className="secondary" type="button" onClick={store.characterWorkflows.close}>关闭</button></div>}><CharacterWorkflow app={store} /></Suspense>}
   </div>
 })

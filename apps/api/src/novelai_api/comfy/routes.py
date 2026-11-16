@@ -1,0 +1,310 @@
+"""Authenticated /api/comfy routes; construction performs no storage or network work."""
+
+
+import asyncio
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import Depends, Query, Response
+
+from ..thumbnails import ThumbnailBusy
+from .keys import KeyStore
+from .profiles import (
+    PRESETS,
+    ComfyPresetList,
+    ComfyProfileCreate,
+    ComfyProfileList,
+    ComfyProfileView,
+    ProfileStore,
+)
+from .provision import (
+    ComfyLatestProvisionJob,
+    ComfyProvisionJobView,
+    ComfyProvisionRequest,
+    ProvisionService,
+)
+from .runs import (
+    ComfyRequirementCheck,
+    ComfyRequirementResult,
+    ComfyRunCreate,
+    ComfyRunDetail,
+    ComfyRunPage,
+    RunService,
+)
+from .servers import (
+    ComfyFailure,
+    ComfyHostKeyTrust,
+    ComfyKeyList,
+    ComfyServerCreate,
+    ComfyServerList,
+    ComfyServerUpdate,
+    ComfyServerView,
+    ServerService,
+    key_views,
+)
+from .templates import (
+    ComfyAnalyzeRequest,
+    ComfyRevisionList,
+    ComfyTemplateCreate,
+    ComfyTemplateDetail,
+    ComfyTemplateList,
+    ComfyTemplateUpdate,
+    ComfyWorkflowAnalysis,
+    TemplateStore,
+    analyze,
+)
+
+
+def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles: ProfileStore,
+                          provisioning: ProvisionService, templates: TemplateStore,
+                          runs: RunService, *, require_user, error_model, thumbnails):
+    store = servers.store
+    read_errors = {code: {"model": error_model} for code in (401, 404, 422, 503)}
+    write_errors = {code: {"model": error_model} for code in (401, 403, 404, 409, 422, 503)}
+    remote_errors = {code: {"model": error_model}
+                     for code in (401, 403, 404, 409, 422, 502, 503, 504)}
+
+    @app.get("/api/comfy/keys", response_model=ComfyKeyList,
+             responses={c: {"model": error_model} for c in (401, 422, 503)})
+    def comfy_keys(_user: Annotated[object, Depends(require_user)]):
+        return key_views(keys)
+
+    @app.get("/api/comfy/servers", response_model=ComfyServerList,
+             responses={c: {"model": error_model} for c in (401, 422, 503)})
+    def comfy_servers(user: Annotated[object, Depends(require_user)]):
+        return ComfyServerList(items=store.list(user.id))
+
+    @app.post("/api/comfy/servers", status_code=201, response_model=ComfyServerView,
+              responses={c: {"model": error_model} for c in (401, 403, 409, 422, 503)})
+    async def comfy_server_create(payload: ComfyServerCreate,
+                                  user: Annotated[object, Depends(require_user)]):
+        created = await asyncio.to_thread(store.create, user.id, payload)
+        # Best effort: a scan failure leaves host_key_unknown for an explicit retry.
+        try:
+            return await servers.scan_host_key(user.id, created.id)
+        except ComfyFailure:  # creation already committed; report the saved state
+            return await asyncio.to_thread(store.get, user.id, created.id)
+
+    @app.get("/api/comfy/servers/{server_id}", response_model=ComfyServerView,
+             responses=read_errors)
+    def comfy_server_get(server_id: UUID, user: Annotated[object, Depends(require_user)]):
+        return store.get(user.id, str(server_id))
+
+    @app.put("/api/comfy/servers/{server_id}", response_model=ComfyServerView,
+             responses=write_errors)
+    def comfy_server_update(server_id: UUID, payload: ComfyServerUpdate,
+                            user: Annotated[object, Depends(require_user)]):
+        return store.update(user.id, str(server_id), payload)
+
+    @app.delete("/api/comfy/servers/{server_id}", status_code=204, responses=write_errors)
+    def comfy_server_delete(server_id: UUID, user: Annotated[object, Depends(require_user)]):
+        store.delete(user.id, str(server_id))
+        return Response(status_code=204)
+
+    @app.post("/api/comfy/servers/{server_id}/host-key/scan", response_model=ComfyServerView,
+              responses=remote_errors)
+    async def comfy_host_key_scan(server_id: UUID,
+                                  user: Annotated[object, Depends(require_user)]):
+        return await servers.scan_host_key(user.id, str(server_id))
+
+    @app.post("/api/comfy/servers/{server_id}/host-key/trust", response_model=ComfyServerView,
+              responses=write_errors)
+    def comfy_host_key_trust(server_id: UUID, payload: ComfyHostKeyTrust,
+                             user: Annotated[object, Depends(require_user)]):
+        return store.trust_pending(user.id, str(server_id), payload.fingerprint)
+
+    @app.post("/api/comfy/servers/{server_id}/probe", response_model=ComfyServerView,
+              responses=remote_errors)
+    async def comfy_server_probe(server_id: UUID,
+                                 user: Annotated[object, Depends(require_user)]):
+        return await servers.probe(user.id, str(server_id))
+
+    @app.post("/api/comfy/servers/{server_id}/comfyui/stop", status_code=204,
+              responses=remote_errors)
+    async def comfy_server_stop_comfyui(server_id: UUID,
+                                        user: Annotated[object, Depends(require_user)]):
+        await provisioning.stop_comfyui(user.id, str(server_id))
+        return Response(status_code=204)
+
+    @app.post("/api/comfy/servers/{server_id}/provision", status_code=202,
+              response_model=ComfyProvisionJobView, responses=remote_errors)
+    async def comfy_server_provision(server_id: UUID, payload: ComfyProvisionRequest,
+                                     user: Annotated[object, Depends(require_user)]):
+        return await provisioning.create(user.id, str(server_id), payload)
+
+    @app.get("/api/comfy/servers/{server_id}/provision-jobs/latest",
+             response_model=ComfyLatestProvisionJob, responses=read_errors)
+    def comfy_server_latest_provision(server_id: UUID,
+                                      user: Annotated[object, Depends(require_user)]):
+        return provisioning.latest(user.id, str(server_id))
+
+    @app.get("/api/comfy/provision-jobs/{job_id}", response_model=ComfyProvisionJobView,
+             responses=read_errors)
+    def comfy_provision_get(job_id: UUID, user: Annotated[object, Depends(require_user)]):
+        return provisioning.get(user.id, str(job_id))
+
+    @app.post("/api/comfy/provision-jobs/{job_id}/stop", response_model=ComfyProvisionJobView,
+              responses=write_errors)
+    async def comfy_provision_stop(job_id: UUID,
+                                   user: Annotated[object, Depends(require_user)]):
+        return await provisioning.stop_job(user.id, str(job_id))
+
+    @app.get("/api/comfy/profile-presets", response_model=ComfyPresetList,
+             responses={c: {"model": error_model} for c in (401, 422, 503)})
+    def comfy_profile_presets(_user: Annotated[object, Depends(require_user)]):
+        return ComfyPresetList(items=list(PRESETS))
+
+    @app.get("/api/comfy/profiles", response_model=ComfyProfileList,
+             responses={c: {"model": error_model} for c in (401, 422, 503)})
+    def comfy_profiles(user: Annotated[object, Depends(require_user)]):
+        return ComfyProfileList(items=profiles.list(user.id))
+
+    @app.post("/api/comfy/profiles", status_code=201, response_model=ComfyProfileView,
+              responses={c: {"model": error_model} for c in (401, 403, 409, 422, 503)})
+    def comfy_profile_create(payload: ComfyProfileCreate,
+                             user: Annotated[object, Depends(require_user)]):
+        return profiles.create(user.id, payload)
+
+    @app.get("/api/comfy/profiles/{profile_id}", response_model=ComfyProfileView,
+             responses=read_errors)
+    def comfy_profile_get(profile_id: UUID, user: Annotated[object, Depends(require_user)]):
+        return profiles.get(user.id, str(profile_id))
+
+    @app.put("/api/comfy/profiles/{profile_id}", response_model=ComfyProfileView,
+             responses=write_errors)
+    def comfy_profile_update(profile_id: UUID, payload: ComfyProfileCreate,
+                             user: Annotated[object, Depends(require_user)]):
+        return profiles.update(user.id, str(profile_id), payload)
+
+    @app.delete("/api/comfy/profiles/{profile_id}", status_code=204, responses=write_errors)
+    def comfy_profile_delete(profile_id: UUID, user: Annotated[object, Depends(require_user)]):
+        profiles.delete(user.id, str(profile_id))
+        return Response(status_code=204)
+
+    @app.post("/api/comfy/templates/analyze", response_model=ComfyWorkflowAnalysis,
+              responses={c: {"model": error_model} for c in (401, 403, 422, 503)})
+    def comfy_template_analyze(payload: ComfyAnalyzeRequest,
+                               _user: Annotated[object, Depends(require_user)]):
+        return analyze(payload.workflow)
+
+    @app.get("/api/comfy/templates", response_model=ComfyTemplateList,
+             responses={c: {"model": error_model} for c in (401, 422, 503)})
+    def comfy_templates(user: Annotated[object, Depends(require_user)]):
+        return ComfyTemplateList(items=templates.list(user.id))
+
+    @app.post("/api/comfy/templates", status_code=201, response_model=ComfyTemplateDetail,
+              responses={c: {"model": error_model} for c in (401, 403, 409, 422, 503)})
+    def comfy_template_create(payload: ComfyTemplateCreate,
+                              user: Annotated[object, Depends(require_user)]):
+        return templates.create(user.id, payload)
+
+    @app.get("/api/comfy/templates/{template_id}", response_model=ComfyTemplateDetail,
+             responses=read_errors)
+    def comfy_template_get(template_id: UUID, user: Annotated[object, Depends(require_user)],
+                           revision: int | None = Query(None, ge=1, le=1_000_000)):
+        return templates.get(user.id, str(template_id), revision)
+
+    @app.get("/api/comfy/templates/{template_id}/revisions", response_model=ComfyRevisionList,
+             responses=read_errors)
+    def comfy_template_revisions(template_id: UUID,
+                                 user: Annotated[object, Depends(require_user)]):
+        return ComfyRevisionList(items=templates.revisions(user.id, str(template_id)))
+
+    @app.put("/api/comfy/templates/{template_id}", response_model=ComfyTemplateDetail,
+             responses=write_errors)
+    def comfy_template_update(template_id: UUID, payload: ComfyTemplateUpdate,
+                              user: Annotated[object, Depends(require_user)]):
+        return templates.update(user.id, str(template_id), payload)
+
+    @app.delete("/api/comfy/templates/{template_id}", status_code=204, responses=write_errors)
+    def comfy_template_delete(template_id: UUID,
+                              user: Annotated[object, Depends(require_user)]):
+        templates.delete(user.id, str(template_id))
+        return Response(status_code=204)
+
+    image_responses = {
+        200: {"content": {"image/png": {}, "image/jpeg": {}, "image/webp": {}}},
+        **{code: {"model": error_model} for code in (401, 404, 422, 503)},
+    }
+
+    @app.post("/api/comfy/servers/{server_id}/check", response_model=ComfyRequirementResult,
+              responses=remote_errors)
+    async def comfy_server_check(server_id: UUID, payload: ComfyRequirementCheck,
+                                 user: Annotated[object, Depends(require_user)]):
+        return await runs.check(user.id, str(server_id), payload)
+
+    @app.post("/api/comfy/runs", status_code=202, response_model=ComfyRunDetail,
+              responses={c: {"model": error_model} for c in (401, 403, 404, 409, 422, 503)})
+    async def comfy_run_create(payload: ComfyRunCreate,
+                               user: Annotated[object, Depends(require_user)]):
+        return await runs.create(user.id, payload)
+
+    @app.get("/api/comfy/runs", response_model=ComfyRunPage,
+             responses={c: {"model": error_model} for c in (401, 422, 503)})
+    def comfy_run_list(user: Annotated[object, Depends(require_user)],
+                       limit: int = Query(20, ge=1, le=100),
+                       offset: int = Query(0, ge=0, le=1_000_000)):
+        return runs.store.page(user.id, limit, offset, runs.live)
+
+    @app.get("/api/comfy/runs/{run_id}", response_model=ComfyRunDetail, responses=read_errors)
+    def comfy_run_get(run_id: UUID, user: Annotated[object, Depends(require_user)]):
+        detail = runs.store.get(user.id, str(run_id))
+        live = runs.live(detail.id, detail.server_id)
+        return detail.model_copy(update={key: live.get(key) for key in
+                                         ("phase", "remote_queue_position", "server_error")})
+
+    @app.post("/api/comfy/runs/{run_id}/stop", response_model=ComfyRunDetail,
+              responses=write_errors)
+    async def comfy_run_stop(run_id: UUID, user: Annotated[object, Depends(require_user)]):
+        return await runs.stop_run(user.id, str(run_id))
+
+    @app.delete("/api/comfy/runs/{run_id}", status_code=204, responses=write_errors)
+    def comfy_run_delete(run_id: UUID, user: Annotated[object, Depends(require_user)]):
+        runs.store.delete_run(user.id, str(run_id))
+        runs.images.delete_run(str(run_id))
+        thumbnails.discard_prefix(f"comfy:{run_id}:")
+        return Response(status_code=204)
+
+    def _image_headers(name: str) -> dict[str, str]:
+        return {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+                "Content-Disposition": f'inline; filename="{name}"'}
+
+    @app.get("/api/comfy/images/{image_id}", response_class=Response, responses=image_responses)
+    def comfy_image(image_id: UUID, user: Annotated[object, Depends(require_user)]):
+        row = runs.store.image(user.id, str(image_id))
+        data = runs.images.read(row["run_id"], row["file_name"])
+        if data is None:
+            raise ComfyFailure(404, "comfy_image_not_found", "Image file is unavailable")
+        return Response(data, media_type=row["content_type"],
+                        headers=_image_headers(row["file_name"]))
+
+    @app.get("/api/comfy/images/{image_id}/thumbnail", response_class=Response,
+             responses={200: {"content": {"image/webp": {}}},
+                        **{c: {"model": error_model} for c in (401, 404, 422, 503)}})
+    def comfy_image_thumbnail(image_id: UUID, user: Annotated[object, Depends(require_user)]):
+        row = runs.store.image(user.id, str(image_id))
+        key = f"comfy:{row['run_id']}:{row['id']}"
+        try:
+            data = thumbnails.get_or_render(
+                key, user.id, 0, lambda: runs.images.read(row["run_id"], row["file_name"]),
+                read=lambda: runs.images.thumbnail(row["run_id"], row["file_name"]),
+                write=lambda value: runs.images.put_thumbnail(row["run_id"], row["file_name"],
+                                                              value),
+                formats=("PNG", "JPEG", "WEBP"),
+            )
+        except ThumbnailBusy:
+            raise ComfyFailure(503, "thumbnail_busy", "Previews are busy",
+                               retryable=True) from None
+        except (OSError, ValueError):
+            data = None
+        if data is None:
+            raise ComfyFailure(404, "comfy_image_not_found", "Preview is unavailable")
+        return Response(data, media_type="image/webp",
+                        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+    @app.delete("/api/comfy/images/{image_id}", status_code=204, responses=write_errors)
+    def comfy_image_delete(image_id: UUID, user: Annotated[object, Depends(require_user)]):
+        row = runs.store.delete_image(user.id, str(image_id))
+        runs.images.delete_file(row["run_id"], row["file_name"])
+        thumbnails.discard(f"comfy:{row['run_id']}:{row['id']}")
+        return Response(status_code=204)

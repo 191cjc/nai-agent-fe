@@ -502,6 +502,8 @@ class GenerationView(HistoryItem):
     provider_request: dict[str, Any] | None = None
     # Owner review marks: exports skip these image indexes; files are kept.
     discarded_images: list[int] = Field(default_factory=list)
+    # Reversible training-version edits; original image and thumbnail bytes stay unchanged.
+    mirrored_images: list[int] = Field(default_factory=list)
     # Original indexes remain stable after irreversible cleanup, including pending unlinks.
     purged_images: list[int] = Field(default_factory=list)
     purge_pending_images: list[int] = Field(default_factory=list)
@@ -573,6 +575,7 @@ class ExperimentSummary(BaseModel):
     # Cover: the lowest-ordinal succeeded group whose first image is not discarded (its
     # image may since have expired; clients hide a missing thumbnail).
     cover_job_id: str | None = None
+    cover_mirrored: bool = False
 
 
 class ExperimentPage(BaseModel):
@@ -839,6 +842,64 @@ class JobStore:
                 )
         return True
 
+    def set_mirrored(
+        self, user_id: str, job_id: str, index: int, mirrored: bool,
+    ) -> Literal["ready", "missing", "unsupported", "purged"]:
+        """Persist a training-only edit, serialized with purge intent and job deletion."""
+        with self.database.connect(write=True) as connection:
+            row = connection.execute(
+                "SELECT jobs.status, jobs.image_count, membership.kind "
+                "FROM generation_jobs AS jobs LEFT JOIN experiment_membership AS membership "
+                "ON membership.job_id = jobs.id AND membership.user_id = jobs.user_id "
+                "WHERE jobs.id = ? AND jobs.user_id = ?", (job_id, user_id),
+            ).fetchone()
+            if row is None or row["status"] != "succeeded" or not 0 <= index < row["image_count"]:
+                return "missing"
+            if row["kind"] != "dataset":
+                return "unsupported"
+            if connection.execute(
+                "SELECT 1 FROM purged_images WHERE user_id = ? AND job_id = ? "
+                "AND image_index = ?", (user_id, job_id, index),
+            ).fetchone() is not None:
+                return "purged"
+            if mirrored:
+                connection.execute(
+                    "INSERT OR IGNORE INTO mirrored_images "
+                    "(user_id, job_id, image_index, created_at) VALUES (?, ?, ?, ?)",
+                    (user_id, job_id, index, int(time.time())),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM mirrored_images WHERE user_id = ? AND job_id = ? "
+                    "AND image_index = ?", (user_id, job_id, index),
+                )
+        return "ready"
+
+    def mirrored(self, user_id: str, job_ids: Sequence[str]) -> dict[str, list[int]]:
+        marks: dict[str, list[int]] = {job_id: [] for job_id in job_ids}
+        if not job_ids:
+            return marks
+        with self.database.connect() as connection:
+            for start in range(0, len(job_ids), 500):
+                chunk = list(job_ids[start:start + 500])
+                rows = connection.execute(
+                    "SELECT job_id, image_index FROM mirrored_images WHERE user_id = ? "
+                    f"AND job_id IN ({','.join('?' * len(chunk))}) ORDER BY image_index",
+                    (user_id, *chunk),
+                ).fetchall()
+                for row in rows:
+                    marks[row["job_id"]].append(row["image_index"])
+        return marks
+
+    def _cover_edits(
+        self, user_id: str, summaries: Sequence[ExperimentSummary],
+    ) -> list[ExperimentSummary]:
+        covers = [summary.cover_job_id for summary in summaries if summary.cover_job_id]
+        marks = self.mirrored(user_id, covers)
+        return [summary.model_copy(update={
+            "cover_mirrored": 0 in marks.get(summary.cover_job_id, []),
+        }) for summary in summaries]
+
     def begin_discarded_cleanup(
         self, user_id: str, experiment_id: str,
     ) -> tuple[str, list[tuple[str, int]]] | None:
@@ -1073,7 +1134,9 @@ class JobStore:
                 (user_id, limit + 1, offset),
             ).fetchall()
         return ExperimentPage(
-            items=[ExperimentSummary(**dict(row)) for row in rows[:limit]],
+            items=self._cover_edits(user_id, [
+                ExperimentSummary(**dict(row)) for row in rows[:limit]
+            ]),
             next_offset=offset + limit if len(rows) > limit else None,
         )
 
@@ -1095,7 +1158,8 @@ class JobStore:
                 (user_id, experiment_id, limit + 1, offset),
             ).fetchall()
         return (
-            ExperimentSummary(**dict(summary)), [self._item(row) for row in rows[:limit]],
+            self._cover_edits(user_id, [ExperimentSummary(**dict(summary))])[0],
+            [self._item(row) for row in rows[:limit]],
             offset + limit if len(rows) > limit else None,
         )
 
@@ -1413,15 +1477,17 @@ class GenerationManager:
         ) else "novelai"
 
     def views(self, jobs: Sequence[HistoryItem], user_id: str) -> list[GenerationView]:
-        """Batch the discard and caption lookups for pages instead of one query per job."""
+        """Batch review metadata lookups for pages instead of one query per job."""
         ids = [job.id for job in jobs]
         marks = self.store.discarded(user_id, ids)
+        mirrored = self.store.mirrored(user_id, ids)
         captions = self.store.caption_overrides(user_id, ids)
         purged, pending = self.store.purged(user_id, ids)
         return [
             self.view(
                 job, user_id, discarded=marks[job.id], caption=captions.get(job.id, ""),
                 purged=purged[job.id], purge_pending=pending[job.id],
+                mirrored=mirrored[job.id],
             )
             for job in jobs
         ]
@@ -1430,6 +1496,7 @@ class GenerationManager:
         self, job: HistoryItem, user_id: str, *, discarded: list[int] | None = None,
         caption: str | None = None,
         purged: list[int] | None = None, purge_pending: list[int] | None = None,
+        mirrored: list[int] | None = None,
     ) -> GenerationView:
         # caption: "" = looked up, none set; None = not looked up yet.
         if caption is None:
@@ -1454,6 +1521,9 @@ class GenerationManager:
                 else self.store.discarded(user_id, [job.id])[job.id]
             ),
             caption_override=caption or None,
+            mirrored_images=(
+                mirrored if mirrored is not None else self.store.mirrored(user_id, [job.id])[job.id]
+            ),
             purged_images=purged,
             purge_pending_images=purge_pending,
         )

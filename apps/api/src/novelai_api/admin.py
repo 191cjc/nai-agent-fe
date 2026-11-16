@@ -33,7 +33,22 @@ def main() -> None:
         "--all-users", action="store_true", required=True,
         help="Explicitly delete every user's saved recipes; retain generated datasets",
     )
+    import_key = commands.add_parser(
+        "comfy-import-key", help="Import an SSH private key for remote ComfyUI hosts",
+    )
+    import_key.add_argument("path", type=Path)
+    import_key.add_argument("--name")
+    import_key.add_argument("--state-dir", type=Path,
+                            help="API state directory (default: parent of NAI_SQLITE_PATH)")
+    list_keys = commands.add_parser("comfy-list-keys", help="List imported key fingerprints")
+    list_keys.add_argument("--state-dir", type=Path)
+    remove_key = commands.add_parser("comfy-remove-key", help="Delete an imported key")
+    remove_key.add_argument("key_id")
+    remove_key.add_argument("--state-dir", type=Path)
     arguments = parser.parse_args()
+    if arguments.command.startswith("comfy-"):
+        _comfy_keys(parser, arguments)
+        return
     database = Database(Settings.from_env().sqlite_path)
 
     if arguments.command == "migrate":
@@ -82,6 +97,31 @@ def main() -> None:
         if not revoke_token(database, arguments.token_id):
             parser.error("Token not found or already revoked")
         print("Token revoked")
+
+
+def _comfy_keys(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> None:
+    from .comfy.keys import KEY_DIRECTORY, KeyImportError, KeyStore, key_root
+
+    if arguments.state_dir is not None:
+        state = arguments.state_dir.expanduser().resolve()
+        if not state.is_dir():
+            parser.error("State directory does not exist")
+        keys = KeyStore(state / KEY_DIRECTORY)
+    else:
+        keys = KeyStore(key_root(Settings.from_env().sqlite_path))
+    if arguments.command == "comfy-import-key":
+        try:
+            info = keys.import_key(arguments.path, arguments.name)
+        except (KeyImportError, OSError) as exception:
+            parser.error(f"Cannot import key: {exception}")
+        print(json.dumps({"id": info.id, "name": info.name, "fingerprint": info.fingerprint}))
+    elif arguments.command == "comfy-list-keys":
+        print(json.dumps([{"id": k.id, "name": k.name, "fingerprint": k.fingerprint}
+                          for k in keys.list()], ensure_ascii=False))
+    elif not keys.remove(arguments.key_id):
+        parser.error("Key not found")
+    else:
+        print("Key removed")
 
 
 if __name__ == "__main__":

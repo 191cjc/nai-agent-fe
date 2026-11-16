@@ -28,7 +28,7 @@ generated image bytes to it.
   directories or change the process-wide umask.
 - Admin migrations run before API readiness. DB schema lives in the ordered SQL
   files under `migrations/`, from `0001_auth.sql` through
-  `0019_workflow_dataset_modes.sql`, with `PRAGMA user_version` and transactional scripts.
+  `0020_mirrored_images.sql`, with `PRAGMA user_version` and transactional scripts.
   Store job parameters, effective
   seed, timestamps and outcome, including optional experiment metadata in
   settings_json. Durable compact run/cursor/seed/Stop state uses the schema3 run table; see
@@ -95,6 +95,11 @@ generated image bytes to it.
   nullable ids remain for previously accepted single launches. Never recreate a
   historical missing slot on replay, tighten away valid history or add schema20
   merely to route both source pools through a selected provider.
+
+Schema20 adds reversible owner/job/index mirror marks, registered with the
+explicit migration sequence and readiness probes. Original images and frozen
+generation inputs are unchanged. See [Dataset Image Editing](./dataset-image-edit-contract.md)
+for transaction/purge ordering and synthetic migration/backup assertions.
 
 ## Validation & Error Matrix
 

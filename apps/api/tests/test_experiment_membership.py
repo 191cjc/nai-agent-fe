@@ -28,6 +28,11 @@ def legacy_database(tmp_path: Path) -> Database:
     database = Database(tmp_path / "synthetic.sqlite3")
     database.migrate()
     with database.connect(write=True) as connection:
+        connection.execute("DROP TABLE mirrored_images")
+        for comfy_table in ("comfy_images", "comfy_run_items", "comfy_runs",
+                            "comfy_template_revisions", "comfy_templates", "comfy_provision_jobs",
+                            "comfy_profiles", "comfy_servers"):
+            connection.execute(f"DROP TABLE {comfy_table}")
         connection.execute("DROP TABLE experiment_membership")
         connection.execute("PRAGMA user_version = 17")
         connection.executemany(
@@ -88,7 +93,7 @@ def test_backfill_preserves_valid_legacy_semantics_and_frozen_rows(tmp_path: Pat
     assert not database.check_ready()
     database.migrate()
     with database.connect() as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 19
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 21
         assert [tuple(row) for row in connection.execute(
             "SELECT rowid,* FROM generation_jobs",
         )] == before

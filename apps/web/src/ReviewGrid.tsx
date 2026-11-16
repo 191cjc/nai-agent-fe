@@ -5,7 +5,7 @@ import { CHARACTER_CATEGORIES } from './character-prompts'
 import { translatePrompt } from './prompt-zh'
 import { contentCaption } from './dataset-export'
 import { datasetItemZh } from './PromptGloss'
-import { allImagesPurged, imagePurged, retainedImageIndexes } from './result-images'
+import { allImagesPurged, imageMirrored, imagePurged, retainedImageIndexes, withImageMirror } from './result-images'
 import { ReviewThumbnailCache } from './review-thumbnail-cache'
 import { ReviewDrawPanel } from './ReviewDrawPanel'
 import { ALL_DRAW_SCOPES, countDrawImages, drawChips, drawInventory, drawScope, matchesDraws } from './review-draws'
@@ -162,12 +162,21 @@ function applyReviewChanges(groups: GenerationView[], changes: Iterable<ReviewPa
   return groups.map(group => {
     let updated = group
     for (const change of byJob.get(group.id) ?? []) {
-      if (change.kind === 'caption') updated = { ...updated, caption_override: change.caption }
-      else if (!imagePurged(updated, change.index)) {
-        const marks = new Set(updated.discarded_images ?? [])
-        if (change.discarded) marks.add(change.index)
-        else marks.delete(change.index)
-        updated = { ...updated, discarded_images: [...marks].sort((left, right) => left - right) }
+      switch (change.kind) {
+        case 'caption':
+          updated = { ...updated, caption_override: change.caption }
+          break
+        case 'mirror':
+          updated = withImageMirror(updated, change.index, change.mirrored)
+          break
+        case 'discard': {
+          if (imagePurged(updated, change.index)) break
+          const marks = new Set(updated.discarded_images ?? [])
+          if (change.discarded) marks.add(change.index)
+          else marks.delete(change.index)
+          updated = { ...updated, discarded_images: [...marks].sort((left, right) => left - right) }
+          break
+        }
       }
     }
     return updated
@@ -253,7 +262,7 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
     const pass = metadataPass.current
     if (pass?.pending && !pass.controller.signal.aborted) {
       for (const change of changes) {
-        const key = `${change.kind}:${change.jobId}${change.kind === 'discard' ? `:${change.index}` : ''}`
+        const key = `${change.kind}:${change.jobId}${change.kind === 'caption' ? '' : `:${change.index}`}`
         pass.changes.set(key, change)
       }
     }
@@ -907,14 +916,14 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
           title={zh ? `${prompt}\n${zh}` : prompt} aria-label={`${ordinalLabel(tile.job)}${tile.index !== null ? `，图像 ${tile.index + 1}` : ''}${discarded ? '，已弃置' : ''}，${chosen ? '已选择，点击取消选择' : '点击选择'}`}
           onClick={() => selectKeys([tile.key], !chosen)}>
           {tile.index === null ? <span className="review-grid-empty">{tile.job.status === 'failed' ? '生成失败' : tile.job.status === 'succeeded' ? '图片已过期' : '未完成'}</span>
-            : preview && preview !== 'error' ? <img src={preview} alt="" loading="lazy" />
+            : preview && preview !== 'error' ? <img src={preview} alt="" loading="lazy" className={imageMirrored(tile.job, tile.index) ? 'image-mirrored' : undefined} />
               : <span className="review-grid-empty">{preview === 'error' ? '预览不可用' : '加载中…'}</span>}
           {discarded && <span className="review-grid-mark"><Ban size={18} aria-hidden="true" /> 已弃置</span>}
         </button>
         <button className="icon-button review-grid-check" type="button" aria-pressed={chosen} disabled={batch !== null}
           title={chosen ? '取消选择' : '选择'} aria-label={`${chosen ? '取消选择' : '选择'}${ordinalLabel(tile.job)}${tile.index !== null ? `，图像 ${tile.index + 1}` : ''}`}
           onClick={() => selectKeys([tile.key], !chosen)}>{chosen ? <CheckSquare size={16} aria-hidden="true" /> : <Square size={16} aria-hidden="true" />}</button>
-        <span className="review-grid-label">{ordinalLabel(tile.job)}{tile.job.image_urls.length > 1 && tile.index !== null ? ` · ${tile.index + 1}` : ''}{override ? ' · 训练词已改' : ''}</span>
+        <span className="review-grid-label">{ordinalLabel(tile.job)}{tile.job.image_urls.length > 1 && tile.index !== null ? ` · ${tile.index + 1}` : ''}{override ? ' · 训练词已改' : ''}{tile.index !== null && imageMirrored(tile.job, tile.index) ? ' · 已镜像' : ''}</span>
         {zh && <span className="review-grid-zh" title={`${prompt}\n${zh}`}>{zh}</span>}
         {tile.index !== null && <button className={`icon-button review-grid-discard${discarded ? ' restore' : ''}`} type="button" disabled={busyKeys.has(tile.key)}
           title={discarded ? '恢复（导出时包含）' : '弃置（导出时跳过，可恢复）'} aria-pressed={discarded}

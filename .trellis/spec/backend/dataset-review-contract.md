@@ -155,3 +155,11 @@ const retained = job.image_urls.flatMap((path, index) =>
 ```
 
 The retained index is the original one, not its position in the filtered list.
+
+## Reversible image orientation (schema20)
+
+Saved dataset review also supports a per-image horizontal mirror and restore.
+The [Dataset Image Editing Contract](./dataset-image-edit-contract.md) owns
+mirror metadata/mutations, progressive grid patches, immutable-byte cache reuse,
+cover/current-result presentation, and the shared sanitized Save/ZIP transform.
+Discard/purge eligibility and original index stability still apply to edits.

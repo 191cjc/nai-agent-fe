@@ -2,9 +2,10 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDownToLine } from 'lucide-react'
 import { downloadPng, sanitizedPng } from './png-export'
 
-export function ImageSaveButton({ url, filename, isCurrent }: {
+export function ImageSaveButton({ url, filename, mirrored = false, isCurrent }: {
   url: string
   filename: string
+  mirrored?: boolean
   isCurrent: () => boolean
 }) {
   const pending = useRef<AbortController | null>(null)
@@ -18,7 +19,7 @@ export function ImageSaveButton({ url, filename, isCurrent }: {
       pending.current?.abort()
       pending.current = null
     }
-  }, [url, filename])
+  }, [url, filename, mirrored])
 
   async function save() {
     if (pending.current || !isCurrent()) return
@@ -27,7 +28,7 @@ export function ImageSaveButton({ url, filename, isCurrent }: {
     setSaving(true)
     setError('')
     try {
-      const blob = await sanitizedPng(url, controller.signal)
+      const blob = await sanitizedPng(url, controller.signal, mirrored)
       // Check live store ownership as well as component cleanup, including logout start.
       if (!controller.signal.aborted && isCurrent()) downloadPng(blob, filename)
     } catch {

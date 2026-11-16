@@ -29,7 +29,9 @@ This directory contains guidelines for frontend development. Fill in each file w
 | [Style Experiment Contract](./style-experiment-contract.md) | Exact Cartesian weights, sequential runs, seeds and result ownership | In use |
 | [Viewer Cache Contract](./viewer-cache-contract.md) | Bounded in-page PNG reuse, expiry, metadata and URL lifecycle | In use |
 | [Dataset Review and Cleanup](../backend/dataset-review-contract.md) | Default thumbnails, hidden discards, confirmed current-set purge and cache/export consistency | In use |
+| [Dataset Image Editing](../backend/dataset-image-edit-contract.md) | Reversible per-image horizontal mirror, immutable originals and consistent preview/Save/ZIP orientation | In use |
 | [Random Dataset Recipes](../backend/dataset-recipe-contract.md) | Recipe editor, bulk edits, glosses and review draw filter | In use |
+| [Remote ComfyUI](../backend/remote-comfyui-contract.md) | Lazy full-screen ComfyUI page: servers, profiles, templates, compose and gallery with bounded object-URL cache | In use |
 | [Canvas Layout Contract](./canvas-layout-contract.md) | Main image canvas, collapsible prompt dock and persistent operation controls | In use |
 
 ---

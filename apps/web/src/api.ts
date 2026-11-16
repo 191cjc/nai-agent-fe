@@ -184,6 +184,8 @@ export interface GenerationView extends HistoryItem {
   provider_request: Record<string, unknown> | null
   /** Owner review marks: exports skip these image indexes. */
   discarded_images?: number[]
+  /** Reversible horizontal mirrors of original training-image indexes. */
+  mirrored_images?: number[]
   /** Permanently unavailable original image indexes; original URL slots never shift. */
   purged_images?: number[]
   /** Purged indexes whose physical cleanup needs an explicit retry. */
@@ -222,6 +224,8 @@ export interface ExperimentSummary {
   dataset_type?: 'style' | 'character' | null
   /** First succeeded group whose first image is not discarded; its image may have expired. */
   cover_job_id?: string | null
+  /** Orientation of the cover's original image zero; absent means unedited. */
+  cover_mirrored?: boolean
 }
 
 /** Longest training-set name the server accepts (after whitespace is collapsed). */
@@ -476,6 +480,7 @@ export function errorText(error: unknown): string {
       result_storage_unavailable: '图片保存空间暂不可用，本次未提交生成，请稍后再试或联系管理员。',
       result_storage_error: '图片保存失败，请检查历史记录；请勿自动重新生成。',
       image_purged: '这张图片已永久清理，无法恢复。',
+      mirror_dataset_required: '只能修改训练集中的图片。',
       experiment_conflict: '这组画风实验已经提交或实验信息不一致，请先检查历史记录。',
       experiment_run_active: '已有进行中的画风实验或训练集批跑，请查看其进度或手动停止。',
       gpt_concurrency_too_high: 'GPT 并发数超过了服务器上限（NAI_GPT_IMAGE_CONCURRENCY）。',
@@ -753,6 +758,10 @@ export class WorkspaceApi {
     return this.request(`/api/generations/${encodeURIComponent(jobId)}/images/${index}/discard`, { method: discarded ? 'PUT' : 'DELETE' })
   }
 
+  setImageMirrored(jobId: string, index: number, mirrored: boolean): Promise<void> {
+    return this.request(`/api/generations/${encodeURIComponent(jobId)}/images/${index}/mirror`, { method: mirrored ? 'PUT' : 'DELETE' })
+  }
+
   /** One paid generation: the same training-set group, one sample, a new random seed. */
   /** One paid re-run; optional edits replace this re-run's content prompt (and caption) or style. */
   /** Queue a server-side re-run batch; retrying with the same id returns the same batch. */
@@ -957,6 +966,32 @@ export class WorkspaceApi {
     if (!response.ok) throw new ApiFailure(response.status, 'image_unavailable', 'This result image has expired or is unavailable.')
     const blob = await response.blob()
     if (blob.type !== 'image/webp') throw new ApiFailure(0, 'invalid_image', 'Unexpected image format.')
+    return blob
+  }
+
+  /** JSON calls for the remote ComfyUI page; restricted to its own route prefix. */
+  comfy<T>(path: string, init: RequestInit = {}): Promise<T> {
+    if (!path.startsWith('/api/comfy/') || path.includes('..')) {
+      return Promise.reject(new ApiFailure(0, 'invalid_request_path', 'Invalid ComfyUI path.'))
+    }
+    return this.request<T>(path, init)
+  }
+
+  /** Owner-only bytes of an image collected from a remote ComfyUI host (or its preview). */
+  async comfyImage(path: string, signal?: AbortSignal): Promise<Blob> {
+    if (!/^\/api\/comfy\/images\/[0-9a-f-]{36}(\/thumbnail)?$/.test(path)) {
+      throw new ApiFailure(0, 'invalid_image_path', 'Invalid result image path.')
+    }
+    const version = this.sessionVersion
+    const response = await this.fetcher.call(globalThis, `${this.webBasePath}${path}`, { credentials: 'include', cache: 'no-store', signal })
+    if (response.status === 401) {
+      if (version === this.sessionVersion) this.onUnauthorized()
+      throw new ApiFailure(401, 'session_expired', 'Session expired.')
+    }
+    if (response.status === 503) throw new ApiFailure(503, 'thumbnail_busy', '预览生成繁忙。', true)
+    if (!response.ok) throw new ApiFailure(response.status, 'image_unavailable', 'This result image is unavailable.')
+    const blob = await response.blob()
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(blob.type)) throw new ApiFailure(0, 'invalid_image', 'Unexpected image format.')
     return blob
   }
 

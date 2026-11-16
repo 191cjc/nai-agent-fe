@@ -29,6 +29,15 @@ from .advice import (
 from .auth import current_user, issue_session, revoke_session
 from .character_workflows import WorkflowFailure, WorkflowService, WorkflowStore
 from .codex_advice import CodexAdviceRunner
+from .comfy.images import IMAGE_DIRECTORY, ComfyImageStore
+from .comfy.keys import KeyStore, key_root
+from .comfy.profiles import ProfileStore
+from .comfy.provision import ProvisionService
+from .comfy.routes import register_comfy_routes
+from .comfy.runs import RunService, RunStore
+from .comfy.servers import ComfyFailure, ServerService, ServerStore
+from .comfy.ssh import AsyncsshConnector, RemoteConnector
+from .comfy.templates import TemplateStore
 from .config import Settings
 from .dataset_plan import DatasetRunCreate
 from .dataset_recipes import (
@@ -179,6 +188,7 @@ def create_app(
     advice_runner: AdviceRunner | None = None,
     balance_provider: BalanceProvider | None = None,
     gpt_image_provider: ImageProvider | None = None,
+    comfy_connector: RemoteConnector | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     database = database or Database(settings.sqlite_path)
@@ -215,6 +225,18 @@ def create_app(
             settings.novelai_mcp_url, settings.novelai_mcp_token,
         )
     balance_service = BalanceService(balance_provider)
+    comfy_keys = KeyStore(key_root(database.path))
+    comfy_connector = comfy_connector or AsyncsshConnector(comfy_keys)
+    comfy_servers = ServerService(ServerStore(database, comfy_keys), comfy_connector)
+    comfy_profiles = ProfileStore(database)
+    comfy_provisioning = ProvisionService(
+        database, comfy_servers.store, comfy_profiles, comfy_connector,
+    )
+    comfy_templates = TemplateStore(database)
+    comfy_runs = RunService(
+        database, RunStore(database, comfy_servers.store, comfy_templates), comfy_servers.store,
+        comfy_connector, ComfyImageStore(database.path.parent / IMAGE_DIRECTORY),
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -222,9 +244,13 @@ def create_app(
             manager.start()
             experiments.start()
             workflow_service.start()
+            comfy_provisioning.start()
+            comfy_runs.start()
         try:
             yield
         finally:
+            await comfy_runs.stop()
+            await comfy_provisioning.stop()
             await workflow_service.stop()
             await asyncio.to_thread(experiments.stop)
             await asyncio.to_thread(manager.stop)
@@ -245,6 +271,11 @@ def create_app(
 
     @app.exception_handler(WorkflowFailure)
     async def workflow_error(_request: Request, exception: WorkflowFailure) -> JSONResponse:
+        return error(exception.status, exception.code, exception.message,
+                     retryable=exception.retryable)
+
+    @app.exception_handler(ComfyFailure)
+    async def comfy_error(_request: Request, exception: ComfyFailure) -> JSONResponse:
         return error(exception.status, exception.code, exception.message,
                      retryable=exception.retryable)
 
@@ -1159,6 +1190,52 @@ def create_app(
             return error(409, "image_purged", "This image was permanently deleted")
         return Response(status_code=204)
 
+    def set_image_mirror(user: UserInfo, job_id: str, index: int, mirrored: bool) -> Response:
+        job = own_job(user, job_id)
+        if job.status != "succeeded" or not 0 <= index < job.image_count:
+            return error(404, "not_found", "Image not found")
+        if job.parameters.experiment is None or job.parameters.experiment.kind != "dataset":
+            return error(422, "mirror_dataset_required", "Only training-set images can be mirrored")
+        if manager.store.is_purged(user.id, job_id, index):
+            return error(409, "image_purged", "This image was permanently deleted")
+        info = manager.cache.describe(job_id, user.id)
+        if info is None or index >= info.image_count:
+            return error(404, "not_found", "Image not found")
+        outcome = manager.store.set_mirrored(user.id, job_id, index, mirrored)
+        if outcome == "missing":
+            return error(404, "not_found", "Image not found")
+        if outcome == "unsupported":
+            return error(422, "mirror_dataset_required", "Only training-set images can be mirrored")
+        if outcome == "purged":
+            return error(409, "image_purged", "This image was permanently deleted")
+        return Response(status_code=204)
+
+    @app.put(
+        "/api/generations/{job_id}/images/{image_index}/mirror",
+        status_code=204,
+        responses={
+            401: {"model": ApiError}, 403: {"model": ApiError}, 404: {"model": ApiError},
+            409: {"model": ApiError}, 422: {"model": ApiError}, 503: {"model": ApiError},
+        },
+    )
+    def mirror_image(
+        job_id: str, image_index: int, user: Annotated[UserInfo, Depends(require_user)],
+    ) -> Response:
+        return set_image_mirror(user, job_id, image_index, True)
+
+    @app.delete(
+        "/api/generations/{job_id}/images/{image_index}/mirror",
+        status_code=204,
+        responses={
+            401: {"model": ApiError}, 403: {"model": ApiError}, 404: {"model": ApiError},
+            409: {"model": ApiError}, 422: {"model": ApiError}, 503: {"model": ApiError},
+        },
+    )
+    def restore_image_orientation(
+        job_id: str, image_index: int, user: Annotated[UserInfo, Depends(require_user)],
+    ) -> Response:
+        return set_image_mirror(user, job_id, image_index, False)
+
     @app.post(
         "/api/generations/{job_id}/rerun",
         status_code=202,
@@ -1522,6 +1599,11 @@ def create_app(
         app, workflows, workflow_service, require_user=require_user, error_model=ApiError,
         thumbnails=thumbnails, gpt_model=settings.gpt_image_model,
     )
+    app.state.comfy_provisioning = comfy_provisioning
+    app.state.comfy_runs = comfy_runs
+    register_comfy_routes(app, comfy_keys, comfy_servers, comfy_profiles, comfy_provisioning,
+                          comfy_templates, comfy_runs, require_user=require_user,
+                          error_model=ApiError, thumbnails=thumbnails)
     return app
 
 

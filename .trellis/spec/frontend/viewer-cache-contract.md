@@ -42,6 +42,13 @@ ownership and server retention/scheduling are separate.
   contract; local sanitized Save owns separate temporary export resources and
   never changes or revokes the cache's original URLs.
 
+Dataset mirrors are metadata edits under the
+[Dataset Image Editing Contract](../backend/dataset-image-edit-contract.md).
+Original cached PNG/WebP bytes remain immutable; presentation and sanitized
+Save/ZIP apply the current per-index mirror mark. A Save's orientation belongs
+to its ownership check even when the cached Blob URL is unchanged. Reuse cache
+keys/limits/expiry and reject stale metadata or callbacks after view/session changes.
+
 ## Explicit Experiment Preload
 
 ### Scope / Signatures

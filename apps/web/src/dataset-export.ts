@@ -1,7 +1,7 @@
 import { ApiFailure, type GenerationRequest, type GenerationView, type WorkspaceApi } from './api'
 import { sanitizedPng } from './png-export'
 import { compilePromptComments } from './prompt-weights'
-import { imagePurged } from './result-images'
+import { imageMirrored, imagePurged } from './result-images'
 
 const MAX_ZIP_BYTES = 0xffff_ffff - 64 * 1024 * 1024
 
@@ -213,7 +213,7 @@ export async function buildDatasetZip(
           const source = await api.image(path, signal)
           const url = URL.createObjectURL(source)
           try {
-            png = new Uint8Array(await (await sanitizedPng(url, signal)).arrayBuffer())
+            png = new Uint8Array(await (await sanitizedPng(url, signal, imageMirrored(job, imageIndex))).arrayBuffer())
           } finally {
             URL.revokeObjectURL(url)
           }

@@ -1,0 +1,300 @@
+"""Environment profiles: what a rented host needs (ComfyUI, custom nodes, models, mirrors)."""
+
+from __future__ import annotations
+
+import re
+import time
+import uuid
+from typing import Literal
+from urllib.parse import quote, urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from ..db import Database
+from .servers import ComfyFailure
+
+COMFY_REPO = "https://github.com/Comfy-Org/ComfyUI.git"
+DEFAULT_TORCH_INDEX = "https://download.pytorch.org/whl/cu128"
+DEFAULT_HF_ENDPOINT = "https://hf-mirror.com"
+MODEL_FOLDERS = (
+    "checkpoints", "loras", "vae", "embeddings", "upscale_models", "controlnet", "clip",
+    "clip_vision", "unet", "diffusion_models", "text_encoders",
+)
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$")
+_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
+_HF_SOURCE = re.compile(
+    r"^hf:(?P<repo>[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95})"
+    r"/(?P<path>[A-Za-z0-9][A-Za-z0-9._/+-]{0,299})$"
+)
+_NAME = re.compile(r"^[^\x00-\x1f\x7f]{1,80}$")
+
+
+def https_url(value: str, *, prefix: bool = False) -> str:
+    value = value.strip()
+    parts = urlsplit(value)
+    if (
+        parts.scheme != "https" or not parts.hostname or parts.username or parts.password
+        or len(value) > 1000 or any(ord(char) <= 32 or ord(char) == 127 for char in value)
+        or parts.fragment
+    ):
+        raise ValueError("Must be an https URL without credentials")
+    if prefix and not value.endswith("/"):
+        raise ValueError("Proxy prefix must end with /")
+    return value
+
+
+def _optional_url(value: str | None, *, prefix: bool = False) -> str | None:
+    if value is None or not value.strip():
+        return None
+    return https_url(value, prefix=prefix)
+
+
+class ComfyCustomNode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(max_length=200)
+    git_url: str = Field(max_length=1000)
+    ref: str | None = Field(None, max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        if not _SAFE_NAME.match(value) or value.endswith(".partial"):
+            raise ValueError("Node directory name must be a plain file name")
+        return value
+
+    @field_validator("git_url")
+    @classmethod
+    def _url(cls, value: str) -> str:
+        return https_url(value)
+
+    @field_validator("ref")
+    @classmethod
+    def _ref(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        if not _REF.match(value) or ".." in value:
+            raise ValueError("Ref must be a branch or tag name")
+        return value
+
+
+class ComfyModelFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    folder: Literal[MODEL_FOLDERS]  # type: ignore[valid-type]
+    file_name: str = Field(max_length=200)
+    source: str = Field(max_length=1000, description="hf:<owner>/<repo>/<path> or https URL")
+    sha256: str | None = Field(None, max_length=64)
+    size: int | None = Field(None, ge=1, le=200 * 1024**3)
+
+    @field_validator("file_name")
+    @classmethod
+    def _file(cls, value: str) -> str:
+        if not _SAFE_NAME.match(value) or value.endswith(".part"):
+            raise ValueError("Model file name must be a plain file name")
+        return value
+
+    @field_validator("source")
+    @classmethod
+    def _source(cls, value: str) -> str:
+        value = value.strip()
+        if value.startswith("hf:"):
+            if not _HF_SOURCE.match(value) or ".." in value:
+                raise ValueError("HuggingFace source must be hf:<owner>/<repo>/<path>")
+            return value
+        return https_url(value)
+
+    @field_validator("sha256")
+    @classmethod
+    def _sha(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        value = value.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("sha256 must be 64 hex characters")
+        return value
+
+
+class ComfyProfileDefinition(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    comfyui_ref: str | None = Field(None, max_length=100)
+    # None = the host's own pip config; rental images usually ship a nearby mirror.
+    pip_index_url: str | None = Field(None, max_length=1000)
+    torch_index_url: str = Field(DEFAULT_TORCH_INDEX, max_length=1000)
+    github_proxy: str | None = Field(None, max_length=1000)
+    hf_endpoint: str = Field(DEFAULT_HF_ENDPOINT, max_length=1000)
+    custom_nodes: list[ComfyCustomNode] = Field(default_factory=list, max_length=50)
+    models: list[ComfyModelFile] = Field(default_factory=list, max_length=100)
+
+    @field_validator("comfyui_ref")
+    @classmethod
+    def _ref(cls, value: str | None) -> str | None:
+        return ComfyCustomNode._ref(value)
+
+    @field_validator("pip_index_url")
+    @classmethod
+    def _pip(cls, value: str | None) -> str | None:
+        return _optional_url(value)
+
+    @field_validator("torch_index_url", "hf_endpoint")
+    @classmethod
+    def _required_url(cls, value: str) -> str:
+        return https_url(value).rstrip("/")
+
+    @field_validator("github_proxy")
+    @classmethod
+    def _proxy(cls, value: str | None) -> str | None:
+        return _optional_url(value, prefix=True)
+
+    @model_validator(mode="after")
+    def _unique(self) -> ComfyProfileDefinition:
+        nodes = [node.name for node in self.custom_nodes]
+        models = [(model.folder, model.file_name) for model in self.models]
+        if len(set(nodes)) != len(nodes) or len(set(models)) != len(models):
+            raise ValueError("Custom node names and model files must be unique")
+        return self
+
+    def github(self, url: str) -> str:
+        if self.github_proxy and url.startswith("https://github.com/"):
+            return self.github_proxy + url
+        return url
+
+    def model_url(self, model: ComfyModelFile) -> str:
+        match = _HF_SOURCE.match(model.source)
+        if match is None:
+            return model.source
+        return f"{self.hf_endpoint}/{match['repo']}/resolve/main/{quote(match['path'])}"
+
+
+class ComfyProfileCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(max_length=200)
+    definition: ComfyProfileDefinition
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        value = value.strip()
+        if not _NAME.match(value):
+            raise ValueError("Name must be 1-80 printable characters")
+        return value
+
+
+class ComfyProfileView(ComfyProfileCreate):
+    id: str
+    created_at: int
+    updated_at: int
+
+
+class ComfyProfileList(BaseModel):
+    items: list[ComfyProfileView]
+
+
+class ComfyProfilePreset(BaseModel):
+    key: str
+    name: str
+    description: str
+    definition: ComfyProfileDefinition
+
+
+class ComfyPresetList(BaseModel):
+    items: list[ComfyProfilePreset]
+
+
+NOOBAI_EPS = ComfyModelFile(
+    folder="checkpoints", file_name="NoobAI-XL-v1.1.safetensors",
+    source="hf:Laxhar/noobai-XL-1.1/NoobAI-XL-v1.1.safetensors",
+    sha256="6681e8e4b134c81f16533acedb0d406d7e5e366e1624b4105178c64d00b05d51",
+    size=7105349958,
+)
+NOOBAI_VPRED = ComfyModelFile(
+    folder="checkpoints", file_name="NoobAI-XL-Vpred-v1.0.safetensors",
+    source="hf:Laxhar/noobai-XL-Vpred-1.0/NoobAI-XL-Vpred-v1.0.safetensors",
+    sha256="ea349eeae87ca8d25ba902c93810f7ca83e5c82f920edf12f273af004ae02819",
+    size=7105350110,
+)
+PRESETS = (
+    ComfyProfilePreset(
+        key="noobai-eps-1.1", name="NoobAI-XL eps v1.1",
+        description="默认：与已训练 LoRA 相同的底模（约 7.1 GB，远端从 hf-mirror 下载）",
+        definition=ComfyProfileDefinition(models=[NOOBAI_EPS]),
+    ),
+    ComfyProfilePreset(
+        key="noobai-eps-vpred", name="NoobAI-XL eps v1.1 + V-pred 1.0",
+        description=(
+            "同时准备 V-pred 1.0（再多约 7.1 GB；工作流需 ModelSamplingDiscrete v_prediction）"
+        ),
+        definition=ComfyProfileDefinition(models=[NOOBAI_EPS, NOOBAI_VPRED]),
+    ),
+)
+
+
+class ProfileStore:
+    def __init__(self, database: Database):
+        self._database = database
+
+    @staticmethod
+    def _view(row) -> ComfyProfileView:
+        return ComfyProfileView(
+            id=row["id"], name=row["name"],
+            definition=ComfyProfileDefinition.model_validate_json(row["definition_json"]),
+            created_at=row["created_at"], updated_at=row["updated_at"],
+        )
+
+    def _row(self, connection, user_id: str, profile_id: str):
+        row = connection.execute(
+            "SELECT * FROM comfy_profiles WHERE id = ? AND user_id = ?", (profile_id, user_id),
+        ).fetchone()
+        if row is None:
+            raise ComfyFailure(404, "comfy_profile_not_found", "Profile not found")
+        return row
+
+    def list(self, user_id: str) -> list[ComfyProfileView]:
+        with self._database.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM comfy_profiles WHERE user_id = ? ORDER BY created_at, id",
+                (user_id,),
+            ).fetchall()
+        return [self._view(row) for row in rows]
+
+    def get(self, user_id: str, profile_id: str) -> ComfyProfileView:
+        with self._database.connect() as connection:
+            return self._view(self._row(connection, user_id, profile_id))
+
+    def _name_taken(self, connection, user_id: str, name: str, exclude: str = "") -> None:
+        if connection.execute(
+            "SELECT 1 FROM comfy_profiles WHERE user_id = ? AND name = ? AND id != ?",
+            (user_id, name, exclude),
+        ).fetchone():
+            raise ComfyFailure(409, "comfy_profile_name_taken", "Profile name already used")
+
+    def create(self, user_id: str, payload: ComfyProfileCreate) -> ComfyProfileView:
+        now = int(time.time())
+        profile_id = str(uuid.uuid4())
+        with self._database.connect(write=True) as connection:
+            self._name_taken(connection, user_id, payload.name)
+            connection.execute(
+                "INSERT INTO comfy_profiles (id, user_id, name, definition_json, created_at, "
+                "updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (profile_id, user_id, payload.name, payload.definition.model_dump_json(),
+                 now, now),
+            )
+            return self._view(self._row(connection, user_id, profile_id))
+
+    def update(self, user_id: str, profile_id: str,
+               payload: ComfyProfileCreate) -> ComfyProfileView:
+        with self._database.connect(write=True) as connection:
+            self._row(connection, user_id, profile_id)
+            self._name_taken(connection, user_id, payload.name, profile_id)
+            connection.execute(
+                "UPDATE comfy_profiles SET name = ?, definition_json = ?, updated_at = ? "
+                "WHERE id = ? AND user_id = ?",
+                (payload.name, payload.definition.model_dump_json(), int(time.time()),
+                 profile_id, user_id),
+            )
+            return self._view(self._row(connection, user_id, profile_id))
+
+    def delete(self, user_id: str, profile_id: str) -> None:
+        with self._database.connect(write=True) as connection:
+            self._row(connection, user_id, profile_id)
+            connection.execute(
+                "DELETE FROM comfy_profiles WHERE id = ? AND user_id = ?", (profile_id, user_id),
+            )

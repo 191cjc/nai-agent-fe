@@ -1,6 +1,6 @@
 import { makeAutoObservable, runInAction } from 'mobx'
 import { ApiFailure, errorText, type ExperimentRunState, type ExperimentSummary, type GenerationView, type ImagePurgeResult, type RerunEdits, WorkspaceApi } from './api'
-import { allImagesPurged, imagePurged, retainedImageIndexes } from './result-images'
+import { allImagesPurged, applyImageMirrorUpdates, imageMirrored, imagePurged, retainedImageIndexes, withImageMirror, type ImageMirrorUpdate } from './result-images'
 
 type SavedSelection = { kind: 'generation' | 'experiment'; id: string }
 type PreloadStatus = 'idle' | 'reading' | 'loading' | 'completed' | 'cancelled' | 'capacity' | 'error'
@@ -9,6 +9,7 @@ type PreloadStatus = 'idle' | 'reading' | 'loading' | 'completed' | 'cancelled' 
 export type DatasetReviewChange =
   | { kind: 'caption'; jobId: string; caption: string | null }
   | { kind: 'discard'; jobId: string; index: number; discarded: boolean }
+  | { kind: 'mirror'; jobId: string; index: number; mirrored: boolean }
   | { kind: 'rerun'; jobId: string; run: ExperimentRunState }
 
 interface SavedImage {
@@ -60,6 +61,8 @@ export class SavedResultsStore {
   hideDiscarded = false
   discardBusy = false
   discardError = ''
+  mirrorBusy = false
+  mirrorError = ''
   rerunBusy = false
   rerunError = ''
   rerunMessage = ''
@@ -79,6 +82,8 @@ export class SavedResultsStore {
   private listEpoch = 0
   private viewerEpoch = 0
   private preloadEpoch = 0
+  private mirrorRevision = 0
+  private readonly mirrorUpdates = new Map<string, ImageMirrorUpdate>()
   private requestedImage: number | 'last' = 0
   private listController: AbortController | null = null
   private viewerController: AbortController | null = null
@@ -92,6 +97,7 @@ export class SavedResultsStore {
   constructor(
     private readonly api: WorkspaceApi,
     private readonly onDatasetCleanup: (id: string) => void = () => {},
+    private readonly onImageMirror: (jobId: string, index: number, mirrored: boolean) => void = () => {},
   ) {
     makeAutoObservable<SavedResultsStore, 'reviewListeners'>(this, { reviewListeners: false }, { autoBind: true })
   }
@@ -108,6 +114,7 @@ export class SavedResultsStore {
 
   async loadExperiments(offset = this.listOffset): Promise<void> {
     const epoch = ++this.listEpoch
+    const mirrorRevision = this.mirrorRevision
     this.listController?.abort()
     const controller = new AbortController()
     this.listController = controller
@@ -117,7 +124,7 @@ export class SavedResultsStore {
       const page = await this.api.experiments(offset, 20, controller.signal)
       if (epoch !== this.listEpoch) return
       runInAction(() => {
-        this.experiments = page.items
+        this.experiments = page.items.map(summary => this.applyCoverMirrorUpdates(summary, mirrorRevision))
         this.listOffset = offset
         this.nextListOffset = page.next_offset
         this.listLoaded = true
@@ -331,6 +338,50 @@ export class SavedResultsStore {
     return this.job?.discarded_images?.includes(this.imageIndex) === true
   }
 
+  get currentMirrored(): boolean {
+    return this.job !== null && imageMirrored(this.job, this.imageIndex)
+  }
+
+  get canMirror(): boolean {
+    return this.job?.parameters.experiment?.kind === 'dataset' && this.job.status === 'succeeded'
+      && this.image !== null && !this.currentPurged && !this.loading && !this.imageLoading && !this.purgeBusy
+  }
+
+  private applyCoverMirrorUpdates(summary: ExperimentSummary, since: number): ExperimentSummary {
+    const change = summary.cover_job_id ? this.mirrorUpdates.get(`${summary.cover_job_id}:0`) : undefined
+    return change && change.revision > since ? { ...summary, cover_mirrored: change.mirrored } : summary
+  }
+
+  /** Persist a training-version edit; every cached PNG/WebP remains the original. */
+  async setMirrored(mirrored: boolean): Promise<void> {
+    const job = this.job
+    const selection = this.selection
+    const index = this.imageIndex
+    if (!selection || !job || !this.canMirror || this.mirrorBusy || mirrored === this.currentMirrored) return
+    const epoch = this.viewerEpoch
+    this.mirrorBusy = true
+    this.mirrorError = ''
+    try {
+      await this.api.setImageMirrored(job.id, index, mirrored)
+      if (this.selection !== selection) return
+      runInAction(() => {
+        this.mirrorUpdates.set(`${job.id}:${index}`, { jobId: job.id, index, mirrored, revision: ++this.mirrorRevision })
+        this.onImageMirror(job.id, index, mirrored)
+        this.experiments = this.experiments.map(summary => index === 0 && summary.cover_job_id === job.id
+          ? { ...summary, cover_mirrored: mirrored } : summary)
+        this.notifyReviewChange(selection, { kind: 'mirror', jobId: job.id, index, mirrored })
+        if (index === 0 && this.summary?.cover_job_id === job.id) this.summary = { ...this.summary, cover_mirrored: mirrored }
+        if (this.job?.id === job.id) this.job = withImageMirror(this.job, index, mirrored)
+      })
+    } catch (error) {
+      runInAction(() => {
+        if (epoch === this.viewerEpoch && this.selection === selection) this.mirrorError = errorText(error)
+      })
+    } finally {
+      runInAction(() => { if (this.selection === selection) this.mirrorBusy = false })
+    }
+  }
+
   setHideDiscarded(value: boolean): void {
     this.hideDiscarded = value
   }
@@ -505,11 +556,13 @@ export class SavedResultsStore {
     const selection = this.selection
     if (!selection) return
     const epoch = ++this.viewerEpoch
+    const mirrorRevision = this.mirrorRevision
     this.viewerController?.abort()
     const controller = new AbortController()
     this.viewerController = controller
     this.releaseImage()
     this.discardError = ''
+    this.mirrorError = ''
     this.rerunError = ''
     this.rerunMessage = ''
     this.groupOffset = offset
@@ -539,8 +592,8 @@ export class SavedResultsStore {
       if (epoch !== this.viewerEpoch) return
       if (!job && summary?.kind !== 'dataset') throw new ApiFailure(404, 'not_found', '没有可查看的实验组。')
       runInAction(() => {
-        this.job = job ?? null
-        this.summary = summary
+        this.job = job ? applyImageMirrorUpdates(job, this.mirrorUpdates.values(), mirrorRevision) : null
+        this.summary = summary ? this.applyCoverMirrorUpdates(summary, mirrorRevision) : null
         if (preferGrid) this.grid = summary?.kind === 'dataset'
         this.nextGroupOffset = nextOffset
         const indexes = this.retainedIndexes
@@ -725,12 +778,16 @@ export class SavedResultsStore {
     this.imageError = ''
     this.discardBusy = false
     this.discardError = ''
+    this.mirrorBusy = false
+    this.mirrorError = ''
     this.rerunBusy = false
     this.rerunError = ''
     this.rerunMessage = ''
   }
 
   reset(): void {
+    this.mirrorUpdates.clear()
+    this.mirrorRevision = 0
     this.close()
     this.listEpoch += 1
     this.listController?.abort()

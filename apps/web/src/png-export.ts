@@ -32,7 +32,7 @@ function decodeImage(url: string, signal: AbortSignal): Promise<HTMLImageElement
 }
 
 /** Export local NovelAI pixels at their original size, without PNG text or stealth payloads. */
-export async function sanitizedPng(url: string, signal: AbortSignal): Promise<Blob> {
+export async function sanitizedPng(url: string, signal: AbortSignal, mirrored = false): Promise<Blob> {
   checkCancelled(signal)
   // Decode the viewer-owned Blob URL directly; never fetch provider/server bytes again.
   const image = await decodeImage(url, signal)
@@ -43,6 +43,10 @@ export async function sanitizedPng(url: string, signal: AbortSignal): Promise<Bl
     canvas.height = image.naturalHeight
     const context = canvas.getContext('2d')
     if (!context) throw new Error('Canvas is unavailable.')
+    if (mirrored) {
+      context.translate(canvas.width, 0)
+      context.scale(-1, 1)
+    }
     context.drawImage(image, 0, 0)
     {
       const pixels = context.getImageData(0, 0, canvas.width, canvas.height)

@@ -31,11 +31,14 @@ templates and do not establish project conventions.
 | [Random Dataset Recipes](./dataset-recipe-contract.md) | Stored recipes, deterministic sampler, per-item style edits and draw filters | In use |
 | [Dataset Review and Cleanup](./dataset-review-contract.md) | Thumbnail defaults, current-set permanent purge, stable image indexes and retryable physical cleanup | In use |
 | [Private LoRA Training Operations](./lora-training-contract.md) | Private exports, immutable queues, concurrent uploads, dependent stages, shared GPU locks and verified final backups | In use |
+| [Source-first Dataset Staging](./source-first-dataset-upload-contract.md) | Private recorded-link benchmarks, verified source downloads, local fallback and upload-only readiness | In use |
+| [Merged Style Training](./merged-style-training-contract.md) | Pinned uploaded sources, private remote merge, isolated latent caches and single accepted style trainer | In use |
 | [Private Image Retention](./image-retention-contract.md) | Private disk images until explicit deletion, capacity admission and saved experiments | In use |
 | [Native Character Prompt Contract](./native-character-contract.md) | Structured style/shared/character prompts, native mapping and legacy history | In use |
 | [Individual Hidden Tags](../backend/prompt-comments-contract.md) | Whole-line comments, blur formatting, effective provider projection and frozen syntax compatibility | In use |
 | [Prompt Sections and Snapshots](./prompt-sections-contract.md) | Fixed editor sections, hidden-text projection, private schema4 snapshots and atomic import | In use |
 | [Codex Advice Runtime Contract](./codex-advice-contract.md) | Isolated restricted turns, error mapping and cleanup | In use |
+| [Remote ComfyUI](./remote-comfyui-contract.md) | SSH-pinned rented GPU hosts, idempotent provisioning, API-format templates, no-resubmit runs and private image collection | In use |
 | [Host Deployment Contract](./deployment-contract.md) | Nginx/systemd routes, private storage, secrets and recovery | In use |
 | [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
 

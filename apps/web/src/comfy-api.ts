@@ -1,0 +1,185 @@
+import { ApiFailure, errorText, type WorkspaceApi } from './api'
+
+export interface ComfyKey { id: string; name: string; algorithm: string; fingerprint: string; created_at: number }
+
+export interface ComfyProbe {
+  install_dir: string; os: string | null; gpu_name: string | null; gpu_memory_mib: number | null
+  driver_version: string | null; cuda_version: string | null; python_version: string | null
+  git_available: boolean; disk_free_bytes: number | null
+  comfyui_installed: boolean; comfyui_running: boolean; comfyui_ready: boolean
+}
+
+export interface ComfyServer {
+  id: string; name: string; host: string; port: number; username: string; key_id: string; key_name: string | null
+  install_dir: string | null; comfy_port: number; status: 'host_key_pending' | 'host_key_unknown' | 'ready'
+  host_key_fingerprint: string | null; pending_host_key_fingerprint: string | null
+  probe: ComfyProbe | null; probed_at: number | null; created_at: number; updated_at: number
+}
+
+export interface ComfyServerInput {
+  name: string; host: string; port: number; username: string; key_id: string; install_dir: string | null; comfy_port: number
+}
+
+export const MODEL_FOLDERS = ['checkpoints', 'loras', 'vae', 'embeddings', 'upscale_models', 'controlnet', 'clip',
+  'clip_vision', 'unet', 'diffusion_models', 'text_encoders'] as const
+
+export interface ComfyModelFile { folder: typeof MODEL_FOLDERS[number]; file_name: string; source: string; sha256: string | null; size: number | null }
+export interface ComfyCustomNode { name: string; git_url: string; ref: string | null }
+export interface ComfyProfileDefinition {
+  comfyui_ref: string | null; pip_index_url: string | null; torch_index_url: string; github_proxy: string | null
+  hf_endpoint: string; custom_nodes: ComfyCustomNode[]; models: ComfyModelFile[]
+}
+export interface ComfyProfile { id: string; name: string; definition: ComfyProfileDefinition; created_at: number; updated_at: number }
+export interface ComfyPreset { key: string; name: string; description: string; definition: ComfyProfileDefinition }
+
+export type ProvisionStatus = 'running' | 'succeeded' | 'failed' | 'stopped'
+export interface ComfyProvisionJob {
+  id: string; server_id: string; mode: 'full' | 'start'; profile_name: string | null; status: ProvisionStatus
+  step: string | null; log: string; error_code: string | null; created_at: number; updated_at: number; finished_at: number | null
+}
+
+export type BindingKind = 'text' | 'string' | 'int' | 'float' | 'bool'
+export type BindingRole = 'positive' | 'negative' | 'seed' | 'steps' | 'cfg' | 'sampler' | 'scheduler' | 'denoise'
+  | 'width' | 'height' | 'batch_size' | 'checkpoint' | 'lora' | 'lora_strength' | 'other'
+export interface ComfyBinding { key: string; label: string; role: BindingRole; kind: BindingKind; node_id: string; input: string }
+export type BindingValue = string | number | boolean
+export interface ComfyBoundValue extends ComfyBinding { default: BindingValue }
+export type ComfyWorkflow = Record<string, { class_type: string; inputs: Record<string, unknown>; _meta?: { title?: string } }>
+
+export interface ComfyAnalysis { node_count: number; output_nodes: string[]; bindings: ComfyBoundValue[]; warnings: string[] }
+export interface ComfyTemplateSummary { id: string; name: string; current_revision: number; binding_count: number; created_at: number; updated_at: number }
+export interface ComfyTemplate {
+  id: string; name: string; revision: number; current_revision: number; workflow: ComfyWorkflow
+  bindings: ComfyBoundValue[]; output_nodes: string[]; warnings: string[]; created_at: number; updated_at: number
+}
+
+export type SeedMode = 'random' | 'increment' | 'fixed'
+export type RunStatus = 'running' | 'stopping' | 'completed' | 'stopped' | 'failed'
+export type ItemStatus = 'submitting' | 'running' | 'succeeded' | 'failed' | 'outcome_unknown' | 'stopped'
+export interface ComfyImage { id: string; ordinal: number; index: number; width: number; height: number; content_type: string; url: string; thumbnail_url: string }
+export interface ComfyItem {
+  ordinal: number; status: ItemStatus; seed: string | null; error_code: string | null; error_message: string | null
+  images: ComfyImage[]; started_at: number | null; finished_at: number | null
+}
+export interface ComfyRun {
+  id: string; server_id: string | null; server_name: string; template_id: string; template_name: string; revision: number
+  values: Record<string, BindingValue>; bindings: ComfyBoundValue[]; count: number; seed_mode: SeedMode; base_seed: string | null
+  status: RunStatus; queue_position: number | null; succeeded_count: number; failed_count: number; image_count: number
+  phase: string | null; remote_queue_position: number | null; server_error: string | null
+  error_code: string | null; error_message: string | null; cover_image_id: string | null
+  created_at: number; updated_at: number; finished_at: number | null
+}
+export interface ComfyRunDetail extends ComfyRun { items: ComfyItem[] }
+export interface ComfyRequirementResult { ready: boolean; missing_nodes: string[]; missing_models: string[] }
+
+const json = (value: unknown, method = 'POST'): RequestInit => ({ method, body: JSON.stringify(value) })
+
+export class ComfyApi {
+  constructor(private readonly api: WorkspaceApi) {}
+
+  keys() { return this.api.comfy<{ items: ComfyKey[] }>('/api/comfy/keys').then(page => page.items) }
+  servers() { return this.api.comfy<{ items: ComfyServer[] }>('/api/comfy/servers').then(page => page.items) }
+  createServer(input: ComfyServerInput) { return this.api.comfy<ComfyServer>('/api/comfy/servers', json(input)) }
+  updateServer(id: string, input: ComfyServerInput) { return this.api.comfy<ComfyServer>(`/api/comfy/servers/${id}`, json(input, 'PUT')) }
+  deleteServer(id: string) { return this.api.comfy<void>(`/api/comfy/servers/${id}`, { method: 'DELETE' }) }
+  scanHostKey(id: string) { return this.api.comfy<ComfyServer>(`/api/comfy/servers/${id}/host-key/scan`, { method: 'POST' }) }
+  trustHostKey(id: string, fingerprint: string) { return this.api.comfy<ComfyServer>(`/api/comfy/servers/${id}/host-key/trust`, json({ fingerprint })) }
+  probe(id: string) { return this.api.comfy<ComfyServer>(`/api/comfy/servers/${id}/probe`, { method: 'POST' }) }
+  stopComfy(id: string) { return this.api.comfy<void>(`/api/comfy/servers/${id}/comfyui/stop`, { method: 'POST' }) }
+  provision(id: string, mode: 'full' | 'start', profileId: string | null) {
+    return this.api.comfy<ComfyProvisionJob>(`/api/comfy/servers/${id}/provision`, json({ mode, profile_id: profileId }))
+  }
+  latestProvision(id: string) { return this.api.comfy<{ job: ComfyProvisionJob | null }>(`/api/comfy/servers/${id}/provision-jobs/latest`).then(value => value.job) }
+  provisionJob(id: string) { return this.api.comfy<ComfyProvisionJob>(`/api/comfy/provision-jobs/${id}`) }
+  stopProvision(id: string) { return this.api.comfy<ComfyProvisionJob>(`/api/comfy/provision-jobs/${id}/stop`, { method: 'POST' }) }
+  check(serverId: string, templateId: string, values: Record<string, BindingValue>) {
+    return this.api.comfy<ComfyRequirementResult>(`/api/comfy/servers/${serverId}/check`, json({ template_id: templateId, values }))
+  }
+
+  presets() { return this.api.comfy<{ items: ComfyPreset[] }>('/api/comfy/profile-presets').then(page => page.items) }
+  profiles() { return this.api.comfy<{ items: ComfyProfile[] }>('/api/comfy/profiles').then(page => page.items) }
+  createProfile(name: string, definition: ComfyProfileDefinition) { return this.api.comfy<ComfyProfile>('/api/comfy/profiles', json({ name, definition })) }
+  updateProfile(id: string, name: string, definition: ComfyProfileDefinition) {
+    return this.api.comfy<ComfyProfile>(`/api/comfy/profiles/${id}`, json({ name, definition }, 'PUT'))
+  }
+  deleteProfile(id: string) { return this.api.comfy<void>(`/api/comfy/profiles/${id}`, { method: 'DELETE' }) }
+
+  analyze(workflow: unknown) { return this.api.comfy<ComfyAnalysis>('/api/comfy/templates/analyze', json({ workflow })) }
+  templates() { return this.api.comfy<{ items: ComfyTemplateSummary[] }>('/api/comfy/templates').then(page => page.items) }
+  template(id: string) { return this.api.comfy<ComfyTemplate>(`/api/comfy/templates/${id}`) }
+  createTemplate(name: string, workflow: unknown, bindings: ComfyBinding[] | null) {
+    return this.api.comfy<ComfyTemplate>('/api/comfy/templates', json({ name, workflow, bindings }))
+  }
+  updateTemplate(id: string, name: string, bindings: ComfyBinding[] | null, workflow?: unknown) {
+    return this.api.comfy<ComfyTemplate>(`/api/comfy/templates/${id}`, json({ name, ...(bindings ? { bindings } : {}), ...(workflow ? { workflow } : {}) }, 'PUT'))
+  }
+  deleteTemplate(id: string) { return this.api.comfy<void>(`/api/comfy/templates/${id}`, { method: 'DELETE' }) }
+
+  createRun(body: { id: string; server_id: string; template_id: string; values: Record<string, BindingValue>; count: number; seed_mode: SeedMode }) {
+    return this.api.comfy<ComfyRunDetail>('/api/comfy/runs', json(body))
+  }
+  runs(offset = 0, limit = 20) { return this.api.comfy<{ items: ComfyRun[]; next_offset: number | null }>(`/api/comfy/runs?limit=${limit}&offset=${offset}`) }
+  run(id: string) { return this.api.comfy<ComfyRunDetail>(`/api/comfy/runs/${id}`) }
+  stopRun(id: string) { return this.api.comfy<ComfyRunDetail>(`/api/comfy/runs/${id}/stop`, { method: 'POST' }) }
+  deleteRun(id: string) { return this.api.comfy<void>(`/api/comfy/runs/${id}`, { method: 'DELETE' }) }
+  deleteImage(id: string) { return this.api.comfy<void>(`/api/comfy/images/${id}`, { method: 'DELETE' }) }
+  image(path: string, signal?: AbortSignal) { return this.api.comfyImage(path, signal) }
+}
+
+const MESSAGES: Record<string, string> = {
+  ssh_key_missing: '所选 SSH 密钥不存在，请先在服务器上执行 novelai-admin comfy-import-key 导入。',
+  ssh_unreachable: '无法通过 SSH 连接服务器，请检查地址、端口和服务器是否开机。',
+  ssh_auth_failed: '服务器拒绝了这把密钥，请确认公钥已加入 authorized_keys。',
+  ssh_host_key_mismatch: '服务器主机密钥与已信任的不一致（可能已重装或被冒充）。确认后请重新扫描并信任。',
+  ssh_host_key_unpinned: '请先确认并信任服务器主机密钥。',
+  ssh_upload_failed: '文件上传失败。',
+  remote_timeout: '远端命令超时。',
+  comfy_unreachable: 'ComfyUI 未响应，请先在服务器页初始化或启动 ComfyUI。',
+  comfy_timeout: 'ComfyUI 请求超时。',
+  comfy_bad_response: 'ComfyUI 响应异常。',
+  comfy_probe_failed: '服务器检测失败。',
+  comfy_server_not_found: '服务器不存在。',
+  comfy_server_name_taken: '服务器名称已被使用。',
+  comfy_server_changed: '服务器信息已变化，请刷新后重试。',
+  comfy_server_busy: '服务器正在初始化或仍有未完成的作图任务。',
+  comfy_profile_not_found: '环境配置不存在。',
+  comfy_profile_name_taken: '环境配置名称已被使用。',
+  comfy_profile_required: '请选择环境配置。',
+  comfy_provision_active: '这台服务器正在初始化，请等待完成或停止。',
+  comfy_provision_not_found: '初始化记录不存在。',
+  comfy_workflow_ui_format: '这是 ComfyUI 普通保存格式。请在 ComfyUI 中使用「导出 (API)」并上传导出的文件。',
+  comfy_workflow_invalid: '工作流 JSON 无效。',
+  comfy_binding_invalid: '参数绑定无效，请检查节点与输入。',
+  comfy_template_not_found: '工作流不存在。',
+  comfy_template_name_taken: '工作流名称已被使用。',
+  comfy_value_invalid: '参数值无效。',
+  comfy_run_not_found: '作图任务不存在。',
+  comfy_run_conflict: '任务编号冲突，请刷新后重新提交。',
+  comfy_run_queue_full: '未完成的作图任务过多（上限 20），请等待或停止一些。',
+  comfy_run_active: '任务仍在进行，请先停止。',
+  comfy_image_not_found: '图片不存在或已删除。',
+}
+
+export function comfyErrorText(error: unknown): string {
+  if (error instanceof ApiFailure && MESSAGES[error.code]) return MESSAGES[error.code]
+  if (error instanceof ApiFailure && error.code === 'validation_error') return '输入不符合要求，请检查各字段格式。'
+  return errorText(error)
+}
+
+const ITEM_CODES: Record<string, string> = {
+  comfy_prompt_rejected: 'ComfyUI 拒绝了工作流', comfy_submit_failed: '提交失败', comfy_execution_failed: '执行出错',
+  comfy_item_timeout: '超时', comfy_download_failed: '图片下载失败', comfy_invalid_image: '图片格式无效',
+  result_storage_unavailable: '本机存储空间不足', outcome_unknown: '结果未知（未重复提交）',
+  comfy_requirements_missing: '服务器缺少节点或模型', interrupted: '服务重启中断',
+  provision_base_failed: '安装 ComfyUI 失败', provision_node_failed: '安装节点失败', provision_model_failed: '下载模型失败',
+  provision_start_failed: '启动失败', comfy_start_timeout: 'ComfyUI 启动后未就绪', provision_internal_error: '内部错误',
+}
+
+export function failureText(code: string | null): string {
+  if (!code) return ''
+  return ITEM_CODES[code] ?? MESSAGES[code] ?? code
+}
+
+export function newId(): string {
+  return crypto.randomUUID()
+}

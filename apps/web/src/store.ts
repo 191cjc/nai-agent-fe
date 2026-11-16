@@ -19,8 +19,9 @@ import { GPT_SIZES, NAI_SHAPE_SIZES, characterRequest, datasetItems, datasetReci
 import { StyleRunStore } from './style-run-store'
 import { PromptSnapshotStore } from './prompt-snapshots'
 import { BalanceStore } from './balance-store'
+import { ComfyStore } from './comfy-store'
 import { CharacterWorkflowStore } from './character-workflow-store'
-import { imagePurged } from './result-images'
+import { applyImageMirrorUpdates, imagePurged, withImageMirror, type ImageMirrorUpdate } from './result-images'
 import { DEFAULT_NOVELAI_NEGATIVE_PROMPT } from './generation-defaults'
 import { appendPromptText, compilePromptComments } from './prompt-weights'
 import {
@@ -259,6 +260,8 @@ export class GenerationStore {
   private operationVersion = 0
   private draftVersion = 0
   private operation: GenerationOperation | null = null
+  private mirrorRevision = 0
+  private readonly mirrorUpdates = new Map<string, ImageMirrorUpdate>()
 
   constructor(
     private readonly api: WorkspaceApi,
@@ -602,6 +605,7 @@ export class GenerationStore {
     }
     const operationToken = this.operation.token
     const epoch = this.epoch
+    const mirrorRevision = this.mirrorRevision
     if (this.pollTimer) clearTimeout(this.pollTimer)
     this.pollTimer = null
     this.controller?.abort()
@@ -611,8 +615,9 @@ export class GenerationStore {
     this.error = ''
     let terminalJob: GenerationView | null = null
     try {
-      const job = await this.api.generation(id, controller.signal)
+      const response = await this.api.generation(id, controller.signal)
       if (epoch !== this.epoch || this.operation?.token !== operationToken) return
+      const job = applyImageMirrorUpdates(response, this.mirrorUpdates.values(), mirrorRevision)
       const firstTerminalObservation = (job.status === 'succeeded' || job.status === 'failed')
         && (this.job?.id !== job.id || this.job.status !== job.status)
       runInAction(() => {
@@ -676,6 +681,8 @@ export class GenerationStore {
 
   private clearActiveResult(): void {
     this.epoch += 1
+    this.mirrorRevision = 0
+    this.mirrorUpdates.clear()
     this.controller?.abort()
     this.controller = null
     if (this.pollTimer) clearTimeout(this.pollTimer)
@@ -706,6 +713,15 @@ export class GenerationStore {
       || job.parameters.experiment.id !== experimentId
       || (job.status !== 'succeeded' && job.status !== 'failed')) return
     this.clearActiveResult()
+  }
+
+  /** Keep an idle dataset result in sync with edits made in the saved viewer. */
+  setDatasetImageMirror(jobId: string, index: number, mirrored: boolean): void {
+    const job = this.job
+    if (!job || job.id !== jobId || this.busy || this.activeId !== null || job.status !== 'succeeded'
+      || job.parameters.experiment?.kind !== 'dataset' || imagePurged(job, index)) return
+    this.mirrorUpdates.set(`${jobId}:${index}`, { jobId, index, mirrored, revision: ++this.mirrorRevision })
+    this.job = withImageMirror(job, index, mirrored)
   }
 
   suspendForLogout(): void {
@@ -958,6 +974,7 @@ export class AppStore {
   readonly promptSnapshots: PromptSnapshotStore
   readonly balance: BalanceStore
   readonly characterWorkflows: CharacterWorkflowStore
+  readonly comfy: ComfyStore
   private workspaceUser: UserInfo | null = null
   private workspaceEntryVersion = 0
 
@@ -971,12 +988,18 @@ export class AppStore {
       this.promptSnapshots.reset()
       this.balance.reset()
       this.characterWorkflows.detach()
+      this.comfy.close()
     })
     this.balance = new BalanceStore(this.api)
+    this.comfy = new ComfyStore(this.api)
     this.characterWorkflows = new CharacterWorkflowStore(this.api, () => {
       this.history.refresh(); this.balance.noteActivity(); void this.styleRuns.refresh()
     })
-    this.savedResults = new SavedResultsStore(this.api, id => this.generation.invalidateDatasetResult(id))
+    this.savedResults = new SavedResultsStore(
+      this.api,
+      id => this.generation.invalidateDatasetResult(id),
+      (jobId, index, mirrored) => this.generation.setDatasetImageMirror(jobId, index, mirrored),
+    )
     this.promptSnapshots = new PromptSnapshotStore(this.api)
     this.history = new HistoryStore(this.api)
     this.styleRuns = new StyleRunStore(this.api, () => { this.history.refresh(); this.balance.noteActivity() })
@@ -1036,6 +1059,7 @@ export class AppStore {
     this.styleRuns.reset()
     this.balance.reset()
     this.characterWorkflows.reset()
+    this.comfy.reset()
   }
 
   dispose(): void {
@@ -1048,5 +1072,6 @@ export class AppStore {
     this.promptSnapshots.reset()
     this.balance.reset()
     this.characterWorkflows.reset()
+    this.comfy.reset()
   }
 }

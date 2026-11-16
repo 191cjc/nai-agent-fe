@@ -317,6 +317,11 @@ def test_restore_racing_purge_is_serialized_and_migration_preserves_marks(databa
                       "character_workflow_advice", "character_workflow_revisions",
                       "character_workflows"):
             connection.execute(f"DROP TABLE {table}")
+        connection.execute("DROP TABLE mirrored_images")
+        for comfy_table in ("comfy_images", "comfy_run_items", "comfy_runs",
+                            "comfy_template_revisions", "comfy_templates", "comfy_provision_jobs",
+                            "comfy_profiles", "comfy_servers"):
+            connection.execute(f"DROP TABLE {comfy_table}")
         connection.execute("DROP TABLE provider_image_links")
         connection.execute("DROP TABLE dataset_recipes")
         connection.execute("DROP TABLE purged_images")

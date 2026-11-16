@@ -60,6 +60,8 @@ ACTIVE_QUERIES = {
     "style_experiment_inflight": "1",
     "character_workflow_revisions": "status IN ('queued','claimed')",
     "character_workflow_advice": "status IN ('queued','claimed')",
+    "comfy_runs": "status IN ('running','stopping')",
+    "comfy_provision_jobs": "status = 'running'",
 }
 
 
@@ -287,7 +289,7 @@ def active_counts(database: Path) -> dict[str, int]:
         ):
             connection.execute("PRAGMA query_only = ON")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if not 3 <= version <= 19:
+            if not 3 <= version <= 21:
                 raise DeployError(
                     "Unsupported live schema; use a reviewed manual upgrade"
                 )
@@ -304,6 +306,8 @@ def active_counts(database: Path) -> dict[str, int]:
                 required.update(
                     {"character_workflow_revisions", "character_workflow_advice"}
                 )
+            if version >= 21:
+                required.update({"comfy_runs", "comfy_provision_jobs"})
             if not required <= tables:
                 raise DeployError("Live schema is missing required status tables")
             return {

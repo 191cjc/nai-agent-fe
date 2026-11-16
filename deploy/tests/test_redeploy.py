@@ -128,7 +128,7 @@ class PrivacyAndFilesystemTests(SyntheticTest):
     def database(self):
         path = self.root / "synthetic.sqlite3"
         with contextlib.closing(sqlite3.connect(path)) as connection:
-            connection.execute("PRAGMA user_version=19")
+            connection.execute("PRAGMA user_version=21")
             for table in redeploy.ACTIVE_QUERIES:
                 connection.execute(
                     f"CREATE TABLE {table}(status TEXT, private_payload TEXT)"
@@ -168,7 +168,17 @@ class PrivacyAndFilesystemTests(SyntheticTest):
         path = self.database()
         self.assertEqual(redeploy.active_counts(path)["generation_jobs"], 1)
         with contextlib.closing(sqlite3.connect(path)) as connection:
-            connection.execute("PRAGMA user_version=20")
+            connection.execute("INSERT INTO comfy_runs VALUES ('stopping', 'synthetic')")
+            connection.execute("INSERT INTO comfy_provision_jobs VALUES ('running', 'x')")
+            connection.execute("INSERT INTO comfy_provision_jobs VALUES ('failed', 'x')")
+            connection.commit()
+        counts = redeploy.active_counts(path)
+        self.assertEqual((counts["comfy_runs"], counts["comfy_provision_jobs"]), (1, 1))
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA user_version=19")
+        self.assertNotIn("comfy_runs", redeploy.active_counts(path))
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA user_version=22")
         with self.assertRaisesRegex(redeploy.DeployError, "Unsupported live schema"):
             redeploy.active_counts(path)
 

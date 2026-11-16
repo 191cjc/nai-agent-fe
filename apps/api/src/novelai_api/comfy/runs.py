@@ -1,0 +1,843 @@
+"""Durable ComfyUI runs: frozen definitions, one in-flight item per server, no resubmission.
+
+Lifecycle per item: claim (persist prompt_id) -> POST /prompt -> poll /history ->
+download outputs -> succeeded. After a restart or lost connection the stored
+prompt_id is looked up on the host; an item that cannot be found is marked
+``outcome_unknown`` and never submitted again. Failures continue with the next
+ordinal; an unreachable host pauses the server lane with backoff.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import secrets
+import time
+import uuid
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..db import Database
+from .images import FORMATS, ComfyImageStore, InvalidImage, StorageUnavailable, inspect_image
+from .servers import ComfyFailure, ServerStore, remote_failure
+from .ssh import RemoteConnector, RemoteError
+from .templates import (
+    MODEL_INPUTS,
+    SEED_MAX,
+    ComfyBinding,
+    ComfyBoundValue,
+    TemplateStore,
+    coerce_value,
+    render,
+    requirements,
+    resolve_bindings,
+)
+
+logger = logging.getLogger(__name__)
+
+MAX_ACTIVE_RUNS = 20
+MAX_COUNT = 500
+MAX_IMAGES_PER_ITEM = 64
+UNFINISHED = ("running", "stopping")
+INFLIGHT = ("submitting", "running")
+RunStatus = Literal["running", "stopping", "completed", "stopped", "failed"]
+ItemStatus = Literal["submitting", "running", "succeeded", "failed", "outcome_unknown",
+                     "stopped"]
+
+
+class ComfyRunCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: uuid.UUID
+    server_id: uuid.UUID
+    template_id: uuid.UUID
+    revision: int | None = Field(None, ge=1, le=1_000_000)
+    values: dict[str, Any] = Field(default_factory=dict, max_length=100)
+    count: int = Field(1, ge=1, le=MAX_COUNT)
+    seed_mode: Literal["random", "increment", "fixed"] = "random"
+
+
+class ComfyRequirementCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    template_id: uuid.UUID
+    revision: int | None = Field(None, ge=1, le=1_000_000)
+    values: dict[str, Any] = Field(default_factory=dict, max_length=100)
+
+
+class ComfyRequirementResult(BaseModel):
+    ready: bool
+    missing_nodes: list[str]
+    missing_models: list[str]
+
+
+class ComfyImageView(BaseModel):
+    id: str
+    ordinal: int
+    index: int
+    width: int
+    height: int
+    content_type: str
+    url: str
+    thumbnail_url: str
+
+
+class ComfyItemView(BaseModel):
+    ordinal: int
+    status: ItemStatus
+    seed: str | None
+    error_code: str | None
+    error_message: str | None
+    images: list[ComfyImageView]
+    started_at: int | None
+    finished_at: int | None
+
+
+class ComfyRunView(BaseModel):
+    id: str
+    server_id: str | None
+    server_name: str
+    template_id: str
+    template_name: str
+    revision: int
+    values: dict[str, Any]
+    bindings: list[ComfyBoundValue]
+    count: int
+    seed_mode: Literal["random", "increment", "fixed"]
+    base_seed: str | None
+    status: RunStatus
+    queue_position: int | None
+    succeeded_count: int
+    failed_count: int
+    image_count: int
+    phase: str | None
+    remote_queue_position: int | None
+    server_error: str | None
+    error_code: str | None
+    error_message: str | None
+    cover_image_id: str | None
+    created_at: int
+    updated_at: int
+    finished_at: int | None
+
+
+class ComfyRunDetail(ComfyRunView):
+    items: list[ComfyItemView]
+
+
+class ComfyRunPage(BaseModel):
+    items: list[ComfyRunView]
+    next_offset: int | None
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def _short(message: Any) -> str | None:
+    if not isinstance(message, str) or not message.strip():
+        return None
+    return " ".join(message.split())[:500]
+
+
+def _image_view(row) -> ComfyImageView:
+    kind = row["content_type"]
+    return ComfyImageView(
+        id=row["id"], ordinal=row["ordinal"], index=row["image_index"], width=row["width"],
+        height=row["height"], content_type=kind, url=f"/api/comfy/images/{row['id']}",
+        thumbnail_url=f"/api/comfy/images/{row['id']}/thumbnail",
+    )
+
+
+class RunStore:
+    def __init__(self, database: Database, servers: ServerStore, templates: TemplateStore):
+        self._database = database
+        self._servers = servers
+        self._templates = templates
+
+    # Creation ----------------------------------------------------------------
+    def resolve_values(self, user_id: str, template_id: str, revision: int | None,
+                       values: dict[str, Any]):
+        template = self._templates.get(user_id, template_id, revision)
+        bindings = template.bindings
+        known = {binding.key: binding for binding in bindings}
+        unknown = set(values) - set(known)
+        if unknown:
+            raise ComfyFailure(422, "comfy_value_invalid",
+                               f"Unknown parameter: {sorted(unknown)[0][:40]}")
+        resolved = {key: coerce_value(binding, values.get(key, binding.default))
+                    for key, binding in known.items()}
+        return template, resolved
+
+    def create(self, user_id: str, payload: ComfyRunCreate) -> str:
+        server = self._servers.get(user_id, str(payload.server_id))
+        template, values = self.resolve_values(user_id, str(payload.template_id),
+                                               payload.revision, payload.values)
+        seed_binding = next((b for b in template.bindings if b.role == "seed"), None)
+        base_seed = str(values[seed_binding.key]) if seed_binding else None
+        definition = json.dumps({
+            "server_id": server.id, "template_id": template.id, "revision": template.revision,
+            "values": values, "count": payload.count, "seed_mode": payload.seed_mode,
+        }, sort_keys=True, ensure_ascii=False)
+        run_id = str(payload.id)
+        now = _now()
+        with self._database.connect(write=True) as connection:
+            existing = connection.execute(
+                "SELECT user_id, definition_json FROM comfy_runs WHERE id = ?", (run_id,),
+            ).fetchone()
+            if existing is not None:
+                if existing["user_id"] == user_id and existing["definition_json"] == definition:
+                    return run_id
+                raise ComfyFailure(409, "comfy_run_conflict", "Run id already used")
+            active = connection.execute(
+                "SELECT COUNT(*) FROM comfy_runs WHERE user_id = ? AND status IN (?, ?)",
+                (user_id, *UNFINISHED),
+            ).fetchone()[0]
+            if active >= MAX_ACTIVE_RUNS:
+                raise ComfyFailure(409, "comfy_run_queue_full", "Too many unfinished runs")
+            connection.execute(
+                "INSERT INTO comfy_runs (id, user_id, server_id, server_name, template_id, "
+                "template_name, revision, workflow_json, bindings_json, values_json, "
+                "definition_json, count, seed_mode, base_seed, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)",
+                (run_id, user_id, server.id, server.name, template.id, template.name,
+                 template.revision, json.dumps(template.workflow, ensure_ascii=False),
+                 json.dumps([ComfyBinding(**b.model_dump(exclude={"default"})).model_dump()
+                             for b in template.bindings], ensure_ascii=False),
+                 json.dumps(values, ensure_ascii=False), definition, payload.count,
+                 payload.seed_mode, base_seed, now, now),
+            )
+        return run_id
+
+    # Reads -------------------------------------------------------------------
+    def _run_row(self, connection, user_id: str, run_id: str):
+        row = connection.execute(
+            "SELECT * FROM comfy_runs WHERE id = ? AND user_id = ?", (run_id, user_id),
+        ).fetchone()
+        if row is None:
+            raise ComfyFailure(404, "comfy_run_not_found", "Run not found")
+        return row
+
+    def _queue_position(self, connection, row) -> int | None:
+        if row["status"] not in UNFINISHED or row["server_id"] is None:
+            return None
+        return connection.execute(
+            "SELECT COUNT(*) FROM comfy_runs WHERE server_id = ? AND status IN (?, ?) "
+            "AND (created_at < ? OR (created_at = ? AND rowid < ?))",
+            (row["server_id"], *UNFINISHED, row["created_at"], row["created_at"], row["rowid"]),
+        ).fetchone()[0]
+
+    def view(self, connection, row, live: dict[str, Any] | None = None) -> ComfyRunView:
+        live = live or {}
+        workflow = json.loads(row["workflow_json"])
+        bindings = resolve_bindings(
+            workflow, [ComfyBinding(**item) for item in json.loads(row["bindings_json"])])
+        cover = connection.execute(
+            "SELECT id FROM comfy_images WHERE run_id = ? ORDER BY ordinal, image_index LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        return ComfyRunView(
+            id=row["id"], server_id=row["server_id"], server_name=row["server_name"],
+            template_id=row["template_id"], template_name=row["template_name"],
+            revision=row["revision"], values=json.loads(row["values_json"]), bindings=bindings,
+            count=row["count"], seed_mode=row["seed_mode"], base_seed=row["base_seed"],
+            status=row["status"], queue_position=self._queue_position(connection, row),
+            succeeded_count=row["succeeded_count"], failed_count=row["failed_count"],
+            image_count=row["image_count"], phase=live.get("phase"),
+            remote_queue_position=live.get("remote_queue_position"),
+            server_error=live.get("server_error"), error_code=row["error_code"],
+            error_message=row["error_message"], cover_image_id=cover["id"] if cover else None,
+            created_at=row["created_at"], updated_at=row["updated_at"],
+            finished_at=row["finished_at"],
+        )
+
+    def get(self, user_id: str, run_id: str, live: dict[str, Any] | None = None) -> ComfyRunDetail:
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT rowid, * FROM comfy_runs WHERE id = ? AND user_id = ?", (run_id, user_id),
+            ).fetchone()
+            if row is None:
+                raise ComfyFailure(404, "comfy_run_not_found", "Run not found")
+            view = self.view(connection, row, live)
+            items = connection.execute(
+                "SELECT * FROM comfy_run_items WHERE run_id = ? ORDER BY ordinal", (run_id,),
+            ).fetchall()
+            images = connection.execute(
+                "SELECT * FROM comfy_images WHERE run_id = ? ORDER BY ordinal, image_index",
+                (run_id,),
+            ).fetchall()
+        by_ordinal: dict[int, list[ComfyImageView]] = {}
+        for image in images:
+            by_ordinal.setdefault(image["ordinal"], []).append(_image_view(image))
+        return ComfyRunDetail(**view.model_dump(), items=[ComfyItemView(
+            ordinal=item["ordinal"], status=item["status"], seed=item["seed"],
+            error_code=item["error_code"], error_message=item["error_message"],
+            images=by_ordinal.get(item["ordinal"], []), started_at=item["started_at"],
+            finished_at=item["finished_at"],
+        ) for item in items])
+
+    def page(self, user_id: str, limit: int, offset: int, live) -> ComfyRunPage:
+        with self._database.connect() as connection:
+            rows = connection.execute(
+                "SELECT rowid, * FROM comfy_runs WHERE user_id = ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                (user_id, limit + 1, offset),
+            ).fetchall()
+            views = [self.view(connection, row, live(row["id"], row["server_id"]))
+                     for row in rows[:limit]]
+        return ComfyRunPage(items=views, next_offset=offset + limit if len(rows) > limit else None)
+
+    def image(self, user_id: str, image_id: str):
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM comfy_images WHERE id = ? AND user_id = ?", (image_id, user_id),
+            ).fetchone()
+        if row is None:
+            raise ComfyFailure(404, "comfy_image_not_found", "Image not found")
+        return row
+
+    # Mutations from the API -------------------------------------------------------
+    def request_stop(self, user_id: str, run_id: str) -> None:
+        with self._database.connect(write=True) as connection:
+            row = self._run_row(connection, user_id, run_id)
+            if row["status"] != "running":
+                return
+            inflight = connection.execute(
+                "SELECT 1 FROM comfy_run_items WHERE run_id = ? AND status IN (?, ?)",
+                (run_id, *INFLIGHT),
+            ).fetchone()
+            status = "stopping" if inflight else "stopped"
+            connection.execute(
+                "UPDATE comfy_runs SET status = ?, updated_at = ?, "
+                "finished_at = CASE WHEN ? = 'stopped' THEN ? ELSE finished_at END WHERE id = ?",
+                (status, _now(), status, _now(), run_id),
+            )
+
+    def delete_run(self, user_id: str, run_id: str) -> None:
+        with self._database.connect(write=True) as connection:
+            row = self._run_row(connection, user_id, run_id)
+            if row["status"] in UNFINISHED:
+                raise ComfyFailure(409, "comfy_run_active", "Stop the run before deleting it")
+            connection.execute("DELETE FROM comfy_runs WHERE id = ?", (run_id,))
+
+    def delete_image(self, user_id: str, image_id: str):
+        with self._database.connect(write=True) as connection:
+            row = connection.execute(
+                "SELECT * FROM comfy_images WHERE id = ? AND user_id = ?", (image_id, user_id),
+            ).fetchone()
+            if row is None:
+                raise ComfyFailure(404, "comfy_image_not_found", "Image not found")
+            connection.execute("DELETE FROM comfy_images WHERE id = ?", (image_id,))
+            connection.execute(
+                "UPDATE comfy_runs SET image_count = image_count - 1, updated_at = ? "
+                "WHERE id = ?", (_now(), row["run_id"]),
+            )
+        return row
+
+    def server_has_unfinished(self, server_id: str) -> bool:
+        with self._database.connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM comfy_runs WHERE server_id = ? AND status IN (?, ?)",
+                (server_id, *UNFINISHED),
+            ).fetchone() is not None
+
+    # Scheduler state ---------------------------------------------------------------
+    def unfinished_servers(self) -> list[str]:
+        with self._database.connect() as connection:
+            return [row[0] for row in connection.execute(
+                "SELECT DISTINCT server_id FROM comfy_runs WHERE status IN (?, ?) "
+                "AND server_id IS NOT NULL", UNFINISHED,
+            )]
+
+    def next_run(self, server_id: str):
+        with self._database.connect() as connection:
+            return connection.execute(
+                "SELECT rowid, * FROM comfy_runs WHERE server_id = ? AND status IN (?, ?) "
+                "ORDER BY created_at, rowid LIMIT 1", (server_id, *UNFINISHED),
+            ).fetchone()
+
+    def run_status(self, run_id: str) -> str | None:
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT status FROM comfy_runs WHERE id = ?", (run_id,)).fetchone()
+        return row["status"] if row else None
+
+    def inflight_item(self, run_id: str):
+        with self._database.connect() as connection:
+            return connection.execute(
+                "SELECT * FROM comfy_run_items WHERE run_id = ? AND status IN (?, ?) "
+                "ORDER BY ordinal LIMIT 1", (run_id, *INFLIGHT),
+            ).fetchone()
+
+    def claim(self, run, seed_key: str | None):
+        """Insert the next item with its prompt id before any remote call."""
+        with self._database.connect(write=True) as connection:
+            current = connection.execute(
+                "SELECT status, next_ordinal FROM comfy_runs WHERE id = ?", (run["id"],),
+            ).fetchone()
+            if current is None or current["status"] != "running":
+                return None
+            ordinal = current["next_ordinal"]
+            if ordinal > run["count"]:
+                return None
+            seed = None
+            if seed_key is not None:
+                base = int(run["base_seed"])
+                seed = {
+                    "fixed": base, "increment": (base + ordinal - 1) % (SEED_MAX + 1),
+                    "random": secrets.randbelow(2**50),
+                }[run["seed_mode"]]
+            now = _now()
+            connection.execute(
+                "INSERT INTO comfy_run_items (run_id, ordinal, status, seed, prompt_id, "
+                "client_id, started_at) VALUES (?, ?, 'submitting', ?, ?, ?, ?)",
+                (run["id"], ordinal, None if seed is None else str(seed), str(uuid.uuid4()),
+                 str(uuid.uuid4()), now),
+            )
+            connection.execute(
+                "UPDATE comfy_runs SET next_ordinal = ?, updated_at = ? WHERE id = ?",
+                (ordinal + 1, now, run["id"]),
+            )
+            return connection.execute(
+                "SELECT * FROM comfy_run_items WHERE run_id = ? AND ordinal = ?",
+                (run["id"], ordinal),
+            ).fetchone()
+
+    def set_item(self, run_id: str, ordinal: int, *, status: str, prompt_id: str | None = None,
+                 error_code: str | None = None, error_message: str | None = None) -> None:
+        terminal = status not in INFLIGHT
+        now = _now()
+        with self._database.connect(write=True) as connection:
+            item = connection.execute(
+                "SELECT status FROM comfy_run_items WHERE run_id = ? AND ordinal = ?",
+                (run_id, ordinal),
+            ).fetchone()
+            if item is None or item["status"] not in INFLIGHT:
+                return  # Count each terminal item exactly once.
+            images = connection.execute(
+                "SELECT COUNT(*) FROM comfy_images WHERE run_id = ? AND ordinal = ?",
+                (run_id, ordinal),
+            ).fetchone()[0]
+            connection.execute(
+                "UPDATE comfy_run_items SET status = ?, prompt_id = COALESCE(?, prompt_id), "
+                "error_code = ?, error_message = ?, image_count = ?, "
+                "finished_at = CASE WHEN ? THEN ? ELSE finished_at END "
+                "WHERE run_id = ? AND ordinal = ?",
+                (status, prompt_id, error_code, _short(error_message), images, terminal, now,
+                 run_id, ordinal),
+            )
+            if terminal:
+                succeeded = int(status == "succeeded")
+                failed = int(status in ("failed", "outcome_unknown"))
+                connection.execute(
+                    "UPDATE comfy_runs SET succeeded_count = succeeded_count + ?, "
+                    "failed_count = failed_count + ?, updated_at = ? WHERE id = ?",
+                    (succeeded, failed, now, run_id),
+                )
+
+    def add_image(self, user_id: str, run_id: str, ordinal: int, index: int, name: str,
+                  content_type: str, width: int, height: int, size: int) -> bool:
+        with self._database.connect(write=True) as connection:
+            inserted = connection.execute(
+                "INSERT OR IGNORE INTO comfy_images (id, user_id, run_id, ordinal, image_index, "
+                "file_name, content_type, width, height, bytes, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (str(uuid.uuid4()), user_id, run_id, ordinal, index, name, content_type, width,
+                 height, size, _now()),
+            ).rowcount
+            if inserted:
+                connection.execute(
+                    "UPDATE comfy_runs SET image_count = image_count + 1, updated_at = ? "
+                    "WHERE id = ?", (_now(), run_id),
+                )
+            return bool(inserted)
+
+    def finish_run(self, run_id: str, status: str, error_code: str | None = None,
+                   error_message: str | None = None) -> None:
+        with self._database.connect(write=True) as connection:
+            connection.execute(
+                "UPDATE comfy_runs SET status = ?, error_code = COALESCE(?, error_code), "
+                "error_message = COALESCE(?, error_message), updated_at = ?, finished_at = ? "
+                "WHERE id = ? AND status IN (?, ?)",
+                (status, error_code, _short(error_message), _now(), _now(), run_id,
+                 *UNFINISHED),
+            )
+            if status in ("failed", "stopped"):
+                connection.execute(
+                    "UPDATE comfy_run_items SET status = 'stopped', finished_at = ? "
+                    "WHERE run_id = ? AND status IN (?, ?)", (_now(), run_id, *INFLIGHT),
+                )
+
+
+class RunService:
+    def __init__(self, database: Database, store: RunStore, servers: ServerStore,
+                 connector: RemoteConnector, images: ComfyImageStore, *,
+                 poll_interval: float = 2, tick: float = 1, item_timeout: float = 1800,
+                 backoff: tuple[float, float] = (15, 120), missing_checks: int = 3):
+        self._database = database
+        self.store = store
+        self._servers = servers
+        self._connector = connector
+        self.images = images
+        self._poll = poll_interval
+        self._tick = tick
+        self._item_timeout = item_timeout
+        self._backoff = backoff
+        self._missing_checks = missing_checks
+        self._workers: dict[str, asyncio.Task] = {}
+        self._wake: dict[str, asyncio.Event] = {}
+        self._live: dict[str, dict[str, Any]] = {}
+        self._server_errors: dict[str, str] = {}
+        self._supervisor: asyncio.Task | None = None
+
+    # Lifecycle -------------------------------------------------------------------
+    def start(self) -> None:
+        self._supervisor = asyncio.get_running_loop().create_task(self._supervise())
+
+    async def stop(self) -> None:
+        tasks = [task for task in (self._supervisor, *self._workers.values()) if task]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._workers.clear()
+
+    def live(self, run_id: str, server_id: str | None) -> dict[str, Any]:
+        state = dict(self._live.get(run_id, {}))
+        if server_id and server_id in self._server_errors:
+            state["server_error"] = self._server_errors[server_id]
+        return state
+
+    def wake(self, server_id: str | None) -> None:
+        if server_id:
+            self._wake.setdefault(server_id, asyncio.Event()).set()
+            self._ensure_worker(server_id)
+
+    async def _supervise(self) -> None:
+        while True:
+            try:
+                for server_id in await asyncio.to_thread(self.store.unfinished_servers):
+                    self._ensure_worker(server_id)
+            except Exception:  # noqa: BLE001 - the supervisor must survive DB hiccups
+                logger.warning("ComfyUI run supervisor tick failed")
+            await asyncio.sleep(self._tick)
+
+    def _ensure_worker(self, server_id: str) -> None:
+        task = self._workers.get(server_id)
+        if task is None or task.done():
+            self._workers[server_id] = asyncio.get_running_loop().create_task(
+                self._worker(server_id))
+
+    async def _sleep(self, server_id: str, seconds: float) -> None:
+        event = self._wake.setdefault(server_id, asyncio.Event())
+        try:
+            await asyncio.wait_for(event.wait(), seconds)
+        except TimeoutError:
+            pass
+        event.clear()
+
+    # API-facing actions ------------------------------------------------------------
+    async def create(self, user_id: str, payload: ComfyRunCreate) -> ComfyRunDetail:
+        run_id = await asyncio.to_thread(self.store.create, user_id, payload)
+        self.wake(str(payload.server_id))
+        return await asyncio.to_thread(self.store.get, user_id, run_id)
+
+    async def stop_run(self, user_id: str, run_id: str) -> ComfyRunDetail:
+        await asyncio.to_thread(self.store.request_stop, user_id, run_id)
+        detail = await asyncio.to_thread(self.store.get, user_id, run_id)
+        self.wake(detail.server_id)
+        return detail
+
+    async def check(self, user_id: str, server_id: str,
+                    payload: ComfyRequirementCheck) -> ComfyRequirementResult:
+        target = await asyncio.to_thread(self._servers.target, user_id, server_id)
+        template, values = await asyncio.to_thread(
+            self.store.resolve_values, user_id, str(payload.template_id), payload.revision,
+            payload.values)
+        rendered = render(template.workflow, template.bindings, values)
+        try:
+            async with self._connector.session(target) as session:
+                return await check_requirements(session, rendered)
+        except RemoteError as exception:
+            raise remote_failure(exception) from None
+
+    # Worker ------------------------------------------------------------------------
+    async def _worker(self, server_id: str) -> None:
+        delay = self._backoff[0]
+        while True:
+            run = await asyncio.to_thread(self.store.next_run, server_id)
+            if run is None:
+                self._server_errors.pop(server_id, None)
+                return
+            try:
+                target = await asyncio.to_thread(self._servers.target, run["user_id"],
+                                                 server_id)
+                async with self._connector.session(target) as session:
+                    self._server_errors.pop(server_id, None)
+                    delay = self._backoff[0]
+                    await self._drive(session, server_id)
+            except (RemoteError, ComfyFailure) as exception:
+                self._server_errors[server_id] = exception.code
+                logger.warning("ComfyUI server %s unavailable: %s", server_id, exception.code)
+                await self._settle_stopping_offline(server_id)
+                await self._sleep(server_id, delay)
+                delay = min(delay * 2, self._backoff[1])
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - keep the lane alive; never resubmit
+                logger.exception("ComfyUI worker for server %s failed", server_id)
+                await self._sleep(server_id, delay)
+                delay = min(delay * 2, self._backoff[1])
+
+    async def _settle_stopping_offline(self, server_id: str) -> None:
+        run = await asyncio.to_thread(self.store.next_run, server_id)
+        if run is not None and run["status"] == "stopping":
+            await asyncio.to_thread(self.store.finish_run, run["id"], "stopped")
+            self._live.pop(run["id"], None)
+
+    async def _drive(self, session, server_id: str) -> None:
+        checked: set[str] = set()
+        while True:
+            run = await asyncio.to_thread(self.store.next_run, server_id)
+            if run is None:
+                return
+            workflow = json.loads(run["workflow_json"])
+            bindings = resolve_bindings(
+                workflow, [ComfyBinding(**item) for item in json.loads(run["bindings_json"])])
+            values = json.loads(run["values_json"])
+            seed_key = next((b.key for b in bindings if b.role == "seed"), None)
+            item = await asyncio.to_thread(self.store.inflight_item, run["id"])
+            if run["status"] == "stopping":
+                if item is not None:
+                    await self._cancel_remote(session, item["prompt_id"])
+                await asyncio.to_thread(self.store.finish_run, run["id"], "stopped")
+                self._live.pop(run["id"], None)
+                continue
+            if run["id"] not in checked and item is None and run["next_ordinal"] == 1:
+                self._live[run["id"]] = {"phase": "checking"}
+                result = await check_requirements(session, render(workflow, bindings, values))
+                if not result.ready:
+                    missing = result.missing_nodes + result.missing_models
+                    await asyncio.to_thread(
+                        self.store.finish_run, run["id"], "failed",
+                        "comfy_requirements_missing", "缺少：" + "，".join(missing))
+                    self._live.pop(run["id"], None)
+                    continue
+            checked.add(run["id"])
+            fresh = False
+            if item is None:
+                item = await asyncio.to_thread(self.store.claim, run, seed_key)
+                fresh = item is not None
+            if item is None:
+                if await asyncio.to_thread(self.store.run_status, run["id"]) == "running":
+                    await asyncio.to_thread(self.store.finish_run, run["id"], "completed")
+                self._live.pop(run["id"], None)
+                continue
+            item_values = dict(values)
+            if seed_key is not None and item["seed"] is not None:
+                item_values[seed_key] = int(item["seed"])
+            await self._process(session, run, item, render(workflow, bindings, item_values),
+                                fresh)
+
+    async def _process(self, session, run, item, rendered: dict[str, Any], fresh: bool) -> None:
+        run_id, ordinal, prompt_id = run["id"], item["ordinal"], item["prompt_id"]
+        live = self._live[run_id] = {"phase": "submitting", "ordinal": ordinal}
+        if item["status"] == "submitting":
+            if fresh:
+                prompt_id = await self._submit(session, run_id, ordinal, item, rendered)
+                if prompt_id is None:
+                    return
+            else:
+                state = await self._remote_state(session, prompt_id)
+                if state is None:
+                    await asyncio.to_thread(self.store.set_item, run_id, ordinal,
+                                            status="outcome_unknown",
+                                            error_code="outcome_unknown")
+                    return
+                await asyncio.to_thread(self.store.set_item, run_id, ordinal, status="running")
+        deadline = (item["started_at"] or _now()) + self._item_timeout
+        misses = 0
+        while True:
+            if await asyncio.to_thread(self.store.run_status, run_id) == "stopping":
+                await self._cancel_remote(session, prompt_id)
+                await asyncio.to_thread(self.store.set_item, run_id, ordinal, status="stopped")
+                return
+            history = await session.comfy_http("GET", f"/history/{prompt_id}", timeout=30,
+                                               max_bytes=8 * 1024 * 1024)
+            entry = history.json().get(prompt_id) if history.status == 200 else None
+            if isinstance(entry, dict):
+                break
+            state = await self._remote_state(session, prompt_id)
+            if state is None:
+                misses += 1
+                if misses >= self._missing_checks:
+                    await asyncio.to_thread(self.store.set_item, run_id, ordinal,
+                                            status="outcome_unknown",
+                                            error_code="outcome_unknown")
+                    return
+            else:
+                misses = 0
+                live.update(phase=state[0], remote_queue_position=state[1])
+            if time.time() > deadline:
+                await self._cancel_remote(session, prompt_id)
+                await asyncio.to_thread(self.store.set_item, run_id, ordinal, status="failed",
+                                        error_code="comfy_item_timeout")
+                return
+            await self._sleep(run["server_id"], self._poll)
+        live.update(phase="collecting", remote_queue_position=None)
+        status = entry.get("status") if isinstance(entry.get("status"), dict) else {}
+        if status.get("status_str") == "error":
+            await asyncio.to_thread(
+                self.store.set_item, run_id, ordinal, status="failed",
+                error_code="comfy_execution_failed", error_message=_execution_error(status))
+            return
+        error = await self._collect(session, run, ordinal, entry.get("outputs"))
+        if error is None:
+            await asyncio.to_thread(self.store.set_item, run_id, ordinal, status="succeeded")
+        else:
+            await asyncio.to_thread(self.store.set_item, run_id, ordinal, status="failed",
+                                    error_code=error)
+
+    async def _submit(self, session, run_id, ordinal, item, rendered) -> str | None:
+        try:
+            response = await session.comfy_http(
+                "POST", "/prompt", timeout=60, max_bytes=4 * 1024 * 1024,
+                json={"prompt": rendered, "client_id": item["client_id"],
+                      "prompt_id": item["prompt_id"]},
+            )
+        except RemoteError:
+            raise  # Outcome uncertain: the stored prompt_id is looked up after reconnecting.
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if response.status == 200 and isinstance(body, dict):
+            prompt_id = str(body.get("prompt_id") or item["prompt_id"])[:100]
+            await asyncio.to_thread(self.store.set_item, run_id, ordinal, status="running",
+                                    prompt_id=prompt_id)
+            return prompt_id
+        code = "comfy_prompt_rejected" if response.status == 400 else "comfy_submit_failed"
+        await asyncio.to_thread(self.store.set_item, run_id, ordinal, status="failed",
+                                error_code=code, error_message=_prompt_error(body))
+        return None
+
+    async def _remote_state(self, session, prompt_id: str) -> tuple[str, int | None] | None:
+        """('executing'|'queued', position) when the host knows the prompt, else None."""
+        history = await session.comfy_http("GET", f"/history/{prompt_id}", timeout=30,
+                                           max_bytes=8 * 1024 * 1024)
+        if history.status == 200 and isinstance(history.json().get(prompt_id), dict):
+            return ("collecting", None)
+        queue = await session.comfy_http("GET", "/queue", timeout=30, max_bytes=16 * 1024 * 1024)
+        if queue.status != 200:
+            return None
+        body = queue.json()
+        for entry in body.get("queue_running", []):
+            if len(entry) > 1 and entry[1] == prompt_id:
+                return ("executing", 0)
+        pending = sorted((entry for entry in body.get("queue_pending", []) if len(entry) > 1),
+                         key=lambda entry: entry[0] if isinstance(entry[0], int | float) else 0)
+        for position, entry in enumerate(pending, start=1):
+            if entry[1] == prompt_id:
+                return ("queued", position)
+        return None
+
+    async def _cancel_remote(self, session, prompt_id: str | None) -> None:
+        if not prompt_id:
+            return
+        try:
+            state = await self._remote_state(session, prompt_id)
+            if state is not None and state[0] == "executing":
+                await session.comfy_http("POST", "/interrupt", json={"prompt_id": prompt_id},
+                                         timeout=30, max_bytes=64 * 1024)
+            elif state is not None and state[0] == "queued":
+                await session.comfy_http("POST", "/queue", json={"delete": [prompt_id]},
+                                         timeout=30, max_bytes=64 * 1024)
+        except RemoteError:
+            pass  # Stop must settle even if the host is gone.
+
+    async def _collect(self, session, run, ordinal: int, outputs: Any) -> str | None:
+        files = []
+        if isinstance(outputs, dict):
+            for node_id in sorted(outputs, key=lambda key: (not key.isdigit(),
+                                                            int(key) if key.isdigit() else key)):
+                node = outputs[node_id]
+                for image in (node.get("images") or []) if isinstance(node, dict) else []:
+                    if isinstance(image, dict) and isinstance(image.get("filename"), str):
+                        files.append(image)
+        files = files[:MAX_IMAGES_PER_ITEM]
+        for index, image in enumerate(files):
+            params = {"filename": image["filename"][:500],
+                      "subfolder": str(image.get("subfolder") or "")[:500],
+                      "type": str(image.get("type") or "output")[:20]}
+            response = await session.comfy_http("GET", "/view", params=params, timeout=300,
+                                                max_bytes=64 * 1024 * 1024)
+            if response.status != 200:
+                return "comfy_download_failed"
+            try:
+                kind, width, height = inspect_image(response.body)
+            except InvalidImage:
+                return "comfy_invalid_image"
+            extension, content_type = FORMATS[kind]
+            name = self.images.file_name(ordinal, index, extension)
+            try:
+                await asyncio.to_thread(self.images.put, run["id"], name, response.body)
+            except StorageUnavailable:
+                return "result_storage_unavailable"
+            await asyncio.to_thread(self.store.add_image, run["user_id"], run["id"], ordinal,
+                                    index, name, content_type, width, height,
+                                    len(response.body))
+        return None
+
+
+def _prompt_error(body: Any) -> str | None:
+    if not isinstance(body, dict):
+        return None
+    parts = []
+    error = body.get("error")
+    if isinstance(error, dict):
+        parts.append(str(error.get("message") or ""))
+    nodes = body.get("node_errors")
+    if isinstance(nodes, dict):
+        for node_id, detail in list(nodes.items())[:3]:
+            for item in (detail.get("errors") or [])[:2] if isinstance(detail, dict) else []:
+                if isinstance(item, dict):
+                    parts.append(f"#{node_id}: {item.get('message', '')} {item.get('details', '')}")
+    return _short(" | ".join(part for part in parts if part.strip()))
+
+
+def _execution_error(status: dict[str, Any]) -> str | None:
+    for message in status.get("messages") or []:
+        if isinstance(message, list) and len(message) == 2 and message[0] == "execution_error":
+            detail = message[1] if isinstance(message[1], dict) else {}
+            return _short(f"{detail.get('node_type', '')}: {detail.get('exception_message', '')}")
+    return None
+
+
+async def check_requirements(session, rendered: dict[str, Any]) -> ComfyRequirementResult:
+    classes, _models = requirements(rendered)
+    missing_nodes, missing_models = [], []
+    info: dict[str, Any] = {}
+    for class_type in classes:
+        response = await session.comfy_http("GET", f"/object_info/{class_type}", timeout=60,
+                                            max_bytes=8 * 1024 * 1024)
+        body = response.json() if response.status == 200 else {}
+        if isinstance(body, dict) and isinstance(body.get(class_type), dict):
+            info[class_type] = body[class_type]
+        else:
+            missing_nodes.append(f"节点 {class_type}")
+    for node in rendered.values():
+        definition = info.get(node["class_type"])
+        if definition is None:
+            continue
+        inputs = definition.get("input") or {}
+        for name, value in node["inputs"].items():
+            if name not in MODEL_INPUTS and not (
+                    name == "model_name" and node["class_type"] == "UpscaleModelLoader"):
+                continue
+            spec = (inputs.get("required") or {}).get(name) or (inputs.get("optional") or {}).get(
+                name)
+            choices = spec[0] if isinstance(spec, list) and spec else None
+            if isinstance(choices, list) and isinstance(value, str) and value not in choices:
+                missing_models.append(f"模型 {value}")
+    return ComfyRequirementResult(ready=not missing_nodes and not missing_models,
+                             missing_nodes=sorted(set(missing_nodes)),
+                             missing_models=sorted(set(missing_models)))
