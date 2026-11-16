@@ -88,6 +88,16 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   deletion keeps runs (`server_id` set NULL) and images. Template deletion keeps
   runs, which own their frozen copy.
 
+## Multi-character workflows (verified 2026-11-16 on RTX 4090, ComfyUI-ppm 4826dfd)
+
+- Works: `AttentionCouplePPM` with `LatentToMaskBB` regions (global 0.6, left/right
+  0.4, 10% overlap); character LoRAs loaded model-wide (0.7) and their text-encoder
+  parts per region via `CreateHookLora(strength_model=0)` + `SetClipHooks`.
+- Fails: area conditioning with hook LoRAs that patch the model
+  (`strength_model > 0`) -> `mat1 and mat2 must have the same dtype (Half vs
+  BFloat16)` in KSampler. Do not ship that variant.
+- GitHub custom nodes install from codeload tarballs pinned to a commit.
+
 ## Validation & Error Matrix
 
 | Condition | Result |
