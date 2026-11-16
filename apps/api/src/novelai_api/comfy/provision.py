@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..db import Database
 from . import scripts
+from .loras import LoraLibrary
 from .profiles import COMFY_REPO, ComfyProfileDefinition, ProfileStore
 from .servers import ComfyFailure, ServerStore, remote_failure, run_probe
 from .ssh import RemoteConnector, RemoteError, SshTarget
@@ -28,7 +29,9 @@ logger = logging.getLogger(__name__)
 MAX_LOG_LINES = 1500
 MAX_LOG_BYTES = 128 * 1024
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-STEP_TIMEOUTS = {"base": 3600, "node": 1800, "model": 6 * 3600, "start": 60, "stop": 60}
+STEP_TIMEOUTS = {"base": 3600, "node": 1800, "model": 6 * 3600, "lora": 300, "start": 60,
+                 "stop": 60}
+LORA_UPLOAD_TIMEOUT = 4 * 3600
 
 
 class ComfyProvisionRequest(BaseModel):
@@ -90,12 +93,14 @@ class _Job:
 
 class ProvisionService:
     def __init__(self, database: Database, servers: ServerStore, profiles: ProfileStore,
-                 connector: RemoteConnector, *, verify_timeout: float = 180,
+                 connector: RemoteConnector, *, loras: LoraLibrary | None = None,
+                 verify_timeout: float = 180,
                  verify_interval: float = 3, flush_interval: float = 1):
         self._database = database
         self._servers = servers
         self._profiles = profiles
         self._connector = connector
+        self._loras = loras
         self._verify_timeout = verify_timeout
         self._verify_interval = verify_interval
         self._flush_interval = flush_interval
@@ -296,6 +301,8 @@ class ProvisionService:
                             definition.model_url(model), model.sha256 or "",
                             str(model.size) if model.size else "",
                         ], "provision_model_failed")
+                    for sha in definition.library_loras:
+                        await self._library_lora(session, job, directory, sha)
                 await self._script(session, job, "start", scripts.START,
                                    [directory, str(target.comfy_port)], "provision_start_failed")
                 job.step = "verify"
@@ -334,6 +341,30 @@ class ProvisionService:
                 self._jobs.pop(job.id, None)
             if error_code:
                 logger.warning("Provision job %s ended: %s", job.id, error_code)
+
+    async def _library_lora(self, session, job: _Job, directory: str, sha: str) -> None:
+        item = self._loras.get(sha) if self._loras is not None else None
+        if item is None:
+            job.log(f"[lora] library entry {sha[:12]} is missing on this server")
+            raise _StepFailed("provision_lora_missing")
+        args = [directory, item.file_name, item.sha256, str(item.bytes)]
+        job.step = f"lora:{item.file_name}"
+        job.dirty = True
+        status = await session.stream(["bash", "-s", "--", *args], stdin=scripts.LORA_CHECK,
+                                      on_line=job.log, timeout=STEP_TIMEOUTS["lora"])
+        if status == 0:
+            return
+        if status != 10:
+            raise _StepFailed("provision_lora_failed")
+        job.log(f"[lora {item.file_name}] {item.bytes / 1024**2:.0f} MiB")
+        remote = f"{directory}/ComfyUI/models/loras/{item.file_name}.part"
+        try:
+            await asyncio.wait_for(session.put_file(self._loras.path(sha), remote),
+                                   LORA_UPLOAD_TIMEOUT)
+        except TimeoutError:
+            raise _StepFailed("provision_lora_failed") from None
+        await self._script(session, job, f"lora:{item.file_name}", scripts.LORA_FINALIZE, args,
+                           "provision_lora_failed")
 
     async def _verify(self, session, job: _Job) -> bool:
         deadline = time.monotonic() + self._verify_timeout

@@ -45,7 +45,21 @@ def main() -> None:
     remove_key = commands.add_parser("comfy-remove-key", help="Delete an imported key")
     remove_key.add_argument("key_id")
     remove_key.add_argument("--state-dir", type=Path)
+    import_lora = commands.add_parser(
+        "comfy-import-lora", help="Copy a .safetensors LoRA into the project LoRA library",
+    )
+    import_lora.add_argument("path", type=Path)
+    import_lora.add_argument("--name", help="File name used in ComfyUI (*.safetensors)")
+    import_lora.add_argument("--state-dir", type=Path)
+    list_loras = commands.add_parser("comfy-list-loras", help="List library LoRAs (metadata)")
+    list_loras.add_argument("--state-dir", type=Path)
+    remove_lora = commands.add_parser("comfy-remove-lora", help="Delete a library LoRA")
+    remove_lora.add_argument("sha256")
+    remove_lora.add_argument("--state-dir", type=Path)
     arguments = parser.parse_args()
+    if arguments.command.endswith("-lora") or arguments.command == "comfy-list-loras":
+        _comfy_loras(parser, arguments)
+        return
     if arguments.command.startswith("comfy-"):
         _comfy_keys(parser, arguments)
         return
@@ -122,6 +136,30 @@ def _comfy_keys(parser: argparse.ArgumentParser, arguments: argparse.Namespace) 
         parser.error("Key not found")
     else:
         print("Key removed")
+
+
+def _comfy_loras(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> None:
+    from .comfy.loras import LORA_DIRECTORY, LoraImportError, LoraLibrary, lora_root
+
+    if arguments.state_dir is not None:
+        state = arguments.state_dir.expanduser().resolve()
+        if not state.is_dir():
+            parser.error("State directory does not exist")
+        library = LoraLibrary(state / LORA_DIRECTORY)
+    else:
+        library = LoraLibrary(lora_root(Settings.from_env().sqlite_path))
+    if arguments.command == "comfy-import-lora":
+        try:
+            item = library.import_file(arguments.path, arguments.name)
+        except (LoraImportError, OSError) as exception:
+            parser.error(f"Cannot import LoRA: {exception}")
+        print(json.dumps(vars(item)))
+    elif arguments.command == "comfy-list-loras":
+        print(json.dumps([vars(item) for item in library.list()]))
+    elif not library.remove(arguments.sha256):
+        parser.error("LoRA not found")
+    else:
+        print("LoRA removed")
 
 
 if __name__ == "__main__":

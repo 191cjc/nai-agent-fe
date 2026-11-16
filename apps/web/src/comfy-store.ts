@@ -2,7 +2,7 @@ import { makeAutoObservable, runInAction } from 'mobx'
 import type { WorkspaceApi } from './api'
 import {
   ComfyApi, comfyErrorText, newId,
-  type BindingValue, type ComfyBinding, type ComfyKey, type ComfyPreset, type ComfyProfile, type ComfyProfileDefinition,
+  type BindingValue, type ComfyBinding, type ComfyKey, type ComfyLora, type ComfyPreset, type ComfyProfile, type ComfyProfileDefinition,
   type ComfyProvisionJob, type ComfyRequirementResult, type ComfyRun, type ComfyRunDetail, type ComfyServer,
   type ComfyServerInput, type ComfyTemplate, type ComfyTemplateSummary, type SeedMode,
 } from './comfy-api'
@@ -24,6 +24,7 @@ export class ComfyStore {
   servers: ComfyServer[] = []
   profiles: ComfyProfile[] = []
   presets: ComfyPreset[] = []
+  loras: ComfyLora[] = []
   templates: ComfyTemplateSummary[] = []
   runs: ComfyRun[] = []
   runsNext: number | null = null
@@ -121,11 +122,12 @@ export class ComfyStore {
     const epoch = this.epoch
     this.loading = true; this.error = ''
     try {
-      const [keys, servers, profiles, presets, templates] = await Promise.all([
-        this.client.keys(), this.client.servers(), this.client.profiles(), this.client.presets(), this.client.templates()])
+      const [keys, servers, profiles, presets, templates, loras] = await Promise.all([
+        this.client.keys(), this.client.servers(), this.client.profiles(), this.client.presets(), this.client.templates(),
+        this.client.loras()])
       if (epoch !== this.epoch) return
       runInAction(() => {
-        this.keys = keys; this.servers = servers; this.profiles = profiles; this.presets = presets; this.templates = templates
+        this.loras = loras; this.keys = keys; this.servers = servers; this.profiles = profiles; this.presets = presets; this.templates = templates
         if (!this.serverId || !servers.some(server => server.id === this.serverId)) this.serverId = servers.find(s => s.status === 'ready')?.id ?? ''
         if (this.templateId && !templates.some(template => template.id === this.templateId)) { this.templateId = ''; this.template = null }
       })
@@ -216,6 +218,11 @@ export class ComfyStore {
   async deleteProfile(id: string): Promise<void> {
     const done = await this.guarded(async () => { await this.client.deleteProfile(id); return true }, '环境配置已删除。')
     if (done) runInAction(() => { this.profiles = this.profiles.filter(profile => profile.id !== id) })
+  }
+
+  async deleteLora(sha: string): Promise<void> {
+    const done = await this.guarded(async () => { await this.client.deleteLora(sha); return true }, 'LoRA 已从本机库删除。')
+    if (done) runInAction(() => { this.loras = this.loras.filter(item => item.sha256 !== sha) })
   }
 
   // Templates --------------------------------------------------------------------------

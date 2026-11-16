@@ -465,3 +465,118 @@ def test_start_and_stop_scripts_manage_one_background_process(shell) -> None:
             os.kill(pid, 9)
         except ProcessLookupError:
             pass
+
+
+# Project LoRA library ----------------------------------------------------------
+
+def test_lora_library_import_dedupe_and_admin_cli(tmp_path: Path, monkeypatch, capsys) -> None:
+    import sys
+
+    from novelai_api import admin
+    from novelai_api.comfy.loras import LoraImportError, LoraLibrary
+
+    state = tmp_path / "state"
+    state.mkdir()
+    library = LoraLibrary(state / "comfy-loras", free_reserve_bytes=0)
+    source = tmp_path / "aoqisynthetic.safetensors"
+    source.write_bytes(b"synthetic weights" * 100)
+    item = library.import_file(source)
+    assert item.file_name == "aoqisynthetic.safetensors" and item.bytes == 1700
+    assert item.sha256 == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert library.import_file(source, "other.safetensors") == item  # same bytes: dedupe
+    assert (library.root / f"{item.sha256}.safetensors").stat().st_mode & 0o777 == 0o600
+    other = tmp_path / "x.safetensors"
+    other.write_bytes(b"different")
+    with pytest.raises(LoraImportError, match="already uses"):
+        library.import_file(other, "aoqisynthetic.safetensors")
+    for bad in ("../x.safetensors", "x.ckpt", ".hidden.safetensors"):
+        with pytest.raises(LoraImportError):
+            library.import_file(other, bad)
+    assert not list(library.root.glob(".tmp-*"))
+    monkeypatch.setattr(sys, "argv", ["novelai-admin", "comfy-list-loras", "--state-dir",
+                                      str(state)])
+    admin.main()
+    assert item.sha256 in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["novelai-admin", "comfy-remove-lora", item.sha256,
+                                      "--state-dir", str(state)])
+    admin.main()
+    assert library.list() == []
+
+
+def test_provisioning_uploads_missing_library_loras_once(
+    database: Database, private_key: Path,  # noqa: F811
+) -> None:
+    from novelai_api.comfy.loras import LoraLibrary, lora_root
+
+    library = LoraLibrary(lora_root(database.path), free_reserve_bytes=0)
+    weights = database.path.parent / "aoqisynthetic.safetensors"
+    weights.write_bytes(b"synthetic weights" * 10)
+    item = library.import_file(weights)
+    connector = ProvisionConnector()
+    uploads = []
+
+    async def put_file(_self, local, remote):
+        uploads.append((Path(local).read_bytes(), remote))
+
+    ProvisionSession.put_file = put_file
+    present = {"value": False}
+    original_stream = ProvisionSession.stream
+
+    async def stream(self, argv, *, timeout, on_line, stdin=None):
+        if stdin == scripts.LORA_CHECK:
+            self.remote.calls.append(("lora_check", list(argv[3:])))
+            return 0 if present["value"] else 10
+        if stdin == scripts.LORA_FINALIZE:
+            self.remote.calls.append(("lora_finalize", list(argv[3:])))
+            present["value"] = True
+            return 0
+        return await original_stream(self, argv, timeout=timeout, on_line=on_line, stdin=stdin)
+
+    ProvisionSession.stream = stream
+    try:
+        with client_for(database, connector) as client:
+            login(client, database, "alice")
+            server_id = ready_server(client, database, connector, private_key)
+            assert client.get("/api/comfy/loras").json()["items"] == [{
+                "sha256": item.sha256, "file_name": item.file_name, "bytes": item.bytes,
+                "created_at": item.created_at}]
+            profile = client.post("/api/comfy/profiles", headers=ORIGIN, json={
+                "name": "p", "definition": {"library_loras": [item.sha256]}}).json()
+            assert client.post("/api/comfy/profiles", headers=ORIGIN, json={
+                "name": "bad", "definition": {"library_loras": ["nothex"]}}).status_code == 422
+            url = f"/api/comfy/servers/{server_id}/provision"
+            body = {"mode": "full", "profile_id": profile["id"]}
+            first = wait_job(client, client.post(url, headers=ORIGIN, json=body).json()["id"])
+            assert first["status"] == "succeeded", first["log"]
+            args = ["/hy-tmp/comfyui-nai", item.file_name, item.sha256, str(item.bytes)]
+            assert ("lora_check", args) in connector.calls
+            assert ("lora_finalize", args) in connector.calls
+            assert uploads == [(weights.read_bytes(),
+                                "/hy-tmp/comfyui-nai/ComfyUI/models/loras/"
+                                "aoqisynthetic.safetensors.part")]
+            second = wait_job(client, client.post(url, headers=ORIGIN, json=body).json()["id"])
+            assert second["status"] == "succeeded" and len(uploads) == 1
+            library.remove(item.sha256)
+            missing = wait_job(client, client.post(url, headers=ORIGIN, json=body).json()["id"])
+            assert missing["error_code"] == "provision_lora_missing"
+            assert client.delete(f"/api/comfy/loras/{item.sha256}",
+                                 headers=ORIGIN).status_code == 404
+    finally:
+        ProvisionSession.stream = original_stream
+        del ProvisionSession.put_file
+
+
+def test_lora_scripts_detect_present_and_verify_uploads(shell) -> None:
+    run, _calls, _remote, directory = shell
+    data = b"synthetic lora bytes"
+    sha = hashlib.sha256(data).hexdigest()
+    args = (str(directory), "a.safetensors", sha, str(len(data)))
+    assert run(scripts.LORA_CHECK, *args).returncode == 10
+    folder = directory / "ComfyUI" / "models" / "loras"
+    (folder / "a.safetensors.part").write_bytes(b"corrupt bytes!!!!!!!")
+    assert run(scripts.LORA_FINALIZE, *args).returncode == 33
+    assert not (folder / "a.safetensors").exists()
+    (folder / "a.safetensors.part").write_bytes(data)
+    assert run(scripts.LORA_FINALIZE, *args).returncode == 0
+    assert (folder / "a.safetensors").read_bytes() == data
+    assert "already present" in run(scripts.LORA_CHECK, *args).stdout

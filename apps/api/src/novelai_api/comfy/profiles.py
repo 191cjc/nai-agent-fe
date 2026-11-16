@@ -123,6 +123,8 @@ class ComfyProfileDefinition(BaseModel):
     hf_endpoint: str = Field(DEFAULT_HF_ENDPOINT, max_length=1000)
     custom_nodes: list[ComfyCustomNode] = Field(default_factory=list, max_length=50)
     models: list[ComfyModelFile] = Field(default_factory=list, max_length=100)
+    # SHA-256 ids of project LoRA library entries uploaded during provisioning.
+    library_loras: list[str] = Field(default_factory=list, max_length=50)
 
     @field_validator("comfyui_ref")
     @classmethod
@@ -143,6 +145,15 @@ class ComfyProfileDefinition(BaseModel):
     @classmethod
     def _proxy(cls, value: str | None) -> str | None:
         return _optional_url(value, prefix=True)
+
+    @field_validator("library_loras")
+    @classmethod
+    def _library(cls, value: list[str]) -> list[str]:
+        value = [item.strip().lower() for item in value]
+        if any(not re.fullmatch(r"[0-9a-f]{64}", item) for item in value) \
+                or len(set(value)) != len(value):
+            raise ValueError("Library LoRAs must be unique SHA-256 ids")
+        return value
 
     @model_validator(mode="after")
     def _unique(self) -> ComfyProfileDefinition:

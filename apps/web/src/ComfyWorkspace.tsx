@@ -361,6 +361,17 @@ const TemplateEditor = observer(({ store, id, onDeleted }: { store: ComfyStore; 
 const emptyModel = (): ComfyModelFile => ({ folder: 'loras', file_name: '', source: '', sha256: null, size: null })
 const emptyNode = (): ComfyCustomNode => ({ name: '', git_url: '', ref: null })
 
+const LORA_IMPORT = 'sudo /srv/novelai/current/apps/api/.venv/bin/novelai-admin comfy-import-lora <文件.safetensors> --state-dir /var/lib/novelai'
+
+const LoraLibrary = observer(({ store }: { store: ComfyStore }) => <section className="comfy-card" aria-label="本机 LoRA 库">
+  <div className="comfy-card-head"><strong>本机 LoRA 库</strong><span className="subtle">{store.loras.length} 个 · 保存在本服务器，初始化新 GPU 服务器时自动上传并校验</span></div>
+  {store.loras.length ? <table className="comfy-table"><thead><tr><th>文件名（ComfyUI 中的 lora_name）</th><th>大小</th><th>SHA-256</th><th /></tr></thead><tbody>
+    {store.loras.map(item => <tr key={item.sha256}><td>{item.file_name}</td><td>{(item.bytes / 1024 ** 2).toFixed(0)} MiB</td><td><code>{item.sha256.slice(0, 16)}…</code></td>
+      <td><button className="text-action danger" type="button" disabled={store.acting} onClick={() => { if (window.confirm(`从本机库删除 ${item.file_name}？已上传到 GPU 服务器的副本不受影响。`)) void store.deleteLora(item.sha256) }}>删除</button></td></tr>)}
+  </tbody></table> : <p className="subtle">库为空。训练完成的 LoRA 会自动入库；其他文件可用：</p>}
+  <code className="comfy-code">{LORA_IMPORT}</code>
+</section>)
+
 const ProfilesTab = observer(({ store }: { store: ComfyStore }) => {
   const [selected, setSelected] = useState<string>('')
   const profile = store.profiles.find(item => item.id === selected)
@@ -374,8 +385,8 @@ const ProfilesTab = observer(({ store }: { store: ComfyStore }) => {
       {store.profiles.map(item => <button key={item.id} type="button" className={item.id === selected ? 'workflow-list-item selected' : 'workflow-list-item'} onClick={() => setSelected(item.id)}>
         <strong>{item.name}</strong><span>{item.definition.models.length} 个模型 · {item.definition.custom_nodes.length} 个节点</span></button>)}
     </aside>
-    <div className="workflow-main">{profile ? <ProfileEditor key={profile.id + profile.updated_at} store={store} profile={profile} onDeleted={() => setSelected('')} />
-      : <div className="workflow-empty"><p>环境配置描述一台新服务器需要准备的东西：ComfyUI、自定义节点和模型。模型由 GPU 服务器自己下载（默认走 hf-mirror），不经过本服务器的慢速上传。</p></div>}</div>
+    <div className="workflow-main"><LoraLibrary store={store} />{profile ? <ProfileEditor key={profile.id + profile.updated_at} store={store} profile={profile} onDeleted={() => setSelected('')} />
+      : <div className="workflow-empty"><p>环境配置描述一台新服务器需要准备的东西：ComfyUI、自定义节点、模型和本机 LoRA。大模型由 GPU 服务器自己下载（默认走 hf-mirror）；勾选的本机 LoRA 在初始化时从本服务器上传。</p></div>}</div>
   </div>
 })
 
@@ -412,6 +423,12 @@ const ProfileEditor = observer(({ store, profile, onDeleted }: { store: ComfySto
         <td><button className="icon-button" type="button" aria-label="移除模型" onClick={() => set('models', definition.models.filter((_, i) => i !== index))}><X size={14} aria-hidden="true" /></button></td></tr>)}
     </tbody></table>
     <button className="text-action" type="button" onClick={() => set('models', [...definition.models, emptyModel()])}><Plus size={14} aria-hidden="true" /> 添加模型</button>
+    <h3>本机 LoRA（初始化时上传）</h3>
+    {store.loras.length ? <div className="comfy-lora-picks">{store.loras.map(item => <label key={item.sha256} className="check-field">
+      <input type="checkbox" checked={(definition.library_loras ?? []).includes(item.sha256)} onChange={event => set('library_loras', event.target.checked
+        ? [...(definition.library_loras ?? []), item.sha256] : (definition.library_loras ?? []).filter(sha => sha !== item.sha256))} />
+      <span>{item.file_name} · {(item.bytes / 1024 ** 2).toFixed(0)} MiB</span></label>)}</div> : <p className="subtle">本机 LoRA 库为空。</p>}
+    {(definition.library_loras ?? []).some(sha => !store.loras.some(item => item.sha256 === sha)) && <p className="alert">有已勾选的 LoRA 已不在本机库中，初始化会失败；请取消勾选。</p>}
     <h3>自定义节点</h3>
     <table className="comfy-table"><thead><tr><th>目录名</th><th>Git 地址</th><th>分支/标签</th><th /></tr></thead><tbody>
       {definition.custom_nodes.map((node, index) => <tr key={index}>

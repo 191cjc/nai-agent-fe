@@ -31,6 +31,7 @@ from .character_workflows import WorkflowFailure, WorkflowService, WorkflowStore
 from .codex_advice import CodexAdviceRunner
 from .comfy.images import IMAGE_DIRECTORY, ComfyImageStore
 from .comfy.keys import KeyStore, key_root
+from .comfy.loras import LoraLibrary, lora_root
 from .comfy.profiles import ProfileStore
 from .comfy.provision import ProvisionService
 from .comfy.routes import register_comfy_routes
@@ -229,8 +230,9 @@ def create_app(
     comfy_connector = comfy_connector or AsyncsshConnector(comfy_keys)
     comfy_servers = ServerService(ServerStore(database, comfy_keys), comfy_connector)
     comfy_profiles = ProfileStore(database)
+    comfy_loras = LoraLibrary(lora_root(database.path))
     comfy_provisioning = ProvisionService(
-        database, comfy_servers.store, comfy_profiles, comfy_connector,
+        database, comfy_servers.store, comfy_profiles, comfy_connector, loras=comfy_loras,
     )
     comfy_templates = TemplateStore(database)
     comfy_runs = RunService(
@@ -1602,7 +1604,7 @@ def create_app(
     app.state.comfy_provisioning = comfy_provisioning
     app.state.comfy_runs = comfy_runs
     register_comfy_routes(app, comfy_keys, comfy_servers, comfy_profiles, comfy_provisioning,
-                          comfy_templates, comfy_runs, require_user=require_user,
+                          comfy_templates, comfy_runs, comfy_loras, require_user=require_user,
                           error_model=ApiError, thumbnails=thumbnails)
     return app
 

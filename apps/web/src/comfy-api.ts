@@ -27,8 +27,9 @@ export interface ComfyModelFile { folder: typeof MODEL_FOLDERS[number]; file_nam
 export interface ComfyCustomNode { name: string; git_url: string; ref: string | null }
 export interface ComfyProfileDefinition {
   comfyui_ref: string | null; pip_index_url: string | null; torch_index_url: string; github_proxy: string | null
-  hf_endpoint: string; custom_nodes: ComfyCustomNode[]; models: ComfyModelFile[]
+  hf_endpoint: string; custom_nodes: ComfyCustomNode[]; models: ComfyModelFile[]; library_loras: string[]
 }
+export interface ComfyLora { sha256: string; file_name: string; bytes: number; created_at: number }
 export interface ComfyProfile { id: string; name: string; definition: ComfyProfileDefinition; created_at: number; updated_at: number }
 export interface ComfyPreset { key: string; name: string; description: string; definition: ComfyProfileDefinition }
 
@@ -96,6 +97,8 @@ export class ComfyApi {
     return this.api.comfy<ComfyRequirementResult>(`/api/comfy/servers/${serverId}/check`, json({ template_id: templateId, values }))
   }
 
+  loras() { return this.api.comfy<{ items: ComfyLora[] }>('/api/comfy/loras').then(page => page.items) }
+  deleteLora(sha: string) { return this.api.comfy<void>(`/api/comfy/loras/${sha}`, { method: 'DELETE' }) }
   presets() { return this.api.comfy<{ items: ComfyPreset[] }>('/api/comfy/profile-presets').then(page => page.items) }
   profiles() { return this.api.comfy<{ items: ComfyProfile[] }>('/api/comfy/profiles').then(page => page.items) }
   createProfile(name: string, definition: ComfyProfileDefinition) { return this.api.comfy<ComfyProfile>('/api/comfy/profiles', json({ name, definition })) }
@@ -158,6 +161,7 @@ const MESSAGES: Record<string, string> = {
   comfy_run_queue_full: '未完成的作图任务过多（上限 20），请等待或停止一些。',
   comfy_run_active: '任务仍在进行，请先停止。',
   comfy_image_not_found: '图片不存在或已删除。',
+  comfy_lora_not_found: 'LoRA 不存在或已删除。',
 }
 
 export function comfyErrorText(error: unknown): string {
@@ -172,7 +176,8 @@ const ITEM_CODES: Record<string, string> = {
   result_storage_unavailable: '本机存储空间不足', outcome_unknown: '结果未知（未重复提交）',
   comfy_requirements_missing: '服务器缺少节点或模型', interrupted: '服务重启中断',
   provision_base_failed: '安装 ComfyUI 失败', provision_node_failed: '安装节点失败', provision_model_failed: '下载模型失败',
-  provision_start_failed: '启动失败', comfy_start_timeout: 'ComfyUI 启动后未就绪', provision_internal_error: '内部错误',
+  provision_start_failed: '启动失败', provision_lora_missing: '本机 LoRA 库缺少所选 LoRA',
+  provision_lora_failed: '上传 LoRA 失败', comfy_start_timeout: 'ComfyUI 启动后未就绪', provision_internal_error: '内部错误',
 }
 
 export function failureText(code: string | null): string {

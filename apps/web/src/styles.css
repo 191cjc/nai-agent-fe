@@ -1104,3 +1104,5 @@ img.image-mirrored { transform: scaleX(-1); }
 .comfy-binding-editor input, .comfy-table input, .comfy-table select { width: 100%; min-width: 0; }
 .text-action.danger { color: #f0a0a0; }
 .header-comfy { display: inline-flex; gap: 6px; align-items: center; }
+.comfy-lora-picks { display: grid; gap: 4px; }
+.workflow-main > .comfy-card { margin-bottom: 12px; }

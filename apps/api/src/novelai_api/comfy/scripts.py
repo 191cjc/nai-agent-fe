@@ -233,3 +233,40 @@ rm -f "$dir/comfyui.pid"
 LOG_TAIL = r"""
 tail -n 40 "$1/comfyui.log" 2>/dev/null || true
 """
+
+# Usage: bash -s -- <dir> <file> <sha256> <size>
+# Exit 0 = verified file already present; 10 = upload needed (stale part removed).
+LORA_CHECK = r"""
+set -euo pipefail
+dir="$1"; file="$2"; sha="$3"; size="$4"
+target="$dir/ComfyUI/models/loras"
+mkdir -p "$target"
+cd "$target"
+if [ -f "$file" ] && [ "$(stat -c %s "$file")" = "$size" ]; then
+  if [ "$(cat ".$file.sha256" 2>/dev/null || true)" = "$sha" ] \
+      || [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$sha" ]; then
+    printf '%s\n' "$sha" > ".$file.sha256"
+    echo "[lora $file] already present"
+    exit 0
+  fi
+fi
+rm -f "$file.part"
+echo "[lora $file] uploading from this server"
+exit 10
+"""
+
+# Usage: bash -s -- <dir> <file> <sha256> <size>. Verifies <file>.part, then publishes.
+LORA_FINALIZE = r"""
+set -euo pipefail
+dir="$1"; file="$2"; sha="$3"; size="$4"
+cd "$dir/ComfyUI/models/loras"
+if [ "$(stat -c %s "$file.part" 2>/dev/null || echo 0)" != "$size" ] \
+    || [ "$(sha256sum "$file.part" | cut -d' ' -f1)" != "$sha" ]; then
+  rm -f "$file.part"
+  echo "[lora $file] verification failed"
+  exit 33
+fi
+mv -f "$file.part" "$file"
+printf '%s\n' "$sha" > ".$file.sha256"
+echo "[lora $file] done"
+"""

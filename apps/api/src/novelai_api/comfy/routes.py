@@ -9,6 +9,7 @@ from fastapi import Depends, Query, Response
 
 from ..thumbnails import ThumbnailBusy
 from .keys import KeyStore
+from .loras import ComfyLoraList, ComfyLoraView, LoraLibrary
 from .profiles import (
     PRESETS,
     ComfyPresetList,
@@ -57,7 +58,8 @@ from .templates import (
 
 def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles: ProfileStore,
                           provisioning: ProvisionService, templates: TemplateStore,
-                          runs: RunService, *, require_user, error_model, thumbnails):
+                          runs: RunService, loras: LoraLibrary, *, require_user, error_model,
+                          thumbnails):
     store = servers.store
     read_errors = {code: {"model": error_model} for code in (401, 404, 422, 503)}
     write_errors = {code: {"model": error_model} for code in (401, 403, 404, 409, 422, 503)}
@@ -148,6 +150,17 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
     async def comfy_provision_stop(job_id: UUID,
                                    user: Annotated[object, Depends(require_user)]):
         return await provisioning.stop_job(user.id, str(job_id))
+
+    @app.get("/api/comfy/loras", response_model=ComfyLoraList,
+             responses={c: {"model": error_model} for c in (401, 422, 503)})
+    def comfy_loras(_user: Annotated[object, Depends(require_user)]):
+        return ComfyLoraList(items=[ComfyLoraView(**vars(item)) for item in loras.list()])
+
+    @app.delete("/api/comfy/loras/{sha256}", status_code=204, responses=write_errors)
+    def comfy_lora_delete(sha256: str, _user: Annotated[object, Depends(require_user)]):
+        if not loras.remove(sha256):
+            raise ComfyFailure(404, "comfy_lora_not_found", "LoRA not found")
+        return Response(status_code=204)
 
     @app.get("/api/comfy/profile-presets", response_model=ComfyPresetList,
              responses={c: {"model": error_model} for c in (401, 422, 503)})
