@@ -1,0 +1,31 @@
+{
+  "completed_at": 1794728511.444086,
+  "dataset_bytes": 186760707,
+  "jobs": [
+    {
+      "job": "char_bojiaqiu_gpt_1115",
+      "sources": [
+        {
+          "changed": false,
+          "discarded": 1,
+          "expected": 55,
+          "jobs": 56,
+          "purged": 0,
+          "run_id": "afe5eb6a-2638-4a05-8a70-523f6aa1703f",
+          "written": 55
+        },
+        {
+          "changed": false,
+          "discarded": 7,
+          "expected": 69,
+          "jobs": 76,
+          "purged": 0,
+          "run_id": "071cf856-204d-452e-a22a-c36aa3b4862a",
+          "written": 69
+        }
+      ],
+      "written": 124
+    }
+  ],
+  "state": "prepared"
+}

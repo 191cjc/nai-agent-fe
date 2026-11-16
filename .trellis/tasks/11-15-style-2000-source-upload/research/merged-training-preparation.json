@@ -1,0 +1,1 @@
+{"jobs": [{"job": "style_2000_merged_1115", "source_counts": [{"run_id": "86bc9f42-b8ef-4ca7-84e1-09cf839f8ae7", "written": 1704}, {"run_id": "35542603-94ae-41de-9dff-9d5e0cdca13c", "written": 278}], "written": 1982}], "plan_sha256": "3154ebc3bb11e3684d865b29086b795954e18e29af9a43a3535a7742bf314a44", "state": "prepared"}

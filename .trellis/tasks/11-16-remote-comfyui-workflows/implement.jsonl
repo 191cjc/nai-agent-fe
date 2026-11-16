@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "backend verification gate"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "migration 0021 and backup rules"}
+{"file": ".trellis/spec/backend/api-contract.md", "reason": "OpenAPI snapshot and secret-free browser boundary"}
+{"file": ".trellis/spec/backend/durable-experiment-contract.md", "reason": "run lifecycle, no-resubmit recovery, lane pause pattern"}
+{"file": ".trellis/spec/backend/image-retention-contract.md", "reason": "private image store, capacity reserve, thumbnails"}
+{"file": ".trellis/spec/backend/deployment-contract.md", "reason": "systemd private state, API-first rollout"}
+{"file": ".trellis/spec/backend/http-response-contract.md", "reason": "bounded response reads for ComfyUI HTTP"}
+{"file": ".trellis/spec/frontend/workspace-contract.md", "reason": "auth state and same-origin paths for new page"}

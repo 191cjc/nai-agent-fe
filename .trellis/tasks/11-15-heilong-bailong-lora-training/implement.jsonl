@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/lora-training-contract.md", "reason": "Private exporter boundaries, immutable readiness, inherited GPU locks, actual exits, fail-stop and remote-only model policy."}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Synthetic offline checks and appropriate Ruff validation."}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Private database boundaries; synthetic fixtures only for agents."}
+{"file": ".trellis/tasks/11-15-heilong-bailong-lora-training/research/preflight.md", "reason": "Exact selected source metadata, new server constraints, reusable source fingerprints and pinned public provisioning sources."}

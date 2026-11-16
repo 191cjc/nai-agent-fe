@@ -1,0 +1,9 @@
+{
+  "state": "succeeded",
+  "method": "synthetic_rsync_ssh",
+  "bytes": 16777216,
+  "elapsed_seconds": 37.749,
+  "mib_per_second": 0.424,
+  "incompressible": true,
+  "includes_ssh_setup": true
+}

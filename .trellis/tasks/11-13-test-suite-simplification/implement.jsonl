@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Offline synthetic tests, Python 3.14, required checks and private /var/tmp verification storage."}
+{"file":".trellis/spec/backend/api-contract.md","reason":"Preserve secret-free OpenAPI, actual runtime errors and browser-private field boundaries when removing duplicated schema checks."}
+{"file":".trellis/spec/backend/dataset-recipe-contract.md","reason":"Shared weighted style normalization, sample-to-queue contracts, quotas, template boundaries and frontend verification policy."}
+{"file":".trellis/tasks/11-13-test-suite-simplification/research/audit.md","reason":"Source inventory, deletion anchors, setup coupling and near-duplicates that own distinct regressions."}

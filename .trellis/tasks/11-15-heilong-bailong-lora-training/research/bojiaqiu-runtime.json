@@ -1,0 +1,74 @@
+{
+  "gpu_csv": "100, 13826, 49140",
+  "lock_exclusion": {
+    "/hy-tmp/.aoqi_training_1109_v3.gpu.lock": "held",
+    "/hy-tmp/aoqi_training_1115_bojiaqiu/.controller.lock": "held"
+  },
+  "observed_at": 1794729186.9518254,
+  "original_immutable_sha256": {
+    "common.py": "e57f1d4fb3bf01a13d3f4eb95892601997ef7409e9ad882944f0f16a177dc335",
+    "frozen.py": "d2dc235ac5e40c6c573d62e69dd6ddb90e69615858bd96a8db8d4dabe18ba33c",
+    "plan.json": "d8cb60b111a0c4e7be39d0666d0b4d976ba3386a3417bbb2bd1f60921a7dd987",
+    "prepared.json": "cf695d147786ffc556263ed466391c9bc2b5ca4a87066cbbccfa3e6d1b1936cd",
+    "remote_train.py": "6d5d62bea1390542626f13884d60a67c7affa1c986e38b8f99e0367e5f8b5cae"
+  },
+  "readiness": {
+    "job": "char_bojiaqiu_gpt_1115",
+    "manifest_sha256": "0c88b677b251b64c2af765a70bb0b8734d3ffe179ac6ba6e0c9f3f60f946a7ce",
+    "operation": "aoqi_training_1115_bojiaqiu",
+    "plan_sha256": "5c4810ddffad9f46410b84f9d0a4b731c7c494d51dd871a1de83e6f381c0c2f8",
+    "verified_at": 1794728923.6211474,
+    "version": 1
+  },
+  "tail": {
+    "base": "/hy-tmp/models/NoobAI-XL-v1.1.safetensors",
+    "base_sha256": "6681e8e4b134c81f16533acedb0d406d7e5e366e1624b4105178c64d00b05d51",
+    "controller_pid": 8343,
+    "controller_start_ticks": 589429572,
+    "created_at": 1794729075.708726,
+    "current_job": "char_bojiaqiu_gpt_1115",
+    "jobs": [
+      {
+        "name": "char_bojiaqiu_gpt_1115",
+        "pid": 8346,
+        "pid_start_ticks": 589430437,
+        "progress": {
+          "checkpoint_count": 0,
+          "latest_checkpoint_epoch": 0,
+          "total_epochs": 12
+        },
+        "started_at": 1794729084.3876207,
+        "state": "training",
+        "waiting_since": 1794729082.6397002
+      }
+    ],
+    "operation": "aoqi_training_1115_bojiaqiu",
+    "queue": {
+      "active_jobs": [
+        "char_bojiaqiu_gpt_1115"
+      ],
+      "deferred_jobs": [],
+      "operation": "aoqi_training_1115_bojiaqiu",
+      "plan_sha256": "5c4810ddffad9f46410b84f9d0a4b731c7c494d51dd871a1de83e6f381c0c2f8",
+      "version": 1
+    },
+    "state": "running",
+    "train_root": "/hy-tmp/sd-scripts",
+    "updated_at": 1794729174.7271914
+  },
+  "tail_source_sha256": {
+    "common.py": "d7403c9c7a5827baf20b988f1bfe0d8344cfef0133c655bfd362dbab3e5850ac",
+    "frozen.py": "f64b5b2348c25821f1e09663c97af3a0a40b5e817135081885c3ac61bac2dce1",
+    "remote_train.py": "e5ecdf347019cdfa9dea4ef0e534595c38a796c994ec969f80e6c15ce2235fbb"
+  },
+  "target": "root@i-2.gpushare.com:50371",
+  "trainer_lock_fds": {
+    "8346": {
+      "gpu_device_descriptors": 25,
+      "lock_descriptors": {
+        "3": "/hy-tmp/aoqi_training_1115_bojiaqiu/.controller.lock",
+        "4": "/hy-tmp/.aoqi_training_1109_v3.gpu.lock"
+      }
+    }
+  }
+}

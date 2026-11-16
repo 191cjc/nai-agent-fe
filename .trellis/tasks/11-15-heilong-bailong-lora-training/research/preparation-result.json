@@ -1,0 +1,66 @@
+{
+  "completed_at": 1794725273.650306,
+  "datasets": [
+    {
+      "bytes": 126223499,
+      "job": "char_heilong_gpt_1115",
+      "pairs": 92
+    },
+    {
+      "bytes": 118467879,
+      "job": "char_bailong_gpt_1115",
+      "pairs": 96
+    }
+  ],
+  "jobs": [
+    {
+      "job": "char_heilong_gpt_1115",
+      "sources": [
+        {
+          "changed": false,
+          "discarded": 7,
+          "expected": 49,
+          "jobs": 56,
+          "purged": 0,
+          "run_id": "9d036051-3f86-49d7-9f5c-6b57280455a9",
+          "written": 49
+        },
+        {
+          "changed": false,
+          "discarded": 21,
+          "expected": 43,
+          "jobs": 64,
+          "purged": 0,
+          "run_id": "7acf1594-f04a-465a-9044-f162fe8caed0",
+          "written": 43
+        }
+      ],
+      "written": 92
+    },
+    {
+      "job": "char_bailong_gpt_1115",
+      "sources": [
+        {
+          "changed": false,
+          "discarded": 5,
+          "expected": 42,
+          "jobs": 47,
+          "purged": 0,
+          "run_id": "7e2a1435-6c5d-4419-91c1-9c61f3af0002",
+          "written": 42
+        },
+        {
+          "changed": false,
+          "discarded": 16,
+          "expected": 54,
+          "jobs": 70,
+          "purged": 0,
+          "run_id": "bd0df792-7da3-4d2a-acfa-b3178f3cc04a",
+          "written": 54
+        }
+      ],
+      "written": 96
+    }
+  ],
+  "state": "prepared"
+}

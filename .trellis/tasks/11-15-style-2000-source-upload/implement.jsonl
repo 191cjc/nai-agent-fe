@@ -1,0 +1,6 @@
+{"file":".trellis/spec/backend/lora-training-contract.md","reason":"Private exporter/transfer isolation, immutable readiness, metadata-only operational evidence"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Read-only private DB, schema15 recorded links and schema18 membership"}
+{"file":".trellis/spec/backend/dataset-run-contract.md","reason":"Content captions, overrides, discards and purges"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Synthetic verification and private var/tmp TMPDIR"}
+{"file":".trellis/tasks/11-15-style-2000-source-upload/research/source-evidence.md","reason":"Fixed source/target/SSH facts and reviewed helper source locations"}
+{"file":".trellis/tasks/11-15-style-2000-source-upload/research/merged-training-extension.md","reason":"Authorized single merged style model, remote-copy boundary, fixed baseline and source/predecessor pins"}

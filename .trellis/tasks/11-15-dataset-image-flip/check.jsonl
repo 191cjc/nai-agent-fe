@@ -1,0 +1,11 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend conventions and applicable contracts"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend contracts and spec status"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Private schema20 migration, transactional marks and synthetic verification"}
+{"file": ".trellis/spec/backend/api-contract.md", "reason": "Protected idempotent API and deterministic OpenAPI/TypeScript parity"}
+{"file": ".trellis/spec/backend/dataset-review-contract.md", "reason": "Stable indexes, purge intent, progressive review and private verification"}
+{"file": ".trellis/spec/backend/dataset-run-contract.md", "reason": "All browser export scopes, fresh metadata, discard and caption invariants"}
+{"file": ".trellis/spec/frontend/viewer-cache-contract.md", "reason": "Original-byte caches, URL ownership and selection/session guards"}
+{"file": ".trellis/spec/frontend/workspace-contract.md", "reason": "Resumed results, PNG sanitization and frontend verification restrictions"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Python3.14 frozen offline backend tests, Ruff and reserve checks"}
+{"file": ".trellis/tasks/11-15-dataset-image-flip/research/source-map.md", "reason": "Affected source owners and reversible metadata-only architecture"}
+{"file": ".trellis/spec/backend/dataset-image-edit-contract.md", "reason": "Final executable schema20 mirroring, rendering/export and lifecycle contract"}

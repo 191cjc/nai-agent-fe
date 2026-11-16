@@ -1,0 +1,30 @@
+{
+  "rounds": [
+    {
+      "bytes": 0,
+      "codes": {
+        "timeout": 2
+      },
+      "elapsed_seconds": 45.017,
+      "mib_per_second": 0.0,
+      "received_bytes": 408348,
+      "received_mib_per_second": 0.009,
+      "samples": 2,
+      "sources": [
+        {
+          "run_id": "86bc9f42-b8ef-4ca7-84e1-09cf839f8ae7",
+          "samples": 1,
+          "verified": 0
+        },
+        {
+          "run_id": "35542603-94ae-41de-9dff-9d5e0cdca13c",
+          "samples": 1,
+          "verified": 0
+        }
+      ],
+      "verified": 0,
+      "workers": 4
+    }
+  ],
+  "state": "benchmarked"
+}

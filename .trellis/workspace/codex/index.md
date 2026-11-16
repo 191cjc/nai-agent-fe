@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 6
-- **Last Active**: 2026-11-14
+- **Total Sessions**: 7
+- **Last Active**: 2026-11-15
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~211 | Active |
+| `journal-1.md` | ~245 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 7 | 2026-11-15 | Start Heilong Bailong and Bojiaqiu LoRA training | - | `feat/character-lora-workflow` |
 | 6 | 2026-11-14 | Clarify NovelAI character dataset poses | `bb6da79` | `feat/character-lora-workflow` |
 | 5 | 2026-11-13 | Add shared default NovelAI negative prompt | `b8eedfc` | `feat/character-lora-workflow` |
 | 4 | 2026-11-13 | Deploy combined four-view and recipe improvements | `99d22c4`, `aff15c8` | `feat/character-lora-workflow` |

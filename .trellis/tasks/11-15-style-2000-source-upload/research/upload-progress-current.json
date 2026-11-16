@@ -1,0 +1,13 @@
+{
+  "observed_at": 1794741830.634155,
+  "service_state": "inactive",
+  "service_substate": "dead",
+  "service_restarts": 2,
+  "ready": true,
+  "stage": "ready",
+  "verified_normalized_pairs": 1982,
+  "total_original_bytes": 3565171529,
+  "gpu_idle": true,
+  "style_training_started": false,
+  "training_source_merge_decision": "merge_into_one_lora"
+}

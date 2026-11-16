@@ -1,0 +1,38 @@
+{
+  "base": "/hy-tmp/models/NoobAI-XL-v1.1.safetensors",
+  "base_sha256": "6681e8e4b134c81f16533acedb0d406d7e5e366e1624b4105178c64d00b05d51",
+  "controller_alive": true,
+  "controller_pid": 8343,
+  "controller_start_ticks": 589429572,
+  "created_at": 1794729075.708726,
+  "current_job": "char_bojiaqiu_gpt_1115",
+  "jobs": [
+    {
+      "elapsed_seconds": 229,
+      "name": "char_bojiaqiu_gpt_1115",
+      "pid": 8346,
+      "pid_start_ticks": 589430437,
+      "progress": {
+        "checkpoint_count": 0,
+        "latest_checkpoint_epoch": 0,
+        "total_epochs": 12
+      },
+      "started_at": 1794729084.3876207,
+      "state": "training",
+      "waiting_since": 1794729082.6397002
+    }
+  ],
+  "operation": "aoqi_training_1115_bojiaqiu",
+  "queue": {
+    "active_jobs": [
+      "char_bojiaqiu_gpt_1115"
+    ],
+    "deferred_jobs": [],
+    "operation": "aoqi_training_1115_bojiaqiu",
+    "plan_sha256": "5c4810ddffad9f46410b84f9d0a4b731c7c494d51dd871a1de83e6f381c0c2f8",
+    "version": 1
+  },
+  "state": "running",
+  "train_root": "/hy-tmp/sd-scripts",
+  "updated_at": 1794729310.1579916
+}

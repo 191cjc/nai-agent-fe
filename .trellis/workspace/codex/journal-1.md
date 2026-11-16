@@ -209,3 +209,37 @@ Refined 74 Precise action defaults with modest action emphasis, clear support ge
 ### Next Steps
 
 - Not deployed. Existing workflows can adopt updated text through NovelAI content library Restore defaults, which replaces edited/custom entries. Actual provider pose accuracy remains unverified. Leave parallel test-suite-simplification task untouched.
+
+
+## Session 7: Start Heilong Bailong and Bojiaqiu LoRA training
+<!-- trellis-session: v=2 fp=5e2391cfd3ca62fb -->
+
+**Date**: 2026-11-15
+**Task**: Start Heilong Bailong and Bojiaqiu LoRA training
+**Branch**: `feat/character-lora-workflow`
+
+### Summary
+
+Provisioned i-2:50371; verified original two roles complete and launched guarded Bojiaqiu tail. Final tail completion remains pending.
+
+### Main Changes
+
+- Prepared privacy-preserving92/96/124-pair snapshots; preserved accepted original identities and remote-only weights.
+- Fixed actual-trainer lock inheritance and post-readiness artifact validation; recorded executable contracts.
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] Independent source checks:38 original and17 tail synthetic tests, Ruff and compilation passed; no typechecker configured.
+- [OK] Live CUDA/bf16/tokenizers/base hash, original12 artifact hashes, overlap timestamps and actual tail GPU/FD locks verified.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Observe Bojiaqiu status, then verify-completion after actual success; preserve all accepted state and keep task in progress.

@@ -1,0 +1,45 @@
+{
+  "predecessor": {
+    "jobs": [
+      {
+        "name": "char_heilong_gpt_1115",
+        "trigger": "aoqiheilong"
+      },
+      {
+        "name": "char_bailong_gpt_1115",
+        "trigger": "aoqibailong"
+      }
+    ],
+    "operation": "aoqi_training_1115_heilong_bailong",
+    "plan_sha256": "d8cb60b111a0c4e7be39d0666d0b4d976ba3386a3417bbb2bd1f60921a7dd987",
+    "prepared_sha256": "cf695d147786ffc556263ed466391c9bc2b5ca4a87066cbbccfa3e6d1b1936cd",
+    "root": "/hy-tmp/aoqi_training_1115_heilong_bailong"
+  },
+  "sources": [
+    {
+      "discarded_images": 1,
+      "lane": "gpt",
+      "missing_files": 0,
+      "owner": "48fd7397-53cc-422a-8bac-69293871848c",
+      "purged_images": 0,
+      "retained_images": 55,
+      "run_id": "afe5eb6a-2638-4a05-8a70-523f6aa1703f",
+      "source_bytes": 134470928,
+      "status": "completed",
+      "successful_images": 56
+    },
+    {
+      "discarded_images": 7,
+      "lane": "gpt",
+      "missing_files": 0,
+      "owner": "48fd7397-53cc-422a-8bac-69293871848c",
+      "purged_images": 0,
+      "retained_images": 69,
+      "run_id": "071cf856-204d-452e-a22a-c36aa3b4862a",
+      "source_bytes": 152941598,
+      "status": "completed",
+      "successful_images": 76
+    }
+  ],
+  "staging": "/var/tmp/bojiaqiu-tail-source-99soyuh7"
+}

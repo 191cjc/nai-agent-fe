@@ -1,0 +1,47 @@
+{
+  "base": {
+    "bytes": 7105349958,
+    "category": "base",
+    "filename": "/hy-tmp/models/NoobAI-XL-v1.1.safetensors",
+    "sha256": "6681e8e4b134c81f16533acedb0d406d7e5e366e1624b4105178c64d00b05d51",
+    "state": "ready",
+    "updated_at": 1794723103.4057956
+  },
+  "disk_free_bytes": 46559969280,
+  "preflight": {
+    "imports": {
+      "library.sdxl_train_util": {
+        "state": "passed"
+      },
+      "networks.lora": {
+        "state": "passed"
+      },
+      "sdxl_train_network": {
+        "state": "passed"
+      },
+      "torch": {
+        "state": "passed"
+      }
+    },
+    "tokenizers": {
+      "laion/CLIP-ViT-bigG-14-laion2B-39B-b160k": {
+        "state": "passed",
+        "vocab_size": 49408
+      },
+      "openai/clip-vit-large-patch14": {
+        "state": "passed",
+        "vocab_size": 49408
+      }
+    },
+    "trainer_cli_exit_code": 0
+  },
+  "source": {
+    "archive_sha256": "89a562f447c600d1b85b04bda50ad2432f3ff55d7ada3f45a0d0fe64bbdec55f",
+    "category": "source",
+    "directory": "/hy-tmp/sd-scripts",
+    "revision": "cb70b96858477e716a2096292ab8aab433277f38",
+    "state": "ready",
+    "updated_at": 1794722297.9049647
+  },
+  "target": "root@i-2.gpushare.com:50371"
+}

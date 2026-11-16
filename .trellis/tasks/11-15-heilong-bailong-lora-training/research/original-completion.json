@@ -1,0 +1,103 @@
+{
+  "jobs": [
+    {
+      "artifacts": [
+        {
+          "bytes": 170546780,
+          "name": "aoqiheilong-000002.safetensors",
+          "sha256": "d13dc984da94a28a9ce95b8baac05155c80ccb7d4d116ba39072ef45bf28ac02"
+        },
+        {
+          "bytes": 170546780,
+          "name": "aoqiheilong-000004.safetensors",
+          "sha256": "f22e5fd0dcc2ac9c2cb63621cf45c7c014f74ce578652acc15fc5c707b333c0a"
+        },
+        {
+          "bytes": 170546780,
+          "name": "aoqiheilong-000006.safetensors",
+          "sha256": "44253e12f0ed058b8a4c34e580b903f1f32e0389864654236b656ca6a35341bf"
+        },
+        {
+          "bytes": 170546780,
+          "name": "aoqiheilong-000008.safetensors",
+          "sha256": "4e6e594fdee5e846514c2c41874cd610f5a4bbc9abc20f21036fb6de92f607dc"
+        },
+        {
+          "bytes": 170546780,
+          "name": "aoqiheilong-000010.safetensors",
+          "sha256": "0d4cf9703dc188cc7b37d7439fdade026d4964649508f260c51a220f442b7948"
+        },
+        {
+          "bytes": 170546780,
+          "name": "aoqiheilong.safetensors",
+          "sha256": "6522e57f74d1c540c664e9e15cdf66a8198ff927006254a5e09a82be3b825b39"
+        }
+      ],
+      "elapsed_seconds": 1064,
+      "exit_code": 0,
+      "finished_at": 1794727577.8324149,
+      "name": "char_heilong_gpt_1115",
+      "pid": 6979,
+      "pid_start_ticks": 589173388,
+      "progress": {
+        "checkpoint_count": 6,
+        "latest_checkpoint_epoch": 10,
+        "total_epochs": 12
+      },
+      "started_at": 1794726513.8961194,
+      "state": "succeeded",
+      "waiting_since": 1794726513.7316897
+    },
+    {
+      "artifacts": [
+        {
+          "bytes": 170547596,
+          "name": "aoqibailong-000002.safetensors",
+          "sha256": "c6499aafcaa707c03b6a4a1230a4cfa0aa5dfa280e957a9d33d7d98d80d5c895"
+        },
+        {
+          "bytes": 170547596,
+          "name": "aoqibailong-000004.safetensors",
+          "sha256": "9497fb06edde83f185b445d8347fd6104b1e64943f35d6109451a488d302ca9f"
+        },
+        {
+          "bytes": 170547596,
+          "name": "aoqibailong-000006.safetensors",
+          "sha256": "ffdf7047976e5cad1741ea57f1dc93bbcdb1690de8d34fe34c69bd52f3368fa8"
+        },
+        {
+          "bytes": 170547596,
+          "name": "aoqibailong-000008.safetensors",
+          "sha256": "d65b58f1ccaa31ca89e1c0b21b4636343de829473ac5058e973c24e2416c7c2a"
+        },
+        {
+          "bytes": 170547596,
+          "name": "aoqibailong-000010.safetensors",
+          "sha256": "7f2b514ee8d353b33a6526c404abb7b3ccbc19cd94cce241b1997006f98966ac"
+        },
+        {
+          "bytes": 170547596,
+          "name": "aoqibailong.safetensors",
+          "sha256": "a70fcac0379197072033787a42a086216e81ed164abd44a72e9993bcb8f25500"
+        }
+      ],
+      "elapsed_seconds": 1107,
+      "exit_code": 0,
+      "finished_at": 1794728685.4731297,
+      "name": "char_bailong_gpt_1115",
+      "pid": 7459,
+      "pid_start_ticks": 589279882,
+      "progress": {
+        "checkpoint_count": 6,
+        "latest_checkpoint_epoch": 10,
+        "total_epochs": 12
+      },
+      "started_at": 1794727578.842644,
+      "state": "succeeded",
+      "waiting_since": 1794727577.8344867
+    }
+  ],
+  "operation": "aoqi_training_1115_heilong_bailong",
+  "plan_sha256": "d8cb60b111a0c4e7be39d0666d0b4d976ba3386a3417bbb2bd1f60921a7dd987",
+  "state": "verified_completed"
+}

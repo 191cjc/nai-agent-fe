@@ -1,0 +1,1 @@
+{"checkpoint_count": 0, "gpu": ["NVIDIA GeForce RTX 4090, 2404, 49140, 0"], "job_state": "training", "latent_cache_count": 462, "observed_at": 1794744106.2694385, "state": "running", "trainer_alive": true, "trainer_cuda_device_handles": true, "trainer_pid": 12765, "trainer_start_ticks": 590914211}

@@ -1,0 +1,5 @@
+{"file":".trellis/spec/backend/lora-training-contract.md","reason":"Independent review of dataset/privacy/readiness and active trainer isolation"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Offline synthetic tests, Ruff, compilation and no configured type checker"}
+{"file":".trellis/spec/backend/dataset-run-contract.md","reason":"Content caption and review-mark correctness"}
+{"file":".trellis/tasks/11-15-style-2000-source-upload/research/source-evidence.md","reason":"Fixed operational source/target facts"}
+{"file":".trellis/tasks/11-15-style-2000-source-upload/research/merged-training-extension.md","reason":"Verify exact merge, private caption prefix, source immutability and training acceptance/locks"}

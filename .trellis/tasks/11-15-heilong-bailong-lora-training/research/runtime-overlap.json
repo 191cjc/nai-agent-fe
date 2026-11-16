@@ -1,0 +1,116 @@
+{
+  "controller": {
+    "base": "/hy-tmp/models/NoobAI-XL-v1.1.safetensors",
+    "base_sha256": "6681e8e4b134c81f16533acedb0d406d7e5e366e1624b4105178c64d00b05d51",
+    "controller_pid": 6912,
+    "controller_start_ticks": 589172840,
+    "created_at": 1794726508.414252,
+    "current_job": "char_heilong_gpt_1115",
+    "jobs": [
+      {
+        "name": "char_heilong_gpt_1115",
+        "pid": 6979,
+        "pid_start_ticks": 589173388,
+        "progress": {
+          "checkpoint_count": 2,
+          "latest_checkpoint_epoch": 4,
+          "total_epochs": 12
+        },
+        "started_at": 1794726513.8961194,
+        "state": "training",
+        "waiting_since": 1794726513.7316897
+      },
+      {
+        "name": "char_bailong_gpt_1115",
+        "state": "pending"
+      }
+    ],
+    "operation": "aoqi_training_1115_heilong_bailong",
+    "queue": {
+      "active_jobs": [
+        "char_heilong_gpt_1115",
+        "char_bailong_gpt_1115"
+      ],
+      "deferred_jobs": [],
+      "operation": "aoqi_training_1115_heilong_bailong",
+      "plan_sha256": "d8cb60b111a0c4e7be39d0666d0b4d976ba3386a3417bbb2bd1f60921a7dd987",
+      "version": 1
+    },
+    "state": "running",
+    "train_root": "/hy-tmp/sd-scripts",
+    "updated_at": 1794726919.81225
+  },
+  "datasets": [
+    {
+      "checkpoints": [
+        {
+          "bytes": 170546780,
+          "mtime": 1794726739.4825091,
+          "name": "aoqiheilong-000002.safetensors"
+        },
+        {
+          "bytes": 170546780,
+          "mtime": 1794726906.1174073,
+          "name": "aoqiheilong-000004.safetensors"
+        }
+      ],
+      "job": "char_heilong_gpt_1115",
+      "readiness": {
+        "job": "char_heilong_gpt_1115",
+        "manifest_sha256": "2be6a9895f026716db398cb8dd0640b4ff68799633ac281f549f926aa5a1f5d1",
+        "operation": "aoqi_training_1115_heilong_bailong",
+        "plan_sha256": "d8cb60b111a0c4e7be39d0666d0b4d976ba3386a3417bbb2bd1f60921a7dd987",
+        "verified_at": 1794726281.0103097,
+        "version": 1
+      },
+      "ready": true,
+      "received_bytes": 126223499,
+      "received_files": 184
+    },
+    {
+      "checkpoints": [],
+      "job": "char_bailong_gpt_1115",
+      "ready": false,
+      "received_bytes": 59116389,
+      "received_files": 100
+    }
+  ],
+  "gpu_csv": "100, 13826, 49140",
+  "locks": {
+    "/hy-tmp/.aoqi_training_1109_v3.gpu.lock": "held",
+    "/hy-tmp/aoqi_training_1115_heilong_bailong/.controller.lock": "held"
+  },
+  "observed_at": 1794726928.1544569,
+  "target": "root@i-2.gpushare.com:50371",
+  "trainer_fds": {
+    "6979": {
+      "10": "/dev/nvidiactl",
+      "11": "/dev/nvidia-uvm",
+      "12": "/dev/nvidia2",
+      "13": "/dev/nvidia2",
+      "14": "/dev/nvidia2",
+      "15": "/dev/nvidia2",
+      "18": "/dev/nvidiactl",
+      "19": "/dev/nvidia2",
+      "20": "/dev/nvidia-uvm",
+      "21": "/dev/nvidia2",
+      "22": "/dev/nvidia2",
+      "27": "/dev/nvidia2",
+      "28": "/dev/nvidia2",
+      "29": "/dev/nvidia2",
+      "3": "/hy-tmp/aoqi_training_1115_heilong_bailong/.controller.lock",
+      "30": "/dev/nvidia2",
+      "31": "/dev/nvidia2",
+      "32": "/dev/nvidia2",
+      "34": "/dev/nvidia2",
+      "35": "/dev/nvidia2",
+      "36": "/dev/nvidia2",
+      "37": "/dev/nvidia2",
+      "38": "/dev/nvidia2",
+      "39": "/dev/nvidia2",
+      "4": "/hy-tmp/.aoqi_training_1109_v3.gpu.lock",
+      "40": "/dev/nvidia2",
+      "41": "/dev/nvidia2"
+    }
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "checked_at": 1794723650.3541768,
+  "sources": [
+    {
+      "discarded_images": 7,
+      "lane": "gpt",
+      "missing_files": 0,
+      "owner": "48fd7397-53cc-422a-8bac-69293871848c",
+      "purged_images": 0,
+      "retained_images": 49,
+      "role": "heilong",
+      "run_id": "9d036051-3f86-49d7-9f5c-6b57280455a9",
+      "source_bytes": 110798618,
+      "status": "completed",
+      "successful_images": 56,
+      "successful_jobs": 56
+    },
+    {
+      "discarded_images": 21,
+      "lane": "gpt",
+      "missing_files": 0,
+      "owner": "48fd7397-53cc-422a-8bac-69293871848c",
+      "purged_images": 0,
+      "retained_images": 43,
+      "role": "heilong",
+      "run_id": "7acf1594-f04a-465a-9044-f162fe8caed0",
+      "source_bytes": 91457727,
+      "status": "completed",
+      "successful_images": 64,
+      "successful_jobs": 64
+    },
+    {
+      "discarded_images": 5,
+      "lane": "gpt",
+      "missing_files": 0,
+      "owner": "48fd7397-53cc-422a-8bac-69293871848c",
+      "purged_images": 0,
+      "retained_images": 42,
+      "role": "bailong",
+      "run_id": "7e2a1435-6c5d-4419-91c1-9c61f3af0002",
+      "source_bytes": 80733962,
+      "status": "completed",
+      "successful_images": 47,
+      "successful_jobs": 47
+    },
+    {
+      "discarded_images": 16,
+      "lane": "gpt",
+      "missing_files": 0,
+      "owner": "48fd7397-53cc-422a-8bac-69293871848c",
+      "purged_images": 0,
+      "retained_images": 54,
+      "role": "bailong",
+      "run_id": "bd0df792-7da3-4d2a-acfa-b3178f3cc04a",
+      "source_bytes": 101873468,
+      "status": "completed",
+      "successful_images": 70,
+      "successful_jobs": 70
+    }
+  ]
+}

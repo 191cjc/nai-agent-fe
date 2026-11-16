@@ -1,0 +1,87 @@
+{
+  "base": "/hy-tmp/models/NoobAI-XL-v1.1.safetensors",
+  "base_sha256": "6681e8e4b134c81f16533acedb0d406d7e5e366e1624b4105178c64d00b05d51",
+  "controller_alive": true,
+  "controller_pid": 6912,
+  "controller_start_ticks": 589172840,
+  "created_at": 1794726508.414252,
+  "current_job": "char_bailong_gpt_1115",
+  "jobs": [
+    {
+      "artifacts": [
+        {
+          "bytes": 170546780,
+          "name": "aoqiheilong-000002.safetensors",
+          "sha256": "d13dc984da94a28a9ce95b8baac05155c80ccb7d4d116ba39072ef45bf28ac02"
+        },
+        {
+          "bytes": 170546780,
+          "name": "aoqiheilong-000004.safetensors",
+          "sha256": "f22e5fd0dcc2ac9c2cb63621cf45c7c014f74ce578652acc15fc5c707b333c0a"
+        },
+        {
+          "bytes": 170546780,
+          "name": "aoqiheilong-000006.safetensors",
+          "sha256": "44253e12f0ed058b8a4c34e580b903f1f32e0389864654236b656ca6a35341bf"
+        },
+        {
+          "bytes": 170546780,
+          "name": "aoqiheilong-000008.safetensors",
+          "sha256": "4e6e594fdee5e846514c2c41874cd610f5a4bbc9abc20f21036fb6de92f607dc"
+        },
+        {
+          "bytes": 170546780,
+          "name": "aoqiheilong-000010.safetensors",
+          "sha256": "0d4cf9703dc188cc7b37d7439fdade026d4964649508f260c51a220f442b7948"
+        },
+        {
+          "bytes": 170546780,
+          "name": "aoqiheilong.safetensors",
+          "sha256": "6522e57f74d1c540c664e9e15cdf66a8198ff927006254a5e09a82be3b825b39"
+        }
+      ],
+      "elapsed_seconds": 1064,
+      "exit_code": 0,
+      "finished_at": 1794727577.8324149,
+      "name": "char_heilong_gpt_1115",
+      "pid": 6979,
+      "pid_start_ticks": 589173388,
+      "progress": {
+        "checkpoint_count": 6,
+        "latest_checkpoint_epoch": 10,
+        "total_epochs": 12
+      },
+      "started_at": 1794726513.8961194,
+      "state": "succeeded",
+      "waiting_since": 1794726513.7316897
+    },
+    {
+      "elapsed_seconds": 322,
+      "name": "char_bailong_gpt_1115",
+      "pid": 7459,
+      "pid_start_ticks": 589279882,
+      "progress": {
+        "checkpoint_count": 1,
+        "latest_checkpoint_epoch": 2,
+        "total_epochs": 12
+      },
+      "started_at": 1794727578.842644,
+      "state": "training",
+      "waiting_since": 1794727577.8344867
+    }
+  ],
+  "operation": "aoqi_training_1115_heilong_bailong",
+  "queue": {
+    "active_jobs": [
+      "char_heilong_gpt_1115",
+      "char_bailong_gpt_1115"
+    ],
+    "deferred_jobs": [],
+    "operation": "aoqi_training_1115_heilong_bailong",
+    "plan_sha256": "d8cb60b111a0c4e7be39d0666d0b4d976ba3386a3417bbb2bd1f60921a7dd987",
+    "version": 1
+  },
+  "state": "running",
+  "train_root": "/hy-tmp/sd-scripts",
+  "updated_at": 1794727894.553087
+}
