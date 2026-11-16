@@ -1007,3 +1007,20 @@ def test_links_are_stored_server_side_and_never_returned_to_the_browser(tmp_path
         with database.connect() as connection:
             remaining = connection.execute("SELECT COUNT(*) FROM provider_image_links")
             assert remaining.fetchone()[0] == 0
+
+
+def test_generations_share_one_pooled_client_until_closed() -> None:
+    transport, calls = mock_mcp()
+    provider = provider_for(transport)
+    provider.generate(PARAMETERS)
+    client = provider._client
+    assert client is not None and not client.is_closed
+    provider.generate(PARAMETERS)
+    assert provider._client is client  # TCP/TLS pool reused across jobs
+    # Each job still opens its own MCP session and refreshes discovery.
+    assert [call["method"] for call in calls].count("initialize") == 2
+    provider.close()
+    assert client.is_closed and provider._client is None
+    provider.generate(PARAMETERS)  # a closed provider reopens lazily
+    assert provider._client is not None and provider._client is not client
+    provider.close()

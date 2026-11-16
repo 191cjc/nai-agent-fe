@@ -229,6 +229,8 @@ def create_app(
             await asyncio.to_thread(experiments.stop)
             await asyncio.to_thread(manager.stop)
             await balance_service.close()
+            if isinstance(image_provider, NovelAiMcpProvider):
+                await asyncio.to_thread(image_provider.close)
             if isinstance(advice_runner, CodexAdviceRunner):
                 await advice_runner.close()
 

@@ -5,8 +5,10 @@ import binascii
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import nullcontext
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -33,6 +35,9 @@ MAX_VIBE_TOKEN_CHARS = 8 * 1024 * 1024
 VIBE_TOKEN = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
 PROTOCOL_VERSION = "2025-06-18"
 MAX_IMAGE_LINK_CHARS = 2048
+# Pooled connections idle longer than this are dropped rather than reused; it stays well
+# under nginx's default 75 s keepalive_timeout so the server never closes one first.
+KEEPALIVE_EXPIRY = 30.0
 _URL_IN_TEXT = re.compile(r"https://[^\s\"'<>()\[\]{}]+")
 REQUIRED_FIELDS = frozenset(
     {
@@ -167,6 +172,30 @@ class NovelAiMcpProvider:
         base = urlsplit(url)
         self._link_host = base.netloc.lower()
         self._link_prefix = base.path.rstrip("/") + "/images/"
+        # One pooled client for every generation: TCP+TLS setup to the distant endpoint
+        # (~178 ms RTT) is paid once, not per job. Each job still opens its own MCP session.
+        self._client: httpx.Client | None = None
+        self._client_lock = threading.Lock()
+
+    def _http(self) -> httpx.Client:
+        with self._client_lock:
+            if self._client is None:
+                self._client = httpx.Client(
+                    transport=self.transport,
+                    timeout=httpx.Timeout(self.timeout, connect=5.0),
+                    limits=httpx.Limits(
+                        max_connections=4, max_keepalive_connections=2,
+                        keepalive_expiry=KEEPALIVE_EXPIRY,
+                    ),
+                    follow_redirects=False,
+                )
+            return self._client
+
+    def close(self) -> None:
+        with self._client_lock:
+            client, self._client = self._client, None
+        if client is not None:
+            client.close()
 
     def _image_link(self, value: Any) -> str | None:
         if not isinstance(value, str):
@@ -346,11 +375,8 @@ class NovelAiMcpProvider:
                 raise ProviderFailure("invalid_mcp_response")
             return result
 
-        with httpx.Client(
-            transport=self.transport,
-            timeout=httpx.Timeout(self.timeout, connect=5.0),
-            follow_redirects=False,
-        ) as client:
+        # The pooled client outlives this job; only the MCP session below is per job.
+        with nullcontext(self._http()) as client:
             result = send(
                 client,
                 "initialize",
