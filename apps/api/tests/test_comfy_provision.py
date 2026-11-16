@@ -123,7 +123,11 @@ def test_profile_validation_presets_and_url_resolution(database: Database) -> No
     with client_for(database, connector) as client:
         login(client, database, "alice")
         presets = client.get("/api/comfy/profile-presets").json()["items"]
-        assert [preset["key"] for preset in presets] == ["noobai-eps-1.1", "noobai-eps-vpred"]
+        assert [preset["key"] for preset in presets] == [
+            "noobai-eps-1.1", "noobai-eps-vpred", "noobai-multi"]
+        multi = presets[2]["definition"]
+        assert [n["name"] for n in multi["custom_nodes"]] == ["ComfyUI-ppm"]
+        assert {m["folder"] for m in multi["models"]} == {"checkpoints", "controlnet"}
         eps = presets[0]["definition"]["models"][0]
         assert eps["file_name"] == "NoobAI-XL-v1.1.safetensors" and eps["size"] == 7105349958
 
@@ -196,7 +200,7 @@ def test_full_provision_runs_steps_in_order_and_records_probe(
                       "https://download.pytorch.org/whl/cu128"]),
             ("node", [directory, "ComfyUI-Impact-Pack",
                       "https://ghproxy.example/https://github.com/ltdrdata/x", "main",
-                      ""]),
+                      "", "https://ghproxy.example/https://codeload.github.com/ltdrdata/x/tar.gz/main"]),
             ("model", [directory, "checkpoints", "NoobAI-XL-v1.1.safetensors",
                        "https://hf-mirror.com/Laxhar/noobai-XL-1.1/resolve/main/"
                        "NoobAI-XL-v1.1.safetensors",
@@ -580,3 +584,26 @@ def test_lora_scripts_detect_present_and_verify_uploads(shell) -> None:
     assert run(scripts.LORA_FINALIZE, *args).returncode == 0
     assert (folder / "a.safetensors").read_bytes() == data
     assert "already present" in run(scripts.LORA_CHECK, *args).stdout
+
+
+def test_node_script_installs_github_archive_once(shell, tmp_path: Path) -> None:
+    import tarfile
+
+    run, calls, remote, directory = shell
+    assert run(scripts.BASE, str(directory), "https://github.com/Comfy-Org/ComfyUI.git", "",
+               "", "https://torch.example").returncode == 0
+    calls()
+    source = tmp_path / "pkg"
+    (source / "repo-abc").mkdir(parents=True)
+    (source / "repo-abc" / "__init__.py").write_text("NODE_CLASS_MAPPINGS = {}\n")
+    with tarfile.open(remote / "abc123", "w:gz") as archive:
+        archive.add(source / "repo-abc", arcname="repo-abc")
+    args = (str(directory), "my-node", "https://github.com/a/my-node", "abc123", "",
+            "https://codeload.github.com/a/my-node/tar.gz/abc123")
+    first = run(scripts.NODE, *args)
+    assert first.returncode == 0, first.stdout + first.stderr
+    node = directory / "ComfyUI" / "custom_nodes" / "my-node"
+    assert (node / "__init__.py").is_file() and (node / ".nai-installed").read_text() == "abc123\n"
+    assert not [line for line in calls() if line.startswith("git clone")]
+    assert "already installed" in run(scripts.NODE, *args).stdout
+    assert calls() == []

@@ -108,14 +108,25 @@ fi
 log "done"
 """
 
-# Usage: bash -s -- <dir> <name> <git_url> <ref|""> <pip_index|"">
+# Usage: bash -s -- <dir> <name> <git_url> <ref|""> <pip_index|""> <archive_url|"">
+# GitHub nodes install from a source tarball (rental hosts often cannot git clone
+# from GitHub); other hosts use a shallow git clone. ".nai-installed" marks success.
 NODE = r"""
 set -euo pipefail
-dir="$1"; name="$2"; url="$3"; ref="$4"; pip_index="$5"
+dir="$1"; name="$2"; url="$3"; ref="$4"; pip_index="$5"; archive="${6:-}"
 log() { printf '[node %s] %s\n' "$name" "$*"; }
 cd "$dir/ComfyUI/custom_nodes"
-if [ -d "$name/.git" ]; then
+if [ -d "$name/.git" ] || [ -f "$name/.nai-installed" ]; then
   log "already installed"
+elif [ -n "$archive" ]; then
+  log "downloading source archive"
+  rm -rf "$name.partial" "$name.tar.gz"
+  curl -fsSL --retry 5 --retry-delay 5 --connect-timeout 30 -o "$name.tar.gz" "$archive"
+  mkdir "$name.partial"
+  tar -xzf "$name.tar.gz" -C "$name.partial" --strip-components=1
+  rm -f "$name.tar.gz"
+  printf '%s\n' "${ref:-HEAD}" > "$name.partial/.nai-installed"
+  mv "$name.partial" "$name"
 else
   log "cloning"
   rm -rf "$name.partial"

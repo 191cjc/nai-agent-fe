@@ -293,6 +293,7 @@ class ProvisionService:
                         await self._script(session, job, f"node:{node.name}", scripts.NODE, [
                             directory, node.name, definition.github(node.git_url),
                             node.ref or "", definition.pip_index_url or "",
+                            definition.node_archive(node) or "",
                         ], "provision_node_failed")
                     for model in definition.models:
                         await self._script(session, job, f"model:{model.file_name}",

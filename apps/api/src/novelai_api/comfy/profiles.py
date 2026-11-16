@@ -168,6 +168,15 @@ class ComfyProfileDefinition(BaseModel):
             return self.github_proxy + url
         return url
 
+    def node_archive(self, node: ComfyCustomNode) -> str | None:
+        """Source tarball for a GitHub node at its ref (or default branch)."""
+        match = re.fullmatch(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?",
+                             node.git_url)
+        if match is None:
+            return None
+        archive = f"https://codeload.github.com/{match[1]}/{match[2]}/tar.gz/{node.ref or 'HEAD'}"
+        return (self.github_proxy + archive) if self.github_proxy else archive
+
     def model_url(self, model: ComfyModelFile) -> str:
         match = _HF_SOURCE.match(model.source)
         if match is None:
@@ -222,6 +231,24 @@ NOOBAI_VPRED = ComfyModelFile(
     sha256="ea349eeae87ca8d25ba902c93810f7ca83e5c82f920edf12f273af004ae02819",
     size=7105350110,
 )
+NOOB_OPENPOSE = ComfyModelFile(
+    folder="controlnet", file_name="noob_openpose_pre.safetensors",
+    source="https://hf-mirror.com/Laxhar/noob_openpose/resolve/"
+           "bacf43af0132cd5ab9a74cbc95690b38a5c47b53/openpose_pre.safetensors",
+    sha256="918cfc4d7def165ea7a06bee10841fe525332515f8a0486c5cb2a171ec40b873",
+    size=2502140008,
+)
+NOOB_DEPTH = ComfyModelFile(
+    folder="controlnet", file_name="noob_depth_midas_v1_1.fp16.safetensors",
+    source="https://hf-mirror.com/Eugeoter/noob-sdxl-controlnet-depth_midas-v1-1/resolve/"
+           "c1ad4b8ad17249210797bc2095c16ac29dcdb48f/diffusion_pytorch_model.fp16.safetensors",
+    sha256="678b94ef3260744a1e9e50932ef8895e7f7fabf25eec7fd5cc96298f7220fe50",
+    size=2502139136,
+)
+PPM_NODE = ComfyCustomNode(
+    name="ComfyUI-ppm", git_url="https://github.com/pamparamm/ComfyUI-ppm",
+    ref="4826dfddfb75f8fe431a3627f407e9421418bcaf",
+)
 PRESETS = (
     ComfyProfilePreset(
         key="noobai-eps-1.1", name="NoobAI-XL eps v1.1",
@@ -234,6 +261,15 @@ PRESETS = (
             "同时准备 V-pred 1.0（再多约 7.1 GB；工作流需 ModelSamplingDiscrete v_prediction）"
         ),
         definition=ComfyProfileDefinition(models=[NOOBAI_EPS, NOOBAI_VPRED]),
+    ),
+    ComfyProfilePreset(
+        key="noobai-multi", name="NoobAI-XL eps v1.1 多人构图",
+        description=(
+            "eps v1.1 + Attention Couple（ComfyUI-ppm，固定版本）+ NoobAI openpose/depth "
+            "ControlNet（各约 2.5 GB）"
+        ),
+        definition=ComfyProfileDefinition(models=[NOOBAI_EPS, NOOB_OPENPOSE, NOOB_DEPTH],
+                                          custom_nodes=[PPM_NODE]),
     ),
 )
 
