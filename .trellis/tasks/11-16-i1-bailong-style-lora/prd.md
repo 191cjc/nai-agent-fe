@@ -62,3 +62,19 @@ Training text encoders disables latent-only caching of text embeddings; no
 - AC3: Bailong trainer accepted once; exit 0 with 6 epoch saves + final verified.
 - AC4: style starts only after AC3; same verification on completion.
 - AC5: no private content in any visible output.
+
+## Runtime result (2026-11-16)
+
+- Trainer kohya-ss/sd-scripts `cb70b96` fetched as a codeload tarball (git fetch
+  timed out from the host) plus lycoris-lora; imports/CLI/CUDA verified. Base
+  SHA-256 verified. 4 parallel SSH streams gave no speedup (0.55 MiB/s total).
+- Export: Bailong 96 (42+54), style 1704 retained -> seeded 800.
+- Bailong: exit 0, ~25 min, 6 artifacts verified; final 342,474,836 bytes.
+- Style LoCon: exit 0, 6 artifacts verified; final 371,081,184 bytes.
+- `verify-completion`: verified_completed. Finals downloaded and hash-checked
+  to this host, then moved into the project LoRA library.
+- Upload-only operation `aoqi_upload_1116_i1_rest`: remaining 904 style
+  (exact complement of the 800) and Heilong 92 (49+43), both ready; not trained.
+- ComfyUI e2e on the 4090 (test API, synthetic prompt with both triggers,
+  Bailong 1.0 + style 0.8): 10/10 succeeded, 832x1216, ~8 s each after warmup.
+  Images were not viewed.

@@ -30,6 +30,12 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   `GET|DELETE /api/comfy/runs/{id}`, `POST .../stop`.
 - Images: `GET /api/comfy/images/{id}` (PNG/JPEG/WebP original),
   `GET .../thumbnail` (WebP via `ThumbnailCache`), `DELETE /api/comfy/images/{id}`.
+- LoRA library: `novelai-admin comfy-import-lora PATH [--name F.safetensors]`,
+  `comfy-list-loras`, `comfy-remove-lora SHA`; files in
+  `<state>/comfy-loras/<sha256>.safetensors|.json` (0700/0600, service-owned).
+  `GET /api/comfy/loras`, `DELETE /api/comfy/loras/{sha256}`. Profiles list
+  `library_loras` (SHA-256 ids). Nginx caps bodies at 32 MiB, so there is no
+  browser upload; imports are CLI/automation only.
 - All API models carry a `Comfy` prefix. A plain `RunCreate` collided with the
   style-experiment schema and silently renamed it in OpenAPI.
 
@@ -54,6 +60,16 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   One running job per server (partial unique index). Restart marks running
   jobs `interrupted`; stop cancels the SSH channel. Logs are bounded (1500 lines,
   128 KiB) and flushed about once a second.
+- Provisioning uploads selected library LoRAs after models: `LORA_CHECK`
+  (exit 0 present+verified, 10 upload needed) -> SFTP to `<file>.part` ->
+  `LORA_FINALIZE` (size/SHA-256, atomic rename, `.sha256` marker). A missing
+  library entry fails the job with `provision_lora_missing`.
+- Host keys: scans and connections prefer ED25519 (then ECDSA, RSA) so the
+  fingerprint matches what `ssh`/`ssh-keyscan` show; connections negotiate only
+  the pinned key's algorithm.
+- Base venv: when `python3 -m venv` lacks ensurepip (common rental images), build
+  `--without-pip` and reuse the system pip. Default pip index is the host's
+  own config (Tsinghua measured ~35x slower than the host's Aliyun mirror).
 - Templates accept only ComfyUI API format; UI format (`nodes` + `links`) is
   `422 comfy_workflow_ui_format`. Revisions are immutable; renaming alone does
   not create one. Bindings target literal inputs only.
