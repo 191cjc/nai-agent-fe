@@ -84,7 +84,8 @@ def clean_env(home: Path, tools_path: str = SYSTEM_PATH) -> dict[str, str]:
         "NPM_CONFIG_REGISTRY": "https://registry.npmjs.org/",
         "NPM_CONFIG_STRICT_SSL": "true",
         "UV_NO_CONFIG": "1",
-        "UV_DEFAULT_INDEX": "https://pypi.org/simple",
+        # Same index as apps/api/pyproject.toml; pypi.org is very slow from this host.
+        "UV_DEFAULT_INDEX": "https://mirrors.tencentyun.com/pypi/simple",
         "UV_PYTHON_DOWNLOADS": "never",
     }
 

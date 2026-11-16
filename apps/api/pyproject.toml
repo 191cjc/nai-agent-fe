@@ -42,3 +42,10 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[[tool.uv.index]]
+# Tencent Cloud intranet PyPI mirror: same packages and hashes as PyPI, fast from
+# the production host (pypi.org measured at ~5 KB/s on 2026-11-16).
+name = "tencent"
+url = "https://mirrors.tencentyun.com/pypi/simple"
+default = true

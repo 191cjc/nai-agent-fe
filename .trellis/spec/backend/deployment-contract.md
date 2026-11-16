@@ -50,7 +50,10 @@ Captured provider requests use current schema5; see [Database](./database-guidel
   per-file SHA-256 checks. Checking
   only listed manifest hashes misses a newly added source file after a build.
 - Both npm lockfiles and the `uv` lock must resolve package archives through
-  HTTPS. The pinned Tencent npm mirror uses HTTPS URLs with unchanged package
+  HTTPS. The `uv` lock and `UV_DEFAULT_INDEX` use the Tencent Cloud
+  intranet mirror `https://mirrors.tencentyun.com/pypi/simple` (switched
+  2026-11-16: pypi.org was ~5 KB/s from the host and stalled a build); package
+  versions and hashes are identical to PyPI. The pinned Tencent npm mirror uses HTTPS URLs with unchanged package
   versions and integrity hashes; `npm ci` verifies the downloaded content.
   Before staging, reject non-HTTPS `resolved` values, missing integrity hashes,
   or an HTTP npm/uv registry override. Do not weaken TLS or disable integrity
