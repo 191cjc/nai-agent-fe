@@ -175,3 +175,35 @@ def test_template_api_formats_revisions_and_isolation(database: Database) -> Non
         with database.connect() as connection:
             assert connection.execute(
                 "SELECT COUNT(*) FROM comfy_template_revisions").fetchone()[0] == 0
+
+
+def test_regional_prompts_are_bound_with_titles_and_polarity() -> None:
+    wf = copy.deepcopy(TXT2IMG)
+    wf["30"] = {"class_type": "CLIPTextEncode", "_meta": {"title": "左侧角色"},
+                "inputs": {"text": "aoqiheilong", "clip": ["10", 1]}}
+    wf["31"] = {"class_type": "CLIPTextEncode",
+                "inputs": {"text": "aoqibailong", "clip": ["10", 1]}}
+    wf["32"] = {"class_type": "ConditioningCombine",
+                "inputs": {"conditioning_1": ["30", 0], "conditioning_2": ["31", 0]}}
+    wf["33"] = {"class_type": "CLIPTextEncode", "_meta": {"title": "额外负向"},
+                "inputs": {"text": "bad", "clip": ["10", 1]}}
+    wf["34"] = {"class_type": "ConditioningCombine",
+                "inputs": {"conditioning_1": ["7", 0], "conditioning_2": ["33", 0]}}
+    wf["3"]["inputs"]["positive"] = ["32", 0]
+    wf["3"]["inputs"]["negative"] = ["34", 0]
+    text = [(b.key, b.label, b.node_id) for b in detect_bindings(wf) if b.kind == "text"]
+    assert text == [
+        ("positive", "正向提示词", "6"), ("negative", "负向提示词", "7"),
+        ("positive_2", "左侧角色", "30"), ("positive_3", "正向提示词 3", "31"),
+        ("negative_2", "额外负向", "33"),
+    ]
+
+
+def test_custom_titles_name_sampler_and_lora_fields() -> None:
+    wf = copy.deepcopy(TXT2IMG)
+    wf["3"]["_meta"] = {"title": "第一遍"}
+    wf["10"]["_meta"] = {"title": "角色 LoRA"}
+    wf["4"]["_meta"] = {"title": "Load Checkpoint"}
+    labels = {b.key: b.label for b in detect_bindings(wf)}
+    assert labels["denoise"] == "第一遍 · 降噪强度" and labels["seed"] == "第一遍 · 种子"
+    assert labels["lora"] == "角色 LoRA · LoRA" and labels["checkpoint"] == "模型"

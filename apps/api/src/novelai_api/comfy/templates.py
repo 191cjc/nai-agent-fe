@@ -200,6 +200,14 @@ def _sort_key(node_id: str) -> tuple[int, int | str]:
     return (0, int(node_id)) if node_id.isdigit() else (1, node_id)
 
 
+_DEFAULT_TITLES = {
+    "CLIPTextEncode": "CLIP Text Encode (Prompt)", "KSampler": "KSampler",
+    "KSamplerAdvanced": "KSampler (Advanced)", "LoraLoader": "Load LoRA",
+    "LoraLoaderModelOnly": "LoraLoaderModelOnly", "CheckpointLoaderSimple": "Load Checkpoint",
+    "EmptyLatentImage": "Empty Latent Image",
+}
+
+
 def detect_bindings(workflow: dict[str, Any]) -> list[ComfyBoundValue]:
     found: list[tuple[Role, str, str]] = []
     seen: set[tuple[str, str]] = set()
@@ -222,6 +230,21 @@ def detect_bindings(workflow: dict[str, Any]) -> list[ComfyBoundValue]:
                 add(polarity, link[0], "text")
         for name, role in mapping.items():
             add(role, node_id, name)
+    # Regional / multi-character workflows feed extra prompts through conditioning
+    # nodes (combine, area, attention couple). Bind every remaining prompt text;
+    # prompts upstream of a sampler's negative input are negative, others positive.
+    negative_sources: set[str] = set()
+    pending = [node["inputs"].get("negative") for node in workflow.values()
+               if node["class_type"] in _SAMPLERS]
+    while pending:
+        link = pending.pop()
+        if not _is_link(link) or link[0] in negative_sources:
+            continue
+        negative_sources.add(link[0])
+        pending.extend(value for value in workflow[link[0]]["inputs"].values() if _is_link(value))
+    for node_id in sorted(workflow, key=_sort_key):
+        if workflow[node_id]["class_type"] == "CLIPTextEncode":
+            add("negative" if node_id in negative_sources else "positive", node_id, "text")
     for node_id in sorted(workflow, key=_sort_key):
         node = workflow[node_id]
         if node["class_type"] in _LATENTS:
@@ -240,6 +263,12 @@ def detect_bindings(workflow: dict[str, Any]) -> list[ComfyBoundValue]:
         suffix = "" if counts[role] == 1 else f"_{counts[role]}"
         value = workflow[node_id]["inputs"][name]
         label = _LABELS.get(role, name) + (f" {counts[role]}" if suffix else "")
+        title = (workflow[node_id].get("_meta") or {}).get("title")
+        title = title.strip()[:80] if isinstance(title, str) else ""
+        if title and title != _DEFAULT_TITLES.get(workflow[node_id]["class_type"]):
+            # Custom node titles name the field: whole label for prompts, prefix otherwise.
+            label = title if role in ("positive", "negative") else \
+                f"{title} · {_LABELS.get(role, name)}"
         bindings.append(ComfyBoundValue(
             key=f"{role}{suffix}", label=label, role=role, kind=_kind(name, value),
             node_id=node_id, input=name, default=value,

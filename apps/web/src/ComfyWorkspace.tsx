@@ -87,6 +87,7 @@ const ComposeTab = observer(({ store }: { store: ComfyStore }) => {
     {server && !server.probe?.comfyui_ready && <p className="subtle">这台服务器上次检测时 ComfyUI 未就绪；提交后会排队，直到可以连接。可在「服务器」页初始化或启动。</p>}
     {template && <>
       {template.warnings.map(warning => <p key={warning} className="subtle">⚠ {warning}</p>)}
+      <p className="subtle">LoRA 触发词直接写在对应提示词的开头（如 aoqibailong、aoqiheilong、aoqistyle）；多人工作流里每个角色区域各有一个提示词框。</p>
       <div className="comfy-bindings">{ordered.filter(binding => binding.role !== 'seed').map(binding =>
         <BindingField key={binding.key} binding={binding} value={store.values[binding.key] ?? binding.default} onChange={value => store.setValue(binding.key, value)} />)}</div>
       <div className="comfy-row">
