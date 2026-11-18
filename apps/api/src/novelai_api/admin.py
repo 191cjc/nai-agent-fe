@@ -56,7 +56,17 @@ def main() -> None:
     remove_lora = commands.add_parser("comfy-remove-lora", help="Delete a library LoRA")
     remove_lora.add_argument("sha256")
     remove_lora.add_argument("--state-dir", type=Path)
+    import_images = commands.add_parser(
+        "comfy-import-images",
+        help="Import externally generated images as one completed ComfyUI run (ids only)",
+    )
+    import_images.add_argument("manifest", type=Path,
+                               help='JSON: {"name", "workflow"?, "images": [{"path", "seed"?}]}')
+    import_images.add_argument("--user", required=True, help="User id or unique label")
     arguments = parser.parse_args()
+    if arguments.command == "comfy-import-images":
+        _comfy_import_images(parser, arguments)
+        return
     if arguments.command.endswith("-lora") or arguments.command == "comfy-list-loras":
         _comfy_loras(parser, arguments)
         return
@@ -164,3 +174,18 @@ def _comfy_loras(parser: argparse.ArgumentParser, arguments: argparse.Namespace)
 
 if __name__ == "__main__":
     main()
+
+
+def _comfy_import_images(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> None:
+    from .comfy.images import IMAGE_DIRECTORY, ComfyImageStore, StorageUnavailable
+    from .comfy.importer import ImportRefused, import_images, load_manifest, resolve_user
+
+    database = Database(Settings.from_env().sqlite_path)
+    try:
+        user_id = resolve_user(database, arguments.user)
+        name, workflow, entries = load_manifest(arguments.manifest)
+        result = import_images(database, ComfyImageStore(database.path.parent / IMAGE_DIRECTORY),
+                               user_id, name, workflow, entries)
+    except (ImportRefused, StorageUnavailable, OSError, ValueError) as exception:
+        parser.error(f"Cannot import images: {exception}")
+    print(json.dumps(result))
