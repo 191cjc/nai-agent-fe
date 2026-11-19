@@ -424,3 +424,19 @@ add or run frontend/helper/browser automated tests or real-data previews.
   compact item references.
 - Wrong: advertise a raw draw total as images. Correct: deduplicate matching
   option/value identities per successful retained image and state incomplete scope.
+
+## Temporary partition focus (web only, 2026-11-19)
+
+- `apps/web/src/recipe-focus.ts` holds a per-partition `{ mode: 'hide' | 'only', options }`
+  map, kept in `RecipeEditor` state per recipe id. It is **not** part of the recipe, undo
+  history, save, export or dirty state, and is lost on page reload.
+- Sampling, preview and generation receive `applyFocus(recipe, focus)`: a copy whose
+  hidden options have `disabled: true`. No server field is added; the generation snapshot
+  is cloned from this effective recipe, so it records exactly what was drawn.
+- `only` hides every other option of that partition, including `none`, so the focused
+  value is always drawn when the partition itself is not skipped. Hiding every option
+  makes the partition draw nothing (same as all options disabled).
+- `pruneFocus` drops entries for deleted partitions/options before use; "save as new"
+  carries the focus over to the new recipe id.
+- Wrong: toggling `option.disabled` through `history.change` for a temporary production
+  run — that dirties and later saves the recipe.

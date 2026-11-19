@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, Dices, Download, FileUp, Languages, ListChecks, MoreHorizontal, Plus, Redo2, Save, Search, Settings2, Shuffle, Trash2, Undo2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, Dices, Download, Eye, EyeOff, FileUp, Filter, Languages, ListChecks, MoreHorizontal, Plus, Redo2, Save, Search, Settings2, Shuffle, Trash2, Undo2, X } from 'lucide-react'
 import { ApiFailure, errorText, type SearchResults, type WorkspaceApi } from './api'
 import {
   DEFAULT_REGIONS, EFFECT_LABELS, LIST_EFFECTS, SKIP_REASONS, bulkAllowOptions, bulkCondition, bulkListEffect, bulkWeight,
@@ -14,6 +14,7 @@ import {
   bundleFileName, conflictingPartitions, exportPartitions, parsePartitionSource, planPartitionImport,
   type PartitionAction, type PartitionBundle,
 } from './recipe-partitions'
+import { applyFocus, changeFocus, clearFocus, describeFocus, hiddenRefs, pruneFocus, type FocusMode, type RecipeFocus } from './recipe-focus'
 
 const MAX_UNDO = 50
 
@@ -48,6 +49,13 @@ function useHistory(initial: Recipe) {
 }
 
 type History = ReturnType<typeof useHistory>
+
+/** Temporary hide/only state shared by the option list and the sample panel. */
+interface FocusControl {
+  focus: RecipeFocus
+  change: (targets: readonly BulkTarget[], action: FocusMode | 'show') => void
+  clear: (partition?: string) => void
+}
 type Tab = 'partitions' | 'order' | 'rules' | 'slots' | 'regions' | 'glossary' | 'json'
 
 export interface RecipeDraftResult {
@@ -80,6 +88,15 @@ export function RecipeEditor({ api, open, onClose, style, negative, onGenerate }
   const [error, setError] = useState('')
   const [tab, setTab] = useState<Tab>('partitions')
   const [busy, setBusy] = useState(false)
+  // Temporary hide/only per recipe id: in memory only, never saved or undone.
+  const [focusByRecipe, setFocusByRecipe] = useState<Record<string, RecipeFocus>>({})
+  const focus = useMemo(() => pruneFocus(recipe, focusByRecipe[currentId] ?? {}), [recipe, focusByRecipe, currentId])
+  const effective = useMemo(() => applyFocus(recipe, focus), [recipe, focus])
+  const focusControl: FocusControl = {
+    focus,
+    change: (targets, action) => setFocusByRecipe(current => ({ ...current, [currentId]: changeFocus(recipe, pruneFocus(recipe, current[currentId] ?? {}), targets, action) })),
+    clear: partition => setFocusByRecipe(current => ({ ...current, [currentId]: clearFocus(current[currentId] ?? {}, partition) })),
+  }
   const dirty = JSON.stringify({ recipe, name }) !== saved
   const initialized = useRef(false)
 
@@ -146,6 +163,7 @@ export function RecipeEditor({ api, open, onClose, style, negative, onGenerate }
       const id = asNew ? crypto.randomUUID() : currentId
       const label = (asNew ? `${name} 副本` : name).trim() || '未命名配方'
       const stored = await api.saveRecipe(id, label.slice(0, 100), recipe, asNew ? undefined : loadedAt)
+      if (stored.id !== currentId) setFocusByRecipe(current => ({ ...current, [stored.id]: current[currentId] ?? {} }))
       setCurrentId(stored.id)
       setName(stored.name)
       setLoadedAt(stored.updated_at)
@@ -222,7 +240,7 @@ export function RecipeEditor({ api, open, onClose, style, negative, onGenerate }
       </nav>
       <div className="recipe-body">
         <div className="recipe-main">
-          {tab === 'partitions' && <PartitionsTab key={currentId} history={history} />}
+          {tab === 'partitions' && <PartitionsTab key={currentId} history={history} focus={focusControl} />}
           {tab === 'order' && <OrderTab history={history} />}
           {tab === 'rules' && <RulesTab history={history} />}
           {tab === 'slots' && <SlotsTab history={history} />}
@@ -230,7 +248,7 @@ export function RecipeEditor({ api, open, onClose, style, negative, onGenerate }
           {tab === 'glossary' && <GlossaryTab history={history} api={api} />}
           {tab === 'json' && <JsonTab history={history} name={name} setName={setName} />}
         </div>
-        <SamplePanel api={api} open={open} recipe={recipe} style={style} negative={negative} recipeRef={{ id: currentId, name: name.trim() || '未命名配方' }}
+        <SamplePanel api={api} open={open} recipe={effective} focus={focusControl} style={style} negative={negative} recipeRef={{ id: currentId, name: name.trim() || '未命名配方' }}
           saved={Boolean(loadedAt) && !dirty} onGenerate={result => { onGenerate(result); onClose() }} />
       </div>
     </div>
@@ -239,8 +257,9 @@ export function RecipeEditor({ api, open, onClose, style, negative, onGenerate }
 
 // ------------------------------------------------------------------ partitions and options
 
-function PartitionsTab({ history }: { history: History }) {
+function PartitionsTab({ history, focus }: { history: History; focus: FocusControl }) {
   const { recipe } = history
+  const hidden = useMemo(() => hiddenRefs(recipe, focus.focus), [recipe, focus.focus])
   const [active, setActive] = useState<string>(recipe.draw_order[0] ?? '')
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [filter, setFilter] = useState('')
@@ -318,7 +337,9 @@ function PartitionsTab({ history }: { history: History }) {
         const item = recipe.partitions.find(p => p.id === id)
         if (!item) return null
         return <button key={id} type="button" className={`recipe-partition-item${item.id === part?.id && !allPartitions ? ' active' : ''}`} onClick={() => { setActive(id); setAllPartitions(false) }}>
-          <span className="recipe-partition-index">{index + 1}</span><span className="recipe-partition-name">{item.label || item.id}</span><small>{item.options.length}</small>
+          <span className="recipe-partition-index">{index + 1}</span><span className="recipe-partition-name">{item.label || item.id}</span>
+          <small>{focus.focus[id] && <Filter size={11} className="recipe-focus-mark" aria-label="有临时筛选" />}{focus.focus[id]
+            ? `${item.options.filter(option => !hidden.has(optionRef(id, option.id))).length}/${item.options.length}` : item.options.length}</small>
         </button>
       })}
       <div className="recipe-list-actions">
@@ -328,6 +349,14 @@ function PartitionsTab({ history }: { history: History }) {
     </aside>
     <section className="recipe-partition-detail">
       {part && !allPartitions && <PartitionSettings history={history} part={part} onRemove={() => removePartition(part)} />}
+      {part && !allPartitions && focus.focus[part.id] && <div className="recipe-focus-bar" role="status">
+        <Filter size={13} aria-hidden="true" /><span>临时筛选：{describeFocus(recipe, part.id, focus.focus[part.id])}</span>
+        <button className="text-action" type="button" onClick={() => focus.clear(part.id)}>清除本分区</button>
+      </div>}
+      {allPartitions && Object.keys(focus.focus).length > 0 && <div className="recipe-focus-bar" role="status">
+        <Filter size={13} aria-hidden="true" /><span>{Object.keys(focus.focus).length} 个分区有临时筛选</span>
+        <button className="text-action" type="button" onClick={() => focus.clear()}>全部清除</button>
+      </div>}
       {allPartitions && <div className="recipe-section-head"><h3>全部选项</h3><p>勾选多个分区里的选项，一起批量修改。</p></div>}
       <div className="recipe-toolbar">
         <input type="search" value={filter} placeholder="按 tag 或中文名筛选选项" aria-label="筛选选项" onChange={event => setFilter(event.target.value)} />
@@ -339,6 +368,9 @@ function PartitionsTab({ history }: { history: History }) {
       </div>
       {liveSelected.size > 0 && <div className="recipe-selection-bar" role="status" aria-live="polite">
         <strong>已选 {liveSelected.size} 项</strong><span>当前可见 {visibleSelected} 项{liveSelected.size > visibleSelected ? ` · 另有 ${liveSelected.size - visibleSelected} 项在其他分区或筛选外` : ''}</span>
+        <button className="text-action" type="button" title="抽取时跳过这些选项；不改配方，不用保存" onClick={() => focus.change(targets, 'hide')}><EyeOff size={13} aria-hidden="true" /> 临时隐藏</button>
+        <button className="text-action" type="button" title="所在分区只从这些选项里抽（不选「无」就不会抽到「无」）；不改配方" onClick={() => focus.change(targets, 'only')}><Filter size={13} aria-hidden="true" /> 临时只抽这些</button>
+        <button className="text-action" type="button" onClick={() => focus.change(targets, 'show')}><Eye size={13} aria-hidden="true" /> 取消临时隐藏</button>
         <button className="text-action" type="button" onClick={() => bulkPanel.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>批量修改</button>
         <button className="text-action" type="button" onClick={() => setSelected(new Set())}>取消选择</button>
       </div>}
@@ -348,10 +380,11 @@ function PartitionsTab({ history }: { history: History }) {
       </div>
       <ul className="recipe-options">
         {rows.map(row => <OptionRow key={row.key} history={history} part={row.part} option={row.option} showPartition={allPartitions}
-          checked={liveSelected.has(row.key)} onToggle={shift => toggle(row.key, shift)} />)}
+          checked={liveSelected.has(row.key)} onToggle={shift => toggle(row.key, shift)}
+          hidden={hidden} onFocus={action => focus.change([{ partition: row.part.id, option: row.option.id }], action)} />)}
         {!rows.length && <li className="recipe-empty">没有选项。</li>}
       </ul>
-      <p className="recipe-footnote">勾选左侧方框可多选（按住 Shift 连选，空格键切换），然后在上方批量修改。点「属性与规则」设置颜色、条件和效果。</p>
+      <p className="recipe-footnote">勾选左侧方框可多选（按住 Shift 连选，空格键切换），然后在上方批量修改。点「属性与规则」设置颜色、条件和效果。眼睛按钮或「临时隐藏 / 临时只抽这些」只影响本页的预览和生成，不改配方、不用保存，刷新页面后清除。</p>
     </section>
   </div>
 }
@@ -411,15 +444,19 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
   </div>
 }
 
-function OptionRow({ history, part, option, checked, onToggle, showPartition }: {
+function OptionRow({ history, part, option, checked, onToggle, showPartition, hidden, onFocus }: {
   history: History; part: Partition; option: RecipeOption; checked: boolean; onToggle: (shift: boolean) => void; showPartition: boolean
+  /** Temporarily hidden option refs, see recipe-focus.ts. */
+  hidden: ReadonlySet<string>; onFocus: (action: FocusMode | 'show') => void
 }) {
   const { recipe } = history
   const [expanded, setExpanded] = useState(false)
   const update = (mutate: (o: RecipeOption) => void) => history.change(draft => mutate(draft.partitions.find(p => p.id === part.id)!.options.find(o => o.id === option.id)!))
   const glosses = glossOption(recipe, option)
-  const total = part.options.filter(o => !o.disabled).reduce((sum, o) => sum + o.weight, 0)
-  const share = option.disabled || !total ? 0 : option.weight / total
+  const off = (o: RecipeOption) => o.disabled || hidden.has(optionRef(part.id, o.id))
+  const tempHidden = !option.disabled && hidden.has(optionRef(part.id, option.id))
+  const total = part.options.filter(o => !off(o)).reduce((sum, o) => sum + o.weight, 0)
+  const share = off(option) || !total ? 0 : option.weight / total
   const effects = describeEffects(recipe, option.effects)
   const condition = describeCondition(recipe, option.when)
   const references = findReferences(recipe, part.id, option.id)
@@ -432,7 +469,7 @@ function OptionRow({ history, part, option, checked, onToggle, showPartition }: 
     history.change(draft => deleteOption(draft, part.id, option.id))
   }
 
-  return <li className={`recipe-option${option.disabled ? ' muted' : ''}${option.none ? ' none' : ''}${expanded ? ' expanded' : ''}${checked ? ' selected' : ''}`}>
+  return <li className={`recipe-option${option.disabled ? ' muted' : ''}${tempHidden ? ' temp-hidden' : ''}${option.none ? ' none' : ''}${expanded ? ' expanded' : ''}${checked ? ' selected' : ''}`}>
     <div className="recipe-option-grid">
       <input type="checkbox" checked={checked} aria-label={`选择 ${option.label || option.tags || option.id}`}
         onClick={event => { shiftSelection.current = event.shiftKey }}
@@ -449,8 +486,11 @@ function OptionRow({ history, part, option, checked, onToggle, showPartition }: 
         onChange={event => update(o => { o.label = event.target.value })} />
       <input className="recipe-weight" type="number" min={0.001} step="any" value={option.weight} aria-label="占比（相对权重）" title="相对权重：同一分区里越大越常被抽到"
         onChange={event => { const value = Number(event.target.value); if (value > 0) update(o => { o.weight = value }) }} />
-      <span className="recipe-share" title="同一分区内被抽到的大致概率">{(share * 100).toFixed(1)}%</span>
+      <span className="recipe-share" title="同一分区内被抽到的大致概率（已计入临时隐藏）">{(share * 100).toFixed(1)}%</span>
       <span className="recipe-row-buttons">
+        {!option.disabled && <button className={`icon-button${tempHidden ? ' active' : ''}`} type="button"
+          title={tempHidden ? '取消临时隐藏' : '临时隐藏（只影响本页预览和生成，不改配方）'} aria-label={tempHidden ? '取消临时隐藏' : '临时隐藏'} aria-pressed={tempHidden}
+          onClick={() => onFocus(tempHidden ? 'show' : 'hide')}>{tempHidden ? <EyeOff size={13} /> : <Eye size={13} />}</button>}
         <button className={`recipe-rule-toggle${ruleCount ? ' has' : ''}`} type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
           属性与规则{ruleCount ? ` ${ruleCount}` : ''} {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</button>
         <button className="icon-button danger" type="button" title="删除选项" aria-label="删除选项" onClick={remove}><Trash2 size={13} /></button>
@@ -459,6 +499,7 @@ function OptionRow({ history, part, option, checked, onToggle, showPartition }: 
     {!expanded && <div className="recipe-option-meta">
       {!option.none && glosses.some(gloss => gloss.zh === null) && <span className="missing">未翻译：{glosses.filter(g => g.zh === null).map(g => g.tag).join('、')}</span>}
       {option.disabled && <b>已停用</b>}
+      {tempHidden && <b className="recipe-temp-hidden">临时隐藏</b>}
       {option.needs?.length ? <span className="recipe-cond">需要 {option.needs.map(id => recipe.regions?.find(r => r.id === id)?.label || id).join('、')} 可见</span> : null}
       {condition && <span className="recipe-cond">只在 {condition} 时可抽</span>}
       {effects.map(text => <span key={text} className="recipe-effect">{text}</span>)}
@@ -1379,8 +1420,9 @@ function PartitionTransfer({ history, name }: { history: History; name: string }
 
 // ------------------------------------------------------------------ sampling
 
-function SamplePanel({ api, open, recipe, style, negative, recipeRef, saved, onGenerate }: {
-  api: WorkspaceApi; open: boolean; recipe: Recipe; style: string; negative: string; recipeRef: { id: string; name: string }; saved: boolean; onGenerate: (result: RecipeDraftResult) => void
+function SamplePanel({ api, open, recipe, focus, style, negative, recipeRef, saved, onGenerate }: {
+  /** Already has the temporary focus applied: this is exactly what gets sampled. */
+  api: WorkspaceApi; open: boolean; recipe: Recipe; focus: FocusControl; style: string; negative: string; recipeRef: { id: string; name: string }; saved: boolean; onGenerate: (result: RecipeDraftResult) => void
 }) {
   const [n, setN] = useState('100')
   const [seed, setSeed] = useState(() => String(Math.floor(Math.random() * 4294967295)))
@@ -1477,6 +1519,14 @@ function SamplePanel({ api, open, recipe, style, negative, recipeRef, saved, onG
       <button className="primary" type="button" disabled={busy || !valid} onClick={() => void generate(false)}>生成 {valid ? count : ''} 条，加到列表</button>
       <button className="text-action" type="button" disabled={busy || !valid} onClick={() => { if (window.confirm('清空训练集列表，换成这次生成的条目？')) void generate(true) }}>生成并替换整个列表</button>
     </div>
+    {Object.keys(focus.focus).length > 0 && <div className="recipe-notice recipe-focus-notice">
+      <p><strong>临时筛选生效中</strong>（只影响这次预览和生成，不改配方）</p>
+      {Object.entries(focus.focus).map(([id, entry]) => <p key={id}>
+        {recipe.partitions.find(part => part.id === id)?.label || id}：{describeFocus(recipe, id, entry)}
+        <button className="icon-button" type="button" title="清除这个分区的临时筛选" aria-label="清除这个分区的临时筛选" onClick={() => focus.clear(id)}><X size={12} /></button>
+      </p>)}
+      <button className="text-action" type="button" onClick={() => focus.clear()}>全部清除</button>
+    </div>}
     {!saved && <p className="recipe-help warn">配方还没保存。没关系，也能预览和生成；保存后以后更好对照。</p>}
     {error && <p className="alert" role="alert">{error}</p>}
     {result ? <SampleView recipe={recipe} result={result} style={style} negative={negative} /> : <p className="recipe-empty">点「先预览」看看会生成什么。</p>}

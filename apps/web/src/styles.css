@@ -882,6 +882,14 @@ img.image-mirrored { transform: scaleX(-1); }
 .recipe-option:hover { border-color: #444756; }
 .recipe-option.expanded { border-color: #5a5345; background: #25262d; }
 .recipe-option.muted { opacity: .55; }
+.recipe-option.temp-hidden { opacity: .5; }
+.recipe-option-meta b.recipe-temp-hidden { background: #24303a; color: #9ec3e6; }
+.recipe-row-buttons .icon-button.active { color: #9ec3e6; }
+.recipe-focus-mark { margin-right: 3px; color: #9ec3e6; vertical-align: -1px; }
+.recipe-focus-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0; padding: 7px 10px; border-left: 3px solid #6f9cc8; border-radius: 4px; background: #222a33; color: #c5daf0; font-size: 12.5px; }
+.recipe-focus-bar button { margin-left: auto; }
+.recipe-focus-notice p { display: flex; align-items: center; gap: 4px; margin: 0; }
+.recipe-focus-notice > button { justify-self: start; }
 .recipe-option.none { border-style: dashed; background: #212229; }
 .recipe-option.selected { border-color: #b2945c; background: #302d26; box-shadow: inset 3px 0 #c8a259; }
 .recipe-option.selected.muted { opacity: .85; }
