@@ -170,9 +170,13 @@ Captured provider requests use current schema5; see [Database](./database-guidel
   `sudo /srv/novelai/current/apps/api/.venv/bin/novelai-admin comfy-import-key
   /home/ubuntu/.ssh/gpushare_ed25519 --name gpushare --state-dir /var/lib/novelai`.
   The command prints only id/name/fingerprint. `deploy/redeploy.py` accepts live
-  schemas 3..21 and counts unfinished `comfy_runs` and running
+  schemas 3..21 (now 3..22) and counts unfinished `comfy_runs` and running
   `comfy_provision_jobs` as busy work. Back up `comfy-images/` with the
   other private image directories. See [Remote ComfyUI](./remote-comfyui-contract.md).
+- Training-set collections (schema 22, migration `0022_dataset_collections.sql`) add
+  no busy-status table; `deploy/redeploy.py` accepts live schemas 3..22. Raise this
+  bound in the same commit as every new migration, otherwise the next redeploy after
+  the migrating release refuses with "Unsupported live schema".
 
 ## One-command Redeployment
 

@@ -179,6 +179,10 @@ class PrivacyAndFilesystemTests(SyntheticTest):
         self.assertNotIn("comfy_runs", redeploy.active_counts(path))
         with contextlib.closing(sqlite3.connect(path)) as connection:
             connection.execute("PRAGMA user_version=22")
+        # Schema 22 only adds dataset collections: no new busy-status table.
+        self.assertEqual(redeploy.active_counts(path)["comfy_runs"], 1)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA user_version=23")
         with self.assertRaisesRegex(redeploy.DeployError, "Unsupported live schema"):
             redeploy.active_counts(path)
 
