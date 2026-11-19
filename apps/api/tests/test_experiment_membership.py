@@ -29,6 +29,8 @@ def legacy_database(tmp_path: Path) -> Database:
     database.migrate()
     with database.connect(write=True) as connection:
         connection.execute("DROP TABLE mirrored_images")
+        connection.execute("DROP TABLE dataset_collection_members")
+        connection.execute("DROP TABLE dataset_collections")
         for comfy_table in ("comfy_images", "comfy_run_items", "comfy_runs",
                             "comfy_template_revisions", "comfy_templates", "comfy_provision_jobs",
                             "comfy_profiles", "comfy_servers"):
@@ -93,7 +95,7 @@ def test_backfill_preserves_valid_legacy_semantics_and_frozen_rows(tmp_path: Pat
     assert not database.check_ready()
     database.migrate()
     with database.connect() as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 21
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 22
         assert [tuple(row) for row in connection.execute(
             "SELECT rowid,* FROM generation_jobs",
         )] == before

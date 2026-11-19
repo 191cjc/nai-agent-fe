@@ -163,3 +163,39 @@ The [Dataset Image Editing Contract](./dataset-image-edit-contract.md) owns
 mirror metadata/mutations, progressive grid patches, immutable-byte cache reuse,
 cover/current-result presentation, and the shared sanitized Save/ZIP transform.
 Discard/purge eligibility and original index stability still apply to edits.
+
+## Training-set collections (schema22)
+
+Operator decision 2026-11-19: a collection (合集) is a *view* over several saved
+training sets for combined review, never a physical merge. Set membership stays
+a projection of frozen requests and is never rewritten.
+
+- Signatures: `GET/POST /api/dataset-collections`; `GET/PATCH/DELETE
+  /api/dataset-collections/{id}`; `DELETE /api/dataset-collections/{id}/discarded-images`.
+  `CollectionSummary` = `ExperimentSummary` (id = collection id, kind `dataset`,
+  counts summed over members, cover = first member cover, `dataset_type` only if
+  all members agree) + ordered `members: [{id, name}]`. Detail pages have the
+  `ExperimentDetail` shape; `recipe_snapshots` on page 0 are the members' union
+  de-duplicated by snapshot id.
+- Members: 1..100 unique owner experiments whose run/groups are all
+  `kind = 'dataset'`; otherwise 422 `invalid_members` naming the id/reason
+  (`duplicate`, `unknown`, `not_dataset`). A set may be in several collections.
+  Name follows set-name cleaning but is required.
+- Order: member position, then each set's own `(length(ordinal), ordinal,
+  row_order)` order. Offsets index this combined order.
+- Review writes keep using per-job routes (discard, mirror) and per-set caption
+  routes, so source sets and collections always show the same marks. Browser
+  caption bulk edits group changes by each job's `parameters.experiment.id`.
+- Re-runs are per set: collections hide grid/viewer re-run actions and point to
+  the source set. Queued re-run badges match any member set.
+- Collection cleanup runs the per-set cleanup (`begin_discarded_cleanup` plus the
+  shared physical purge helper) for each member independently and sums counts;
+  the browser invalidates cached results of every member id.
+- Deleting a collection never deletes sets/images; deleting a set removes it
+  from every collection in the same transaction.
+- Browser selection kinds are `generation | experiment | collection`; set-like
+  paging/grid/preload/cleanup accept both `experiment` and `collection`, and the
+  grid is keyed by kind + id + `selectionVersion`. Collection item validation is
+  membership in `summary.members` rather than equality with the selection id.
+- Tests: synthetic only (`tests/test_dataset_collections.py`).
+

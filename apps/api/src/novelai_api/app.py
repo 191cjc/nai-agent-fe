@@ -5,7 +5,7 @@ import sqlite3
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated
 from uuid import UUID
@@ -40,6 +40,15 @@ from .comfy.servers import ComfyFailure, ServerService, ServerStore
 from .comfy.ssh import AsyncsshConnector, RemoteConnector
 from .comfy.templates import TemplateStore
 from .config import Settings
+from .dataset_collections import (
+    CollectionCreate,
+    CollectionDetail,
+    CollectionPage,
+    CollectionStore,
+    CollectionSummary,
+    CollectionUpdate,
+    InvalidMembers,
+)
 from .dataset_plan import DatasetRunCreate
 from .dataset_recipes import (
     RecipeConflict,
@@ -993,7 +1002,13 @@ def create_app(
         status, targets = outcome
         if status == "unsupported":
             return error(422, "cleanup_unsupported", "Only training-set images can be cleaned up")
-        result = DiscardedImagesDeleted()
+        return purge_targets(user, targets)
+
+    def purge_targets(
+        user: UserInfo, targets: Sequence[tuple[str, int]],
+        result: DiscardedImagesDeleted | None = None,
+    ) -> DiscardedImagesDeleted:
+        result = result or DiscardedImagesDeleted()
         for job_id, index in targets:
             # Intent is committed first: failures/restarts keep the identity private and
             # leave unfinished physical removals available to an explicit retry.
@@ -1054,6 +1069,138 @@ def create_app(
                 status_code=404,
                 detail=ApiError(code="not_found", message="Experiment not found").model_dump(),
             )
+
+    collections = CollectionStore(manager.store.database, manager.store)
+
+    def collection_not_found() -> HTTPException:
+        return HTTPException(
+            status_code=404,
+            detail=ApiError(code="not_found", message="Collection not found").model_dump(),
+        )
+
+    def invalid_members(exception: InvalidMembers) -> JSONResponse:
+        return error(
+            422, "invalid_members",
+            f"Collection member is not a training set ({exception.reason}): "
+            f"{exception.experiment_id}",
+        )
+
+    @app.get(
+        "/api/dataset-collections",
+        response_model=CollectionPage,
+        responses={
+            401: {"model": ApiError}, 422: {"model": ApiError}, 503: {"model": ApiError},
+        },
+    )
+    def list_dataset_collections(
+        user: Annotated[UserInfo, Depends(require_user)],
+    ) -> CollectionPage:
+        return collections.list(user.id)
+
+    @app.post(
+        "/api/dataset-collections",
+        status_code=201,
+        response_model=CollectionSummary,
+        responses={
+            401: {"model": ApiError}, 403: {"model": ApiError},
+            422: {"model": ApiError}, 503: {"model": ApiError},
+        },
+    )
+    def create_dataset_collection(
+        payload: CollectionCreate, user: Annotated[UserInfo, Depends(require_user)],
+    ) -> CollectionSummary | JSONResponse:
+        try:
+            return collections.create(
+                user.id, payload.name, [str(value) for value in payload.experiment_ids],
+            )
+        except InvalidMembers as exception:
+            return invalid_members(exception)
+
+    @app.patch(
+        "/api/dataset-collections/{collection_id}",
+        response_model=CollectionSummary,
+        responses={
+            401: {"model": ApiError}, 403: {"model": ApiError}, 404: {"model": ApiError},
+            422: {"model": ApiError}, 503: {"model": ApiError},
+        },
+    )
+    def update_dataset_collection(
+        collection_id: UUID, payload: CollectionUpdate,
+        user: Annotated[UserInfo, Depends(require_user)],
+    ) -> CollectionSummary | JSONResponse:
+        try:
+            summary = collections.update(
+                user.id, str(collection_id), name=payload.name,
+                experiment_ids=None if payload.experiment_ids is None
+                else [str(value) for value in payload.experiment_ids],
+            )
+        except InvalidMembers as exception:
+            return invalid_members(exception)
+        if summary is None:
+            raise collection_not_found()
+        return summary
+
+    @app.delete(
+        "/api/dataset-collections/{collection_id}",
+        status_code=204,
+        responses={
+            401: {"model": ApiError}, 403: {"model": ApiError}, 404: {"model": ApiError},
+            422: {"model": ApiError}, 503: {"model": ApiError},
+        },
+    )
+    def delete_dataset_collection(
+        collection_id: UUID, user: Annotated[UserInfo, Depends(require_user)],
+    ) -> None:
+        # Only the grouping is removed; member sets and their images stay.
+        if not collections.delete(user.id, str(collection_id)):
+            raise collection_not_found()
+
+    @app.get(
+        "/api/dataset-collections/{collection_id}",
+        response_model=CollectionDetail,
+        responses={
+            401: {"model": ApiError}, 404: {"model": ApiError},
+            422: {"model": ApiError}, 503: {"model": ApiError},
+        },
+    )
+    def get_dataset_collection(
+        collection_id: UUID, user: Annotated[UserInfo, Depends(require_user)],
+        limit: int = Query(default=1, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=9_007_199_254_740_991),
+    ) -> CollectionDetail:
+        saved = collections.page(user.id, str(collection_id), limit=limit, offset=offset)
+        if saved is None:
+            raise collection_not_found()
+        summary, items, next_offset = saved
+        return CollectionDetail(
+            summary=summary, items=manager.views(items, user.id), next_offset=next_offset,
+            recipe_snapshots=collections.recipe_snapshots(
+                user.id, [member.id for member in summary.members],
+            ) if offset == 0 else [],
+        )
+
+    @app.delete(
+        "/api/dataset-collections/{collection_id}/discarded-images",
+        response_model=DiscardedImagesDeleted,
+        responses={
+            401: {"model": ApiError}, 403: {"model": ApiError}, 404: {"model": ApiError},
+            422: {"model": ApiError}, 503: {"model": ApiError},
+        },
+    )
+    def delete_collection_discarded_images(
+        collection_id: UUID, user: Annotated[UserInfo, Depends(require_user)],
+    ) -> DiscardedImagesDeleted:
+        members = collections.members(user.id, str(collection_id))
+        if members is None:
+            raise collection_not_found()
+        result = DiscardedImagesDeleted()
+        # Each member set is cleaned independently, exactly like its own cleanup.
+        for experiment_id in members:
+            outcome = manager.store.begin_discarded_cleanup(user.id, experiment_id)
+            if outcome is None or outcome[0] != "ready":
+                continue
+            purge_targets(user, outcome[1], result)
+        return result
 
     @app.get(
         "/api/generation-results/{job_id}/images/{image_id}",

@@ -788,6 +788,11 @@ class JobStore:
                 "DELETE FROM experiment_names WHERE user_id = ? AND run_id = ?",
                 (user_id, run_id),
             )
+            # Collections only reference sets: a deleted set leaves every collection.
+            connection.execute(
+                "DELETE FROM dataset_collection_members WHERE user_id = ? AND experiment_id = ?",
+                (user_id, run_id),
+            )
             connection.execute(
                 "DELETE FROM style_experiment_runs WHERE user_id = ? AND id = ?",
                 (user_id, run_id),

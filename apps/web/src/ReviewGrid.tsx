@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Ban, CheckSquare, Dices, Maximize2, PencilLine, RefreshCw, Replace, Search, Square, Trash2, Undo2, X } from 'lucide-react'
-import { ApiFailure, errorText, type ExperimentRunState, type GenerationView, type ImagePurgeResult, type RerunBatchItem, type WorkspaceApi } from './api'
+import { ApiFailure, errorText, type ExperimentRunState, type GenerationView, type ImagePurgeResult, type RerunBatchItem, type ReviewSource, type WorkspaceApi } from './api'
 import { CHARACTER_CATEGORIES } from './character-prompts'
 import { translatePrompt } from './prompt-zh'
 import { contentCaption } from './dataset-export'
@@ -142,11 +142,12 @@ export function applyRerunOperation(
   }
 }
 
-/** Sources of this set's unfinished re-run batches the server has not submitted yet. */
-export function queuedRerunSources(runs: readonly ExperimentRunState[], experimentId: string): Map<string, number> {
+/** Sources of this set's (or these sets') unfinished re-run batches the server has not submitted yet. */
+export function queuedRerunSources(runs: readonly ExperimentRunState[], scope: string | ReadonlySet<string>): Map<string, number> {
   const queued = new Map<string, number>()
+  const inScope = (id: string | null | undefined) => typeof scope === 'string' ? id === scope : id != null && scope.has(id)
   for (const run of runs) {
-    if (run.kind !== 'rerun' || run.rerun_experiment_id !== experimentId || run.status !== 'running') continue
+    if (run.kind !== 'rerun' || !inScope(run.rerun_experiment_id) || run.status !== 'running') continue
     for (const item of (run.rerun_items ?? []).slice(Number(run.next_ordinal) - 1)) queued.set(item.job_id, (queued.get(item.job_id) ?? 0) + 1)
   }
   return queued
@@ -183,9 +184,12 @@ function applyReviewChanges(groups: GenerationView[], changes: Iterable<ReviewPa
   })
 }
 
-export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClose, onPurge, subscribeReviewChanges }: {
+export function ReviewGrid({ api, source, memberNames, setName, onQueued, onOpen, onClose, onPurge, subscribeReviewChanges }: {
   api: WorkspaceApi
-  experimentId: string
+  /** One training set, or a collection whose groups come from several member sets. */
+  source: ReviewSource
+  /** Collection only: member set id → display name, used to label each tile's source. */
+  memberNames?: ReadonlyMap<string, string>
   /** Training-set name, used to label its re-run batches in the queue. */
   setName?: string | null
   /** A re-run batch was accepted: show it in the run queue. */
@@ -198,6 +202,19 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
   /** Selection-owned detail changes, including successful writes after the dialog closes. */
   subscribeReviewChanges: (listener: (change: DatasetReviewChange) => void) => () => void
 }) {
+  const experimentId = source.id
+  const sourceKind = source.kind
+  const inCollection = sourceKind === 'collection'
+  // Stable scope key: the parent rebuilds the name map on every render.
+  const memberKey = memberNames ? [...memberNames.keys()].join(',') : ''
+  const rerunScope = useMemo<string | ReadonlySet<string>>(() => memberKey ? new Set(memberKey.split(',')) : experimentId, [memberKey, experimentId])
+  // Read by the long-lived metadata effect; member names may arrive after its first page.
+  const rerunScopeRef = useRef(rerunScope)
+  rerunScopeRef.current = rerunScope
+  const labelOf = (job: GenerationView) => {
+    const name = memberNames?.get(job.parameters.experiment?.id ?? '')
+    return `${inCollection ? `「${name ?? '未命名训练集'}」` : ''}${ordinalLabel(job)}`
+  }
   const [groups, setGroups] = useState<GenerationView[] | null>(null)
   const [loadError, setLoadError] = useState('')
   const [reload, setReload] = useState(0)
@@ -303,7 +320,7 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
         if (!snapshot || snapshot.updated_at < run.updated_at
           || (snapshot.updated_at === run.updated_at && Number(snapshot.next_ordinal) < Number(run.next_ordinal))) runs.set(id, run)
       })
-      setQueued(queuedRerunSources([...runs.values()], experimentId))
+      setQueued(queuedRerunSources([...runs.values()], rerunScopeRef.current))
     }
     const unsubscribe = subscribeReviewChanges(change => {
       if (controller.signal.aborted) return
@@ -311,7 +328,7 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
         if (!acceptedRuns.has(change.run.id)) {
           const sources = new Map<string, number>()
           for (const item of change.run.rerun_items ?? [{ job_id: change.jobId }]) sources.set(item.job_id, (sources.get(item.job_id) ?? 0) + 1)
-          const known = queuedRerunSources(queueSnapshot.filter(run => run.id === change.run.id), experimentId)
+          const known = queuedRerunSources(queueSnapshot.filter(run => run.id === change.run.id), rerunScopeRef.current)
           setDetailReplacements(currentCounts => {
             const next = new Map(currentCounts)
             sources.forEach((count, id) => next.set(id,
@@ -337,7 +354,7 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
       let limit = MAX_GROUPS
       let initialCount: number | null = null
       while (offset !== null && loaded.length < limit) {
-        const result = await api.experiment(experimentId, offset, Math.min(METADATA_PAGE, limit - loaded.length), controller.signal)
+        const result = await api.reviewPage({ kind: sourceKind, id: experimentId }, offset, Math.min(METADATA_PAGE, limit - loaded.length), controller.signal)
         if (controller.signal.aborted) return
         if (offset === 0) setRecipeSnapshots(result.recipe_snapshots ?? [])
         if (initialCount === null && loaded.length === 0) {
@@ -384,7 +401,7 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
       if (metadataPass.current === pass) metadataPass.current = null
       unsubscribe()
     }
-  }, [api, experimentId, reload, subscribeReviewChanges, applyAcceptedChanges, previewCache])
+  }, [api, sourceKind, experimentId, reload, subscribeReviewChanges, applyAcceptedChanges, previewCache])
 
   const tiles = useMemo<Tile[]>(() => (groups ?? []).flatMap((job, offset): Tile[] => {
     const base = { offset, job, category: categoryOf(job) }
@@ -716,7 +733,15 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
     try {
       for (let start = 0; start < changes.length; start += 3000) {
         const chunk = changes.slice(start, start + 3000)
-        await api.setCaptions(experimentId, chunk.map(change => ({ job_id: change.job.id, caption: change.after })))
+        // Captions belong to each group's own set; a collection saves per member set.
+        const bySet = new Map<string, typeof chunk>()
+        for (const change of chunk) {
+          const owner = change.job.parameters.experiment?.id ?? experimentId
+          bySet.set(owner, [...(bySet.get(owner) ?? []), change])
+        }
+        for (const [owner, part] of bySet) {
+          await api.setCaptions(owner, part.map(change => ({ job_id: change.job.id, caption: change.after })))
+        }
         if (!mounted.current) return
         applyAcceptedChanges(chunk.map(change => ({ kind: 'caption', jobId: change.job.id, caption: change.after })))
         saved += chunk.length
@@ -732,9 +757,9 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
 
   async function cleanupDiscarded() {
     if (!groups || purging || submitting || captionBusy || busyKeys.size || batch || captionEdit || (!cleanupCount && !metadataLimited)) return
-    const name = setName ? `「${setName}」` : '当前未命名训练集'
+    const name = inCollection ? `合集${setName ? `「${setName}」` : ''}（${memberNames?.size ?? 0} 个训练集）` : setName ? `「${setName}」` : '当前未命名训练集'
     const count = metadataLimited ? `当前已读取记录中有 ${cleanupCount} 张待清理，完整数量可能更多` : `共 ${cleanupCount} 张待清理`
-    if (!window.confirm(`确定永久清理${name}中全部已弃置图片？\n\n${count}。范围包含本训练集所有分页和重跑图片，不受当前分类、搜索或选择影响。\n图片会彻底删除，无法恢复；未弃置图片、参考图和生成参数记录会保留。`)) return
+    if (!window.confirm(`确定永久清理${name}中全部已弃置图片？\n\n${count}。范围包含${inCollection ? '合集内每个训练集' : '本训练集'}所有分页和重跑图片，不受当前分类、搜索或选择影响。\n图片会彻底删除，无法恢复；未弃置图片、参考图和生成参数记录会保留。`)) return
     setPurging(true)
     setCleanupMessage('')
     setCleanupError('')
@@ -777,12 +802,12 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
       {cleanupPendingCount > 0 && <span className="subtle" role="status">待重试清理 {cleanupPendingCount} 张</span>}
       {queuedCount > 0 && <span className="subtle" role="status">排队中的重跑 {queuedCount} 张</span>}
       <button className="text-action" type="button" disabled={(!groups && !loadError) || submitting || purging} onClick={refreshMetadata}><RefreshCw size={14} aria-hidden="true" /> 刷新</button>
-      <button className="text-action" type="button" disabled={!selectedTiles.length || !selectedReady || batch !== null || submitting} title="为所选图片各重跑 1 张；可先改画风和训练词"
-        onClick={openBatch}><Dices size={14} aria-hidden="true" /> 重跑所选（{selectedTiles.length}）</button>
+      {!inCollection && <button className="text-action" type="button" disabled={!selectedTiles.length || !selectedReady || batch !== null || submitting} title="为所选图片各重跑 1 张；可先改画风和训练词"
+        onClick={openBatch}><Dices size={14} aria-hidden="true" /> 重跑所选（{selectedTiles.length}）</button>}
       <button className="text-action" type="button" disabled={!groups || captionEdit !== null || captionBusy || (!metadataComplete && (!selectedTiles.length || !selectedReady))} title="对已选、当前筛选或全部条目的训练词做替换、加前缀、加后缀；只影响导出"
         onClick={() => setCaptionEdit({ scope: selectedTiles.length ? 'selected' : 'all', kind: 'replace', find: '', text: '' })}><PencilLine size={14} aria-hidden="true" /> 批量改训练词</button>
       <button className="text-action danger-text" type="button" disabled={!groups || purging || submitting || captionBusy || busyKeys.size > 0 || batch !== null || captionEdit !== null || (!cleanupCount && !metadataLimited)}
-        title="永久删除当前训练集全部已弃置图片，包含所有分页和重跑图片，不受筛选与选择影响"
+        title={inCollection ? '永久删除合集内每个训练集的全部已弃置图片，包含所有分页和重跑图片，不受筛选与选择影响' : '永久删除当前训练集全部已弃置图片，包含所有分页和重跑图片，不受筛选与选择影响'}
         onClick={() => void cleanupDiscarded()}><Trash2 size={14} aria-hidden="true" /> {purging ? '正在清理…' : '清理已弃置图片'}{cleanupCount ? `（${metadataLimited ? '至少 ' : ''}${cleanupCount}）` : ''}</button>
       <button className="icon-button" type="button" disabled={purging} title="返回单张查看" aria-label="返回单张查看" onClick={onClose}><X size={18} /></button>
     </div>
@@ -802,9 +827,10 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
       <button className="text-action" type="button" disabled={!selected.size || batch !== null} onClick={() => setSelected(new Set())}>清空选择</button>
     </div>}
     <p className="prompt-hint">点图片选择或取消选择，点右上角 ⊘ 按钮弃置或恢复（导出时跳过已弃置）；可在「搜索训练词」里查找后「选择搜索结果」批量选中；多选后「重跑所选」，翻页、切换分类和搜索不会丢失已选；点右上角放大按钮查看原图。每页 {PAGE_SIZE} 张，只加载小尺寸预览，不占用原图缓存。</p>
+    {inCollection && <p className="prompt-hint">这是合集：图片按训练集顺序排列，每张标出所属训练集。弃置、恢复、镜像和改训练词都直接保存到原训练集；合集中不能重跑，请打开原训练集重跑。</p>}
     {loadError && <p className="alert" role="alert">记录读取失败：{loadError}</p>}
     {actionError && <p className="alert" role="alert">{actionError}</p>}
-    {purging && <p className="subtle" role="status">正在永久清理当前训练集的已弃置图片…</p>}
+    {purging && <p className="subtle" role="status">正在永久清理{inCollection ? '合集内各训练集' : '当前训练集'}的已弃置图片…</p>}
     {cleanupMessage && <p className="subtle" role="status">{cleanupMessage}</p>}
     {cleanupError && <p className="alert" role="alert">{cleanupError}</p>}
     {groups && <p className="prompt-hint" role="status">
@@ -913,7 +939,7 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
       const chosen = selected.has(tile.key)
       return <li key={tile.key} className={`${discarded ? 'discarded' : ''}${chosen ? ' selected' : ''}`.trim() || undefined}>
         <button type="button" className="review-grid-tile" disabled={batch !== null} aria-pressed={chosen}
-          title={zh ? `${prompt}\n${zh}` : prompt} aria-label={`${ordinalLabel(tile.job)}${tile.index !== null ? `，图像 ${tile.index + 1}` : ''}${discarded ? '，已弃置' : ''}，${chosen ? '已选择，点击取消选择' : '点击选择'}`}
+          title={zh ? `${prompt}\n${zh}` : prompt} aria-label={`${labelOf(tile.job)}${tile.index !== null ? `，图像 ${tile.index + 1}` : ''}${discarded ? '，已弃置' : ''}，${chosen ? '已选择，点击取消选择' : '点击选择'}`}
           onClick={() => selectKeys([tile.key], !chosen)}>
           {tile.index === null ? <span className="review-grid-empty">{tile.job.status === 'failed' ? '生成失败' : tile.job.status === 'succeeded' ? '图片已过期' : '未完成'}</span>
             : preview && preview !== 'error' ? <img src={preview} alt="" loading="lazy" className={imageMirrored(tile.job, tile.index) ? 'image-mirrored' : undefined} />
@@ -921,15 +947,15 @@ export function ReviewGrid({ api, experimentId, setName, onQueued, onOpen, onClo
           {discarded && <span className="review-grid-mark"><Ban size={18} aria-hidden="true" /> 已弃置</span>}
         </button>
         <button className="icon-button review-grid-check" type="button" aria-pressed={chosen} disabled={batch !== null}
-          title={chosen ? '取消选择' : '选择'} aria-label={`${chosen ? '取消选择' : '选择'}${ordinalLabel(tile.job)}${tile.index !== null ? `，图像 ${tile.index + 1}` : ''}`}
+          title={chosen ? '取消选择' : '选择'} aria-label={`${chosen ? '取消选择' : '选择'}${labelOf(tile.job)}${tile.index !== null ? `，图像 ${tile.index + 1}` : ''}`}
           onClick={() => selectKeys([tile.key], !chosen)}>{chosen ? <CheckSquare size={16} aria-hidden="true" /> : <Square size={16} aria-hidden="true" />}</button>
-        <span className="review-grid-label">{ordinalLabel(tile.job)}{tile.job.image_urls.length > 1 && tile.index !== null ? ` · ${tile.index + 1}` : ''}{override ? ' · 训练词已改' : ''}{tile.index !== null && imageMirrored(tile.job, tile.index) ? ' · 已镜像' : ''}</span>
+        <span className="review-grid-label">{labelOf(tile.job)}{tile.job.image_urls.length > 1 && tile.index !== null ? ` · ${tile.index + 1}` : ''}{override ? ' · 训练词已改' : ''}{tile.index !== null && imageMirrored(tile.job, tile.index) ? ' · 已镜像' : ''}</span>
         {zh && <span className="review-grid-zh" title={`${prompt}\n${zh}`}>{zh}</span>}
         {tile.index !== null && <button className={`icon-button review-grid-discard${discarded ? ' restore' : ''}`} type="button" disabled={busyKeys.has(tile.key)}
           title={discarded ? '恢复（导出时包含）' : '弃置（导出时跳过，可恢复）'} aria-pressed={discarded}
-          aria-label={`${discarded ? '恢复' : '弃置'}${ordinalLabel(tile.job)}${tile.job.image_urls.length > 1 ? `，图像 ${tile.index + 1}` : ''}`}
+          aria-label={`${discarded ? '恢复' : '弃置'}${labelOf(tile.job)}${tile.job.image_urls.length > 1 ? `，图像 ${tile.index + 1}` : ''}`}
           onClick={() => void toggle(tile)}>{discarded ? <Undo2 size={14} aria-hidden="true" /> : <Ban size={14} aria-hidden="true" />}</button>}
-        {tile.index !== null && <button className="icon-button review-grid-open" type="button" title="查看原图" aria-label={`查看${ordinalLabel(tile.job)}原图`}
+        {tile.index !== null && <button className="icon-button review-grid-open" type="button" title="查看原图" aria-label={`查看${labelOf(tile.job)}原图`}
           onClick={() => onOpen(tile.offset, tile.index ?? 0)}><Maximize2 size={14} aria-hidden="true" /></button>}
       </li>
     })}</ul>}

@@ -61,6 +61,11 @@ and review how the web app consumes the change.
   stable-index purge/pending metadata; restoring a purged index returns 409.
   See [Dataset Review and Cleanup](./dataset-review-contract.md) for exact
   aggregate results, partial-failure retry and image-serving gates.
+- `/api/dataset-collections` lists/creates owner collections of training sets;
+  `/{id}` supports `GET` (an `ExperimentDetail`-shaped page across members),
+  `PATCH` (name and/or full ordered member replacement) and `DELETE` (grouping
+  only); `DELETE /{id}/discarded-images` cleans every member set. See
+  [Training-set collections](./dataset-review-contract.md#training-set-collections-schema22).
 - `PUT` / `DELETE /api/generations/{job_id}/images/{image_index}/mirror` sets or
   clears a reversible dataset-only horizontal mirror. Generation details expose
   `mirrored_images` and experiment summaries expose `cover_mirrored`; original

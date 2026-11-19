@@ -28,7 +28,7 @@ generated image bytes to it.
   directories or change the process-wide umask.
 - Admin migrations run before API readiness. DB schema lives in the ordered SQL
   files under `migrations/`, from `0001_auth.sql` through
-  `0020_mirrored_images.sql`, with `PRAGMA user_version` and transactional scripts.
+  `0022_dataset_collections.sql`, with `PRAGMA user_version` and transactional scripts.
   Store job parameters, effective
   seed, timestamps and outcome, including optional experiment metadata in
   settings_json. Durable compact run/cursor/seed/Stop state uses the schema3 run table; see
@@ -100,6 +100,13 @@ Schema20 adds reversible owner/job/index mirror marks, registered with the
 explicit migration sequence and readiness probes. Original images and frozen
 generation inputs are unchanged. See [Dataset Image Editing](./dataset-image-edit-contract.md)
 for transaction/purge ordering and synthetic migration/backup assertions.
+
+Schema22 adds owner-named `dataset_collections` and ordered
+`dataset_collection_members(collection_id, user_id, experiment_id, position)`.
+They hold identifiers, a name and order only; set deletion removes the set's
+member rows in the same transaction. Tests that simulate an older schema must
+drop both tables before lowering `user_version`. See
+[Training-set collections](./dataset-review-contract.md#training-set-collections-schema22).
 
 ## Validation & Error Matrix
 

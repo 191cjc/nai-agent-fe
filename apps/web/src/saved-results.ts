@@ -1,8 +1,14 @@
 import { makeAutoObservable, runInAction } from 'mobx'
-import { ApiFailure, errorText, type ExperimentRunState, type ExperimentSummary, type GenerationView, type ImagePurgeResult, type RerunEdits, WorkspaceApi } from './api'
+import { ApiFailure, errorText, type CollectionSummary, type ExperimentRunState, type ExperimentSummary, type GenerationView, type ImagePurgeResult, type RerunEdits, type ReviewSource, WorkspaceApi } from './api'
 import { allImagesPurged, applyImageMirrorUpdates, imageMirrored, imagePurged, retainedImageIndexes, withImageMirror, type ImageMirrorUpdate } from './result-images'
 
-type SavedSelection = { kind: 'generation' | 'experiment'; id: string }
+type SavedSelection = { kind: 'generation' | 'experiment' | 'collection'; id: string }
+type PagedSelection = SavedSelection & ReviewSource
+
+/** A training set or a collection of them: both page groups through one review source. */
+function paged(selection: SavedSelection | null | undefined): selection is PagedSelection {
+  return selection?.kind === 'experiment' || selection?.kind === 'collection'
+}
 type PreloadStatus = 'idle' | 'reading' | 'loading' | 'completed' | 'cancelled' | 'capacity' | 'error'
 
 /** Accepted detail mutations for the still-mounted review grid of this selection. */
@@ -46,6 +52,10 @@ export class SavedResultsStore {
   listLoaded = false
   listLoading = false
   listError = ''
+  collections: CollectionSummary[] = []
+  collectionsLoaded = false
+  collectionsLoading = false
+  collectionsError = ''
   selection: SavedSelection | null = null
   /** A fresh lifetime even when the same saved set is explicitly reopened. */
   selectionVersion = 0
@@ -53,6 +63,8 @@ export class SavedResultsStore {
   grid = false
   purgeBusy = false
   summary: ExperimentSummary | null = null
+  /** Member set ids/names of the open collection, in review order. */
+  collectionMembers: { id: string; name?: string | null }[] = []
   job: GenerationView | null = null
   groupOffset = 0
   nextGroupOffset: number | null = null
@@ -86,6 +98,7 @@ export class SavedResultsStore {
   private readonly mirrorUpdates = new Map<string, ImageMirrorUpdate>()
   private requestedImage: number | 'last' = 0
   private listController: AbortController | null = null
+  private collectionsEpoch = 0
   private viewerController: AbortController | null = null
   private preloadController: AbortController | null = null
   private preloadCacheEnabled = false
@@ -108,7 +121,7 @@ export class SavedResultsStore {
   }
 
   private notifyReviewChange(selection: SavedSelection | null, change: DatasetReviewChange): void {
-    if (selection !== this.selection || selection?.kind !== 'experiment' || this.summary?.kind !== 'dataset') return
+    if (selection !== this.selection || !paged(selection) || this.summary?.kind !== 'dataset') return
     this.reviewListeners.forEach(listener => listener(change))
   }
 
@@ -159,6 +172,8 @@ export class SavedResultsStore {
       if (this.selection?.kind === 'experiment' && deleted.includes(this.selection.id)) this.close()
       this.experiments = this.experiments.filter(item => !deleted.includes(item.id))
     })
+    // The server drops deleted sets from every collection.
+    if (deleted.length && this.collectionsLoaded) void this.loadCollections()
     // A now-empty later page falls back one page.
     const offset = !this.experiments.length && this.listOffset > 0 ? Math.max(0, this.listOffset - 20) : this.listOffset
     await this.loadExperiments(offset)
@@ -172,6 +187,69 @@ export class SavedResultsStore {
     runInAction(() => {
       this.experiments = this.experiments.map(item => item.id === id ? { ...item, name: cleaned || null } : item)
     })
+  }
+
+  async loadCollections(): Promise<void> {
+    const epoch = ++this.collectionsEpoch
+    this.collectionsLoading = true
+    this.collectionsError = ''
+    try {
+      const items = await this.api.collections()
+      if (epoch !== this.collectionsEpoch) return
+      runInAction(() => {
+        this.collections = items
+        this.collectionsLoaded = true
+      })
+    } catch (error) {
+      if (epoch === this.collectionsEpoch) runInAction(() => { this.collectionsError = errorText(error) })
+    } finally {
+      if (epoch === this.collectionsEpoch) runInAction(() => { this.collectionsLoading = false })
+    }
+  }
+
+  /** Create a collection of saved training sets; throws so the caller can show the error. */
+  async createCollection(name: string, experimentIds: readonly string[]): Promise<CollectionSummary> {
+    const created = await this.api.createCollection(name.split(/\s+/).filter(Boolean).join(' '), experimentIds)
+    await this.loadCollections()
+    return created
+  }
+
+  /** Rename and/or replace the ordered member list; never changes the member sets. */
+  async updateCollection(id: string, changes: { name?: string; experiment_ids?: readonly string[] }): Promise<void> {
+    const name = changes.name?.split(/\s+/).filter(Boolean).join(' ')
+    const updated = await this.api.updateCollection(id, { ...changes, ...(name !== undefined ? { name } : {}) })
+    runInAction(() => {
+      this.collections = this.collections.map(item => item.id === id ? updated : item)
+    })
+    // An open collection whose members changed must re-page from its new definition.
+    if (this.selection?.kind === 'collection' && this.selection.id === id) {
+      if (changes.experiment_ids) await this.openCollection(id)
+      else runInAction(() => { if (this.summary?.id === id) this.summary = { ...this.summary, name: updated.name } })
+    }
+  }
+
+  /** Remove only the grouping; member sets and images stay. */
+  async deleteCollection(id: string): Promise<void> {
+    await this.api.deleteCollection(id)
+    runInAction(() => {
+      if (this.selection?.kind === 'collection' && this.selection.id === id) this.close()
+      this.collections = this.collections.filter(item => item.id !== id)
+    })
+  }
+
+  async openCollection(id: string): Promise<void> {
+    this.close()
+    this.selection = { kind: 'collection', id }
+    const known = this.collections.find(collection => collection.id === id) ?? null
+    this.summary = known
+    this.collectionMembers = known?.members ?? []
+    this.grid = true
+    await this.loadGroup(0, 0, true)
+  }
+
+  /** The open dataset review scope (set or collection), for grid/cleanup consumers. */
+  get reviewSource(): ReviewSource | null {
+    return paged(this.selection) ? { kind: this.selection.kind, id: this.selection.id } : null
   }
 
   async openGeneration(id: string): Promise<void> {
@@ -202,12 +280,12 @@ export class SavedResultsStore {
 
   get canPrevious(): boolean {
     return !this.loading && !this.purgeBusy && this.job !== null && (this.retainedIndexes.some(index => index < this.imageIndex)
-      || (this.selection?.kind === 'experiment' && this.groupOffset > 0))
+      || (paged(this.selection) && this.groupOffset > 0))
   }
 
   get canNext(): boolean {
     return !this.loading && !this.purgeBusy && this.job !== null && (this.retainedIndexes.some(index => index > this.imageIndex)
-      || (this.selection?.kind === 'experiment' && this.nextGroupOffset !== null))
+      || (paged(this.selection) && this.nextGroupOffset !== null))
   }
 
   get preloading(): boolean {
@@ -233,7 +311,7 @@ export class SavedResultsStore {
   /** An explicit, read-only pass bounded to the groups recorded at its start. */
   async preloadImages(): Promise<void> {
     const selection = this.selection
-    if (selection?.kind !== 'experiment' || this.preloading || this.grid || this.purgeBusy) return
+    if (!paged(selection) || this.preloading || this.grid || this.purgeBusy) return
     const epoch = ++this.preloadEpoch
     const controller = new AbortController()
     this.preloadController = controller
@@ -251,10 +329,11 @@ export class SavedResultsStore {
       let groupLimit: number | null = null
       for (let offset = 0; groupLimit === null || offset < groupLimit; offset += PRELOAD_PAGE_SIZE) {
         runInAction(() => { this.preloadStatus = 'reading' })
-        const page = await this.api.experiment(selection.id, offset, PRELOAD_PAGE_SIZE, controller.signal)
+        const page = await this.api.reviewPage(selection, offset, PRELOAD_PAGE_SIZE, controller.signal)
         if (!this.isCurrentPreload(epoch, selection.id, controller.signal)) return
         if (page.summary.id !== selection.id || !Number.isSafeInteger(page.summary.group_count) || page.summary.group_count < 0
-          || page.items.length > PRELOAD_PAGE_SIZE || page.items.some(job => job.parameters.experiment?.id !== selection.id)) {
+          || page.items.length > PRELOAD_PAGE_SIZE
+          || (selection.kind === 'experiment' && page.items.some(job => job.parameters.experiment?.id !== selection.id))) {
           throw new ApiFailure(0, 'invalid_response', '实验记录不匹配，请重新加载全部图片。')
         }
         if (groupLimit === null) {
@@ -331,7 +410,7 @@ export class SavedResultsStore {
   }
 
   private isCurrentPreload(epoch: number, id: string, signal: AbortSignal): boolean {
-    return epoch === this.preloadEpoch && !signal.aborted && this.selection?.kind === 'experiment' && this.selection.id === id
+    return epoch === this.preloadEpoch && !signal.aborted && paged(this.selection) && this.selection.id === id
   }
 
   get currentDiscarded(): boolean {
@@ -506,13 +585,13 @@ export class SavedResultsStore {
 
   /** Opens one group/image of the current experiment, e.g. from the review grid. */
   async showGroup(offset: number, image = 0): Promise<void> {
-    if (this.selection?.kind !== 'experiment' || !Number.isSafeInteger(offset) || offset < 0 || this.purgeBusy) return
+    if (!paged(this.selection) || !Number.isSafeInteger(offset) || offset < 0 || this.purgeBusy) return
     this.grid = false
     await this.loadGroup(offset, image)
   }
 
   showGrid(): void {
-    if (this.selection?.kind !== 'experiment' || this.summary?.kind !== 'dataset' || this.purgeBusy) return
+    if (!paged(this.selection) || this.summary?.kind !== 'dataset' || this.purgeBusy) return
     this.grid = true
     this.clearViewerImages()
   }
@@ -526,22 +605,25 @@ export class SavedResultsStore {
   /** One current-set mutation; late results cannot repopulate another selection/session. */
   async purgeDiscardedImages(): Promise<ImagePurgeResult> {
     const selection = this.selection
-    if (selection?.kind !== 'experiment' || this.summary?.kind !== 'dataset' || this.purgeBusy) {
+    if (!paged(selection) || this.summary?.kind !== 'dataset' || this.purgeBusy) {
       throw new ApiFailure(0, 'invalid_state', '请先打开要清理的训练集。')
     }
     this.purgeBusy = true
     this.clearViewerImages()
-    this.onDatasetCleanup(selection.id)
+    // A collection cleans every member set: invalidate each one's cached results.
+    const scopes = selection.kind === 'collection' ? this.collectionMembers.map(member => member.id) : [selection.id]
+    scopes.forEach(id => this.onDatasetCleanup(id))
     try {
-      return await this.api.purgeDiscardedImages(selection.id)
+      return await this.api.purgeDiscardedImages(selection.id, selection.kind)
     } finally {
       // A resumed generation may finish while cleanup is in flight, including
       // after this saved selection closes or is replaced.
-      this.onDatasetCleanup(selection.id)
+      scopes.forEach(id => this.onDatasetCleanup(id))
       if (this.selection === selection) {
         this.clearViewerImages()
         // Refresh even after a transport error: the server may already have purged files.
-        await Promise.all([this.loadGroup(this.groupOffset, this.requestedImage), this.loadExperiments()])
+        await Promise.all([this.loadGroup(this.groupOffset, this.requestedImage), this.loadExperiments(),
+          ...(selection.kind === 'collection' ? [this.loadCollections()] : [])])
         if (this.selection === selection) runInAction(() => { this.purgeBusy = false })
       }
     }
@@ -578,13 +660,17 @@ export class SavedResultsStore {
       let job: GenerationView | undefined
       let summary: ExperimentSummary | null = null
       let nextOffset: number | null = null
-      if (selection.kind === 'experiment') {
-        const page = await this.api.experiment(selection.id, offset, 1, controller.signal)
+      if (paged(selection)) {
+        const page = await this.api.reviewPage(selection, offset, 1, controller.signal)
         job = page.items[0]
         summary = page.summary
         nextOffset = page.next_offset
-        if (summary.id !== selection.id || (job && job.parameters.experiment?.id !== selection.id)) {
+        if (summary.id !== selection.id || (selection.kind === 'experiment' && job && job.parameters.experiment?.id !== selection.id)) {
           throw new ApiFailure(0, 'invalid_response', '实验记录不匹配，请重新打开。')
+        }
+        if (selection.kind === 'collection' && epoch === this.viewerEpoch) {
+          const members = (page.summary as CollectionSummary).members
+          runInAction(() => { this.collectionMembers = members })
         }
       } else {
         job = await this.api.generation(selection.id, controller.signal)
@@ -767,6 +853,7 @@ export class SavedResultsStore {
     this.purgeBusy = false
     this.selection = null
     this.summary = null
+    this.collectionMembers = []
     this.job = null
     this.groupOffset = 0
     this.nextGroupOffset = null
@@ -798,5 +885,10 @@ export class SavedResultsStore {
     this.listLoaded = false
     this.listLoading = false
     this.listError = ''
+    this.collectionsEpoch += 1
+    this.collections = []
+    this.collectionsLoaded = false
+    this.collectionsLoading = false
+    this.collectionsError = ''
   }
 }

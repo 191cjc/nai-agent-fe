@@ -236,6 +236,25 @@ export interface ExperimentPage {
   next_offset: number | null
 }
 
+/** A named grouping of saved training sets reviewed as one view (合集). */
+export interface CollectionSummary extends ExperimentSummary {
+  /** Ordered member training sets. */
+  members: { id: string; name?: string | null }[]
+}
+
+export interface CollectionDetailPage {
+  recipe_snapshots?: DatasetRecipeSnapshot[]
+  summary: CollectionSummary
+  items: GenerationView[]
+  next_offset: number | null
+}
+
+/** What a dataset review grid/viewer pages through: one set or one collection. */
+export type ReviewSource = { kind: 'experiment' | 'collection'; id: string }
+
+/** Most training sets one collection may reference. */
+export const MAX_COLLECTION_MEMBERS = 100
+
 export interface ExperimentDetailPage {
   /** Complete frozen templates; provided only on the first metadata page. */
   recipe_snapshots?: DatasetRecipeSnapshot[]
@@ -656,6 +675,49 @@ export class WorkspaceApi {
     return page
   }
 
+  async collections(signal?: AbortSignal): Promise<CollectionSummary[]> {
+    const page = await this.request<{ items: CollectionSummary[] }>('/api/dataset-collections', { signal })
+    if (!Array.isArray(page?.items) || page.items.some(item => !Array.isArray(item?.members))) {
+      throw new ApiFailure(0, 'invalid_response', '合集列表无效，请重新加载。')
+    }
+    return page.items
+  }
+
+  async collection(id: string, offset = 0, limit = 1, signal?: AbortSignal): Promise<CollectionDetailPage> {
+    const page = await this.request<CollectionDetailPage>(`/api/dataset-collections/${encodeURIComponent(id)}?offset=${offset}&limit=${limit}`, { signal })
+    page.items.forEach(checkedHistoryItem)
+    if (!Array.isArray(page.summary?.members)) throw new ApiFailure(0, 'invalid_response', '合集记录无效，请重新打开。')
+    if (page.recipe_snapshots !== undefined && !isRecipeSnapshotList(page.recipe_snapshots)) {
+      throw new ApiFailure(0, 'invalid_response', '训练集模板快照无效，请刷新重试。')
+    }
+    return page
+  }
+
+  /** One page of a dataset review source; collection items belong to its member sets. */
+  async reviewPage(source: ReviewSource, offset = 0, limit = 1, signal?: AbortSignal): Promise<ExperimentDetailPage> {
+    if (source.kind === 'experiment') return this.experiment(source.id, offset, limit, signal)
+    const page = await this.collection(source.id, offset, limit, signal)
+    const members = new Set(page.summary.members.map(member => member.id))
+    if (page.summary.id !== source.id || page.items.some(job => !members.has(job.parameters.experiment?.id ?? ''))) {
+      throw new ApiFailure(0, 'invalid_response', '合集记录不匹配，请重新打开。')
+    }
+    return page
+  }
+
+  async createCollection(name: string, experimentIds: readonly string[]): Promise<CollectionSummary> {
+    return this.request('/api/dataset-collections', { method: 'POST', body: JSON.stringify({ name, experiment_ids: experimentIds }) })
+  }
+
+  async updateCollection(id: string, changes: { name?: string; experiment_ids?: readonly string[] }): Promise<CollectionSummary> {
+    const summary = await this.request<CollectionSummary>(`/api/dataset-collections/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(changes) })
+    if (summary?.id !== id) throw new ApiFailure(0, 'invalid_response', '合集编号不匹配，请刷新列表核对。')
+    return summary
+  }
+
+  deleteCollection(id: string): Promise<void> {
+    return this.request(`/api/dataset-collections/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  }
+
   async promptSnapshots(offset = 0, signal?: AbortSignal): Promise<PromptSnapshotPage> {
     const page = await this.request<unknown>(`/api/prompt-snapshots?limit=20&offset=${offset}`, { signal })
     if (!isSnapshotPage(page)) throw new ApiFailure(0, 'invalid_response', '快照列表无效，请重新加载。')
@@ -742,8 +804,9 @@ export class WorkspaceApi {
     return this.request(`/api/style-experiments/${encodeURIComponent(id)}`, { method: 'DELETE' })
   }
 
-  async purgeDiscardedImages(id: string): Promise<ImagePurgeResult> {
-    const result = await this.request<ImagePurgeResult>(`/api/style-experiments/${encodeURIComponent(id)}/discarded-images`, { method: 'DELETE' })
+  async purgeDiscardedImages(id: string, kind: ReviewSource['kind'] = 'experiment'): Promise<ImagePurgeResult> {
+    const root = kind === 'collection' ? '/api/dataset-collections' : '/api/style-experiments'
+    const result = await this.request<ImagePurgeResult>(`${root}/${encodeURIComponent(id)}/discarded-images`, { method: 'DELETE' })
     if (!result || ![result.deleted_images, result.missing_images, result.failed_images].every(value => Number.isSafeInteger(value) && value >= 0)) {
       throw new ApiFailure(0, 'invalid_response', '清理结果无法确认，请刷新记录后重试清理。')
     }

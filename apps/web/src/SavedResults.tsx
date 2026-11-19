@@ -1,8 +1,8 @@
 import { Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
-import { ArrowLeft, ArrowRight, Ban, CheckSquare, Dices, Download, FlaskConical, FlipHorizontal, Images, LayoutGrid, Layers, Pencil, RefreshCw, RotateCcw, Trash2, UserRound, X } from 'lucide-react'
-import { ApiFailure, errorText, MAX_EXPERIMENT_NAME, type ExperimentRunState, type ExperimentSummary, type RerunEdits, type WorkspaceApi } from './api'
+import { ArrowLeft, ArrowRight, Ban, CheckSquare, Dices, Download, FlaskConical, FlipHorizontal, FolderPlus, Images, LayoutGrid, Layers, Library, Pencil, RefreshCw, RotateCcw, Trash2, UserRound, X } from 'lucide-react'
+import { ApiFailure, errorText, MAX_COLLECTION_MEMBERS, MAX_EXPERIMENT_NAME, type CollectionSummary, type ExperimentRunState, type ExperimentSummary, type RerunEdits, type WorkspaceApi } from './api'
 import { datasetItemEditSummary, datasetItemText } from './dataset-run'
 import { CaptionEditor, DatasetExportPanel, DatasetItemGloss, ReviewGrid } from './dataset-lazy'
 import { GenerationParameters } from './GenerationParameters'
@@ -53,10 +53,52 @@ export const SavedExperimentList = observer(({ saved, api, onView, activeIds = [
   const [exportingChosen, setExportingChosen] = useState(false)
   const pageDatasetIds = saved.experiments.filter(experiment => experiment.kind === 'dataset').map(experiment => experiment.id)
   const allPageChosen = pageDatasetIds.length > 0 && pageDatasetIds.every(id => chosen.includes(id))
+  // Collections (合集): named groupings of training sets reviewed in one grid.
+  const [collectionDraft, setCollectionDraft] = useState<string | null>(null)
+  const [collectionBusy, setCollectionBusy] = useState(false)
+  const [collectionError, setCollectionError] = useState('')
+  const [collectionMessage, setCollectionMessage] = useState('')
+  const [addTarget, setAddTarget] = useState('')
+  const collectionsReady = saved.listLoaded && !saved.collectionsLoaded && !saved.collectionsLoading && !saved.collectionsError
+  useEffect(() => { if (collectionsReady) void saved.loadCollections() }, [collectionsReady, saved])
+  async function createCollection() {
+    if (collectionDraft === null || !collectionDraft.trim() || !chosen.length || collectionBusy) return
+    if (chosen.length > MAX_COLLECTION_MEMBERS) { setCollectionError(`一个合集最多 ${MAX_COLLECTION_MEMBERS} 个训练集。`); return }
+    setCollectionBusy(true)
+    setCollectionError('')
+    try {
+      const created = await saved.createCollection(collectionDraft, chosen)
+      setCollectionDraft(null)
+      setChosen([])
+      setCollectionMessage(`已创建合集「${created.name}」：${created.members.length} 个训练集、${created.group_count} 条记录。`)
+    } catch (failure) {
+      setCollectionError(`合集未创建：${errorText(failure)}`)
+    } finally {
+      setCollectionBusy(false)
+    }
+  }
+  async function addToCollection() {
+    const target = saved.collections.find(collection => collection.id === addTarget)
+    if (!target || !chosen.length || collectionBusy) return
+    const ids = [...target.members.map(member => member.id), ...chosen.filter(id => !target.members.some(member => member.id === id))]
+    if (ids.length === target.members.length) { setCollectionMessage(`所选训练集都已在合集「${target.name}」中。`); return }
+    if (ids.length > MAX_COLLECTION_MEMBERS) { setCollectionError(`一个合集最多 ${MAX_COLLECTION_MEMBERS} 个训练集。`); return }
+    setCollectionBusy(true)
+    setCollectionError('')
+    try {
+      await saved.updateCollection(target.id, { experiment_ids: ids })
+      setChosen([])
+      setCollectionMessage(`已把 ${ids.length - target.members.length} 个训练集加入合集「${target.name}」。`)
+    } catch (failure) {
+      setCollectionError(`未加入合集：${errorText(failure)}`)
+    } finally {
+      setCollectionBusy(false)
+    }
+  }
   return <div className="saved-experiment-list">
     <div className="history-toolbar"><span>已保存的画风实验与训练集</span>
       <button type="button" className="icon-button" title="刷新已保存实验" aria-label="刷新已保存实验" disabled={saved.listLoading}
-        onClick={() => void saved.loadExperiments()}><RefreshCw size={17} /></button>
+        onClick={() => { void saved.loadExperiments(); if (saved.collectionsLoaded || saved.collectionsError) void saved.loadCollections() }}><RefreshCw size={17} /></button>
     </div>
     <p className="prompt-hint">图像、参数和权重由服务器私有保存。刷新后可在这里重新对比，服务器实验的进度会在工作台接回。</p>
     {!saved.listLoaded && !saved.listLoading && <button className="secondary" type="button" onClick={() => void saved.loadExperiments(0)}>加载已保存实验</button>}
@@ -70,11 +112,30 @@ export const SavedExperimentList = observer(({ saved, api, onView, activeIds = [
         : [...current, ...pageDatasetIds.filter(id => !current.includes(id))])}>
         <CheckSquare size={15} aria-hidden="true" /> {allPageChosen ? '取消本页' : '全选本页训练集'}</button>
       <button className="text-action" type="button" disabled={exportingChosen || chosen.length === 0} onClick={() => setExportingChosen(true)}><Download size={15} aria-hidden="true" /> 合并导出所选{chosen.length ? `（${chosen.length}）` : ''}</button>
+      <button className="text-action" type="button" disabled={exportingChosen || chosen.length === 0 || collectionDraft !== null}
+        title="把所选训练集放进一个合集，在一个网格里统一浏览和弃置；原训练集不变"
+        onClick={() => { setCollectionDraft(''); setCollectionError(''); setCollectionMessage('') }}><FolderPlus size={15} aria-hidden="true" /> 用所选创建合集{chosen.length ? `（${chosen.length}）` : ''}</button>
+      {saved.collections.length > 0 && <span className="collection-add">
+        <select aria-label="加入哪个合集" value={addTarget} disabled={collectionBusy} onChange={event => setAddTarget(event.target.value)}>
+          <option value="">加入已有合集…</option>
+          {saved.collections.map(collection => <option key={collection.id} value={collection.id}>{collection.name}</option>)}
+        </select>
+        <button className="text-action" type="button" disabled={!addTarget || chosen.length === 0 || collectionBusy} onClick={() => void addToCollection()}>加入</button>
+      </span>}
       <button className="text-action danger-text" type="button" disabled={exportingChosen || deleting || chosen.length === 0 || chosen.some(id => activeIds.includes(id))}
         title={chosen.some(id => activeIds.includes(id)) ? '所选中有正在运行或排队的训练集，结束或停止后可删除' : '永久删除所选训练集'}
         onClick={() => void remove(chosen)}><Trash2 size={15} aria-hidden="true" /> 删除所选{chosen.length ? `（${chosen.length}）` : ''}</button>
       {chosen.length > 0 && <button className="text-action" type="button" disabled={exportingChosen || deleting} onClick={() => setChosen([])}>清除选择</button>}
     </div>}
+    {collectionDraft !== null && <form className="experiment-rename collection-create" onSubmit={event => { event.preventDefault(); void createCollection() }}>
+      <input value={collectionDraft} maxLength={MAX_EXPERIMENT_NAME} autoFocus disabled={collectionBusy} aria-label="合集名称" placeholder="合集名称，例如 good"
+        onChange={event => setCollectionDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setCollectionDraft(null) }} />
+      <button className="text-action" type="submit" disabled={collectionBusy || !collectionDraft.trim()}>{collectionBusy ? '创建中...' : `创建（${chosen.length} 个训练集）`}</button>
+      <button className="text-action" type="button" disabled={collectionBusy} onClick={() => setCollectionDraft(null)}>取消</button>
+    </form>}
+    {collectionMessage && <p className="experiment-note" role="status">{collectionMessage}</p>}
+    {collectionError && <p className="alert" role="alert">{collectionError}</p>}
+    {saved.listLoaded && <CollectionList saved={saved} api={api} onView={onView} labels={labels.current} />}
     {deleting && <p className="subtle" role="status">正在删除...</p>}
     {deleteMessage && <p className="experiment-note" role="status">{deleteMessage}</p>}
     {deleteError && <p className="alert" role="alert">{deleteError}</p>}
@@ -117,6 +178,74 @@ export const SavedExperimentList = observer(({ saved, api, onView, activeIds = [
         onClick={() => { if (saved.nextListOffset !== null) void saved.loadExperiments(saved.nextListOffset) }}><ArrowRight size={18} /></button>
     </div>}
   </div>
+})
+
+/** Saved collections: open one grid over several sets; editing never changes the sets. */
+const CollectionList = observer(({ saved, api, onView, labels }: {
+  saved: SavedResultsStore; api: WorkspaceApi; onView: () => void; labels: ReadonlyMap<string, string>
+}) => {
+  if (saved.collectionsError) return <p className="alert" role="alert">合集列表读取失败：{saved.collectionsError}
+    <button className="text-action" type="button" onClick={() => void saved.loadCollections()}>重试</button></p>
+  if (!saved.collections.length) return null
+  return <div className="history-list collection-list" aria-label="合集">
+    <p className="history-meta"><Library size={14} aria-hidden="true" /> 合集（把多个训练集放在一个网格里统一浏览和弃置；弃置直接作用于原训练集）</p>
+    {saved.collections.map(collection => <CollectionItem key={collection.id} saved={saved} api={api} onView={onView} collection={collection} labels={labels} />)}
+  </div>
+})
+
+const CollectionItem = observer(({ saved, api, onView, collection, labels }: {
+  saved: SavedResultsStore; api: WorkspaceApi; onView: () => void; collection: CollectionSummary; labels: ReadonlyMap<string, string>
+}) => {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [exporting, setExporting] = useState(false)
+  const [showMembers, setShowMembers] = useState(false)
+  const label = `合集「${collection.name}」`
+  const memberLabel = (member: CollectionSummary['members'][number]) => member.name ? `「${member.name}」` : labels.get(member.id) ?? '未命名训练集'
+  async function run(action: () => Promise<void>) {
+    setBusy(true)
+    setError('')
+    try { await action() } catch (failure) { setError(errorText(failure)) } finally { setBusy(false) }
+  }
+  function open() { void saved.openCollection(collection.id); onView() }
+  return <article className="history-item saved-experiment-item collection-item">
+    {collection.cover_job_id && <ExperimentCover api={api} jobId={collection.cover_job_id} mirrored={collection.cover_mirrored === true} label={label} onOpen={open} />}
+    <div className="saved-experiment-body">
+      <div className="experiment-title">
+        <span className="dataset-type-badge collection"><Library size={12} aria-hidden="true" /> 合集</span>
+        {editing ? <form className="experiment-rename" onSubmit={event => { event.preventDefault(); void run(async () => { await saved.updateCollection(collection.id, { name: draft }); setEditing(false) }) }}>
+          <input value={draft} maxLength={MAX_EXPERIMENT_NAME} autoFocus disabled={busy} aria-label="合集名称"
+            onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setEditing(false) }} />
+          <button className="text-action" type="submit" disabled={busy || !draft.trim()}>{busy ? '保存中...' : '保存'}</button>
+          <button className="text-action" type="button" disabled={busy} onClick={() => setEditing(false)}>取消</button>
+        </form> : <>
+          <strong>{collection.name}</strong>
+          <button className="icon-button" type="button" title="重命名合集" aria-label={`重命名 ${label}`}
+            onClick={() => { setDraft(collection.name ?? ''); setError(''); setEditing(true) }}><Pencil size={14} /></button>
+        </>}
+      </div>
+      <p><Layers size={14} aria-hidden="true" /> {collection.members.length} 个训练集 · 共 <strong>{collection.group_count}</strong> 条记录</p>
+      <p className="history-meta">曾生成 {collection.image_count} 张（含已过期和已清理图像）</p>
+      <div className="history-actions">
+        <button className="text-action" type="button" onClick={open}><FlaskConical size={15} aria-hidden="true" /> 浏览图片</button>
+        <button className="text-action" type="button" aria-expanded={showMembers} onClick={() => setShowMembers(value => !value)}>成员训练集（{collection.members.length}）</button>
+        <button className="text-action" type="button" aria-expanded={exporting} onClick={() => setExporting(value => !value)}><Download size={15} aria-hidden="true" /> 导出合集</button>
+        <button className="icon-button danger" type="button" disabled={busy} title="删除合集（不删除训练集和图片）" aria-label={`删除 ${label}`}
+          onClick={() => { if (window.confirm(`删除${label}？\n\n只删除这个分组，其中的 ${collection.members.length} 个训练集和全部图片、弃置标记都会保留。`)) void run(() => saved.deleteCollection(collection.id)) }}><Trash2 size={16} /></button>
+      </div>
+      {showMembers && <ul className="collection-members">{collection.members.map(member => <li key={member.id}>
+        <span>{memberLabel(member)}</span>
+        <button className="text-action" type="button" disabled={busy || collection.members.length <= 1}
+          title={collection.members.length <= 1 ? '合集至少保留一个训练集；不需要时可删除合集' : '从合集移除（训练集本身保留）'}
+          onClick={() => void run(() => saved.updateCollection(collection.id, { experiment_ids: collection.members.filter(item => item.id !== member.id).map(item => item.id) }))}>移出</button>
+      </li>)}</ul>}
+      {error && <p className="alert" role="alert">{error}</p>}
+    </div>
+    {exporting && <Suspense fallback={null}><DatasetExportPanel api={api} source={{ kind: 'experiments', ids: collection.members.map(member => member.id) }}
+      fileName={collection.name ?? undefined} onClose={() => setExporting(false)} /></Suspense>}
+  </article>
 })
 
 const COVER_BUSY_RETRIES = 3
@@ -285,13 +414,17 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
     if (selection) viewerRef.current?.focus()
   }, [selection])
   if (!selection) return null
-  const datasetSelection = selection.kind === 'experiment' && saved.summary?.kind === 'dataset'
+  const inCollection = selection.kind === 'collection'
+  const datasetSelection = (selection.kind === 'experiment' || inCollection) && saved.summary?.kind === 'dataset'
   const grid = datasetSelection && saved.grid
   const job = saved.job
   const image = saved.image
   const mirrored = image !== null && job !== null && imageMirrored(job, image.index)
   const context = job?.parameters.experiment
-  const isExperiment = selection.kind === 'experiment'
+  const isExperiment = selection.kind !== 'generation'
+  // Inside a collection every group names the training set it belongs to.
+  const sourceSet = inCollection && context ? saved.collectionMembers.find(member => member.id === context.id) : undefined
+  const sourcePrefix = inCollection && context ? `「${sourceSet?.name || '未命名训练集'}」` : ''
   const isDataset = datasetSelection || context?.kind === 'dataset'
   const restorableDiscarded = job?.discarded_images?.filter(index => !imagePurged(job, index)).length ?? 0
   const pendingPurges = new Set(job?.purge_pending_images ?? [])
@@ -300,7 +433,7 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
     idle: '', reading: '正在读取实验记录', loading: '正在加载图片', completed: '本次加载检查已结束',
     cancelled: '已取消加载，已缓存图片仍可使用', capacity: '已达到缓存容量限制，后续图片尚未加载', error: '加载检查中断，可重新开始',
   }[saved.preloadStatus]
-  const groupLabel = isExperiment ? context ? `第 ${context.ordinal} / ${context.total} ${isDataset ? '条' : '组'}${context.rerun_of ? '（重跑）' : ''}` : '实验记录' : '历史图片'
+  const groupLabel = isExperiment ? context ? `${sourcePrefix}第 ${context.ordinal} / ${context.total} ${isDataset ? '条' : '组'}${context.rerun_of ? '（重跑）' : ''}` : '实验记录' : '历史图片'
   const placeholder = saved.loading ? '正在加载保存记录...'
     : saved.imageLoading ? '正在加载图片...'
       : saved.error ? '记录暂不可用，请查看下方信息。'
@@ -317,7 +450,7 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
   }
 
   const toolbar = (inGrid: boolean, inDialog = false) => <div className="canvas-toolbar">
-      <div className="canvas-title"><FlaskConical size={16} aria-hidden="true" /><h2 id={inDialog ? 'saved-detail-title' : 'saved-result-title'}>{inDialog ? '训练集图片详情' : isExperiment ? isDataset ? '已保存的训练集' : '已保存的画风对比' : '已保存的图片'}</h2>
+      <div className="canvas-title"><FlaskConical size={16} aria-hidden="true" /><h2 id={inDialog ? 'saved-detail-title' : 'saved-result-title'}>{inDialog ? '训练集图片详情' : inCollection ? `合集${saved.summary?.name ? `「${saved.summary.name}」` : ''}` : isExperiment ? isDataset ? '已保存的训练集' : '已保存的画风对比' : '已保存的图片'}</h2>
         {!inGrid && job && <span className={`status status-${job.status}`}>{jobStatus(job.status)}</span>}
       </div>
       <div className="saved-viewer-toolbar-actions">
@@ -435,6 +568,7 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
           <button className="secondary" type="button" disabled={saved.rerunBusy} onClick={() => setRerunEdit(null)}>取消</button>
         </div>
       </div>}
+      {inCollection && <p className="prompt-hint">合集中不能重跑：每条重跑属于一个训练集，请打开{sourcePrefix || '原训练集'}后重跑。弃置、镜像和训练词修改会直接保存到原训练集。</p>}
       {rerunIdError && <p className="alert" role="alert">{rerunIdError}</p>}
       {saved.rerunMessage && <p className="subtle" role="status">{saved.rerunMessage}</p>}
       {saved.rerunError && <p className="alert" role="alert">{saved.rerunError.startsWith('提交结果未知') ? '' : '重跑未加入队列：'}{saved.rerunError}</p>}
@@ -471,7 +605,8 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
   return <section id="saved-result-viewer" className="canvas-view saved-results" aria-labelledby="saved-result-title">
     {toolbar(datasetSelection)}
     {datasetSelection && <Suspense fallback={<p className="subtle" role="status">正在打开网格检查…</p>}>
-      <ReviewGrid key={`${selection.id}:${saved.selectionVersion}`} api={api} experimentId={selection.id} setName={saved.summary?.name} onQueued={onRerunQueued} onClose={() => void saved.showSingle()}
+      <ReviewGrid key={`${selection.kind}:${selection.id}:${saved.selectionVersion}`} api={api} source={{ kind: inCollection ? 'collection' : 'experiment', id: selection.id }}
+        memberNames={inCollection ? new Map(saved.collectionMembers.map(member => [member.id, member.name || '未命名训练集'])) : undefined} setName={saved.summary?.name} onQueued={onRerunQueued} onClose={() => void saved.showSingle()}
         subscribeReviewChanges={saved.subscribeReviewChanges} onPurge={saved.purgeDiscardedImages} onOpen={(offset, image) => void saved.showGroup(offset, image)} />
     </Suspense>}
     {datasetSelection ? !grid && <DatasetDetailDialog key={`${selection.id}:${saved.selectionVersion}`} onClose={saved.showGrid}>

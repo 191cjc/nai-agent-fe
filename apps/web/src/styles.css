@@ -695,6 +695,14 @@ img.image-mirrored { transform: scaleX(-1); }
 .dataset-type-badge.style { color: var(--gold); }
 .dataset-type-badge.character { color: var(--teal); }
 .dataset-type-badge.rerun { color: #d99a6c; }
+.dataset-type-badge.collection { color: #9db7f0; }
+.collection-list { margin-bottom: 10px; }
+.collection-item { border-color: rgba(157, 183, 240, 0.45); }
+.collection-members { display: grid; gap: 2px; margin: 6px 0 0; padding: 0; list-style: none; font-size: 13px; }
+.collection-members li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.collection-add { display: inline-flex; align-items: center; gap: 4px; }
+.collection-add select { max-width: 160px; }
+.collection-create { margin: 6px 0; }
 .dataset-run-name { display: grid; gap: 4px; margin: 8px 0; }
 .style-preset-picks { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 4px 0; font-size: 13px; }
 .style-preset-picks label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
