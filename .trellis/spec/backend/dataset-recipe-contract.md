@@ -19,7 +19,7 @@ The fixed 322-item style library was retired with this feature (2026-11-12).
   `"<json path>: <message>"`; every other route keeps the generic validation body.
 - `DatasetItem` gains optional `draws[]` (≤1024 `{partition, option, label, values?, reason?}`),
   `style_edits {add[], remove[]}` and `negative_edits {add[], remove[]}`
-  (each ≤32 additions, ≤192 removals, ≤300 characters per
+  (each ≤32 additions, ≤1000 removals (raised from 192 on 2026-11-19), ≤300 characters per
   normalized tag) and `recipe {id, name, snapshot_id?}`; all are
   excluded when empty so legacy items stay byte-identical.
 
@@ -152,7 +152,7 @@ the 4,000/4,001 item boundary separate because they establish different contract
   The 56/14/30 footwear quota applies to the remaining feet-visible items. Crops suppress
   invisible kit details in content and style; front views omit the rear tail and rear
   views omit the front bowtie. Kit region cleanup is conditional on the bunny family.
-  Aggregate frozen removals allow 192 selectors in both the API and web preflight,
+  Aggregate frozen removals allow 1000 selectors (192 before 2026-11-19) in both the API and web preflight,
   covering cropped/rear/night combinations with the complete costume and covered-hair cleanup. Publish
   this API before the web change and retain it during any frontend fallback.
   A horned bunny keeps its demon horns and uses the same locked kit without fake
@@ -183,7 +183,7 @@ the 4,000/4,001 item boundary separate because they establish different contract
 - Default cleanup uses explicit exact tag aliases, including the default palette's
   colored shoes/socks. Skin, hair and fantasy choices also remove contradictory
   baseline style tags. Region bindings and each style-removal effect allow 128 tags;
-  generated items allow 192 removals and 32 additions. Validate the combined default
+  generated items allow 1000 removals and 32 additions (the default recipe tests still keep it within 192). Validate the combined default
   removals across different seeds when extending the vocabulary.
 - Browser previews sample the configured full N and show its first 20 items. Append
   and replace reuse that result; recipe, identity, N, seed or dialog-state changes

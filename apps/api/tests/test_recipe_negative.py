@@ -107,11 +107,11 @@ def test_negative_edits_reuse_shared_normalization_and_effect_vs_item_bounds():
     with pytest.raises(ValidationError):
         Effects(negative_remove=[f"tag-{i}" for i in range(129)])
     assert len(DatasetItem(id="synthetic", prompt="adult woman", negative_edits={
-        "remove": [f"tag-{i}" for i in range(192)],
-    }).negative_edits.remove) == 192
+        "remove": [f"tag-{i}" for i in range(1000)],
+    }).negative_edits.remove) == 1000
     with pytest.raises(ValidationError):
         DatasetItem(id="synthetic", prompt="adult woman", negative_edits={
-            "remove": [f"tag-{i}" for i in range(193)],
+            "remove": [f"tag-{i}" for i in range(1001)],
         })
 
 
@@ -124,17 +124,19 @@ def test_negative_effects_reject_comments_and_overlong_normalized_tags(field):
         Effects(**{field: ["x" * 301]})
 
 
-@pytest.mark.parametrize(("field", "count", "path"), [
-    ("negative_add", 17, "add"), ("negative_remove", 97, "remove"),
+@pytest.mark.parametrize(("field", "parts", "count", "path"), [
+    # Each effect allows 128 tags; 2 x 17 > 32 additions, 8 x 126 > 1000 removals.
+    ("negative_add", 2, 17, "add"), ("negative_remove", 8, 126, "remove"),
 ])
 def test_aggregate_negative_overflow_returns_recipe_invalid(
-    database: Database, field, count, path,  # noqa: F811
+    database: Database, field, parts, count, path,  # noqa: F811
 ):
-    recipe = {"draw_order": ["a", "b"], "partitions": [{
+    ids = [f"p{index}" for index in range(parts)]
+    recipe = {"draw_order": ids, "partitions": [{
         "id": part, "options": [{"id": "synthetic", "tags": "adult woman", "effects": {
             field: [f"negative-{part}-{index}" for index in range(count)],
         }}],
-    } for part in ("a", "b")]}
+    } for part in ids]}
     with client_for(database) as client:
         login(client, database, "synthetic")
         response = client.post("/api/dataset-recipes/sample", headers=ORIGIN,

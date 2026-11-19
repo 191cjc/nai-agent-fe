@@ -6475,7 +6475,7 @@
               "minLength": 1,
               "type": "string"
             },
-            "maxItems": 192,
+            "maxItems": 1000,
             "title": "Remove",
             "type": "array"
           }

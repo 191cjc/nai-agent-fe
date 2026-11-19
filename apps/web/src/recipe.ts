@@ -307,7 +307,7 @@ export function validateStyleEdits(edits: StyleEdits, label: string, scope: 'sty
   const normalized: StyleEdits = { add: [], remove: [] }
   for (const field of ['add', 'remove'] as const) {
     const values = edits[field]
-    const limit = field === 'add' ? 32 : 192
+    const limit = field === 'add' ? 32 : 1000
     const action = field === 'add' ? '新增' : '删除'
     if (!Array.isArray(values) || values.some(tag => typeof tag !== 'string' || !tag.trim())) throw new Error(`${label}的${target}${action}项必须是非空 tag。`)
     try {

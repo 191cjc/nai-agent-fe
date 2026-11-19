@@ -212,17 +212,21 @@ def test_sampled_clothing_style_prefix_can_enter_the_queue(
         assert provider.calls[0].experiment.item.prompt == item["prompt"]
 
 
-@pytest.mark.parametrize(("field", "count"), [("style_add", 17), ("style_remove", 97)])
+@pytest.mark.parametrize(("field", "parts", "count"), [
+    # Each effect allows 128 tags; 2 x 17 > 32 additions, 8 x 126 > 1000 removals.
+    ("style_add", 2, 17), ("style_remove", 8, 126),
+])
 def test_aggregate_style_overflow_fails_sampling_before_queue(
-    database: Database, field: str, count: int,  # noqa: F811
+    database: Database, field: str, parts: int, count: int,  # noqa: F811
 ) -> None:
+    ids = [f"p{index}" for index in range(parts)]
     recipe = {
-        "draw_order": ["a", "b"], "partitions": [
+        "draw_order": ids, "partitions": [
             {"id": part_id, "options": [{
                 "id": "synthetic", "tags": "1girl", "effects": {
                     field: [f"synthetic-{part_id}-{i}" for i in range(count)],
                 },
-            }]} for part_id in ["a", "b"]
+            }]} for part_id in ids
         ],
     }
     with client_for(database) as client:
@@ -252,7 +256,8 @@ def test_style_edits_rotate_with_the_style_pool() -> None:
 
 @pytest.mark.parametrize("edits", [
     {"add": [" "]}, {"add": ["x::"]}, {"add": ["{x]"]}, {"add": ["x // y"]},
-    {"add": ["x" * 301]}, {"add": ["x"] * 33}, {"remove": ["x"] * 193}, {"other": []},
+    {"add": ["x" * 301]}, {"add": ["x"] * 33},
+    {"remove": [f"x{i}" for i in range(1001)]}, {"other": []},
 ])
 def test_invalid_style_edits_are_rejected(edits) -> None:
     with pytest.raises(ValidationError):
