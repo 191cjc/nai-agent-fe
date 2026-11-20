@@ -249,6 +249,14 @@ PPM_NODE = ComfyCustomNode(
     name="ComfyUI-ppm", git_url="https://github.com/pamparamm/ComfyUI-ppm",
     ref="4826dfddfb75f8fe431a3627f407e9421418bcaf",
 )
+IMPACT_NODE = ComfyCustomNode(
+    name="ComfyUI-Impact-Pack", git_url="https://github.com/ltdrdata/ComfyUI-Impact-Pack",
+)
+CUSTOM_IMAGE_DIR = "/root/comfyui-nai"
+# The operator's rental image (ComfyUI under /root/comfyui-nai): every step only
+# verifies what is already there and fills in anything missing.
+CUSTOM_IMAGE = ComfyProfileDefinition(models=[NOOBAI_EPS, NOOB_OPENPOSE],
+                                      custom_nodes=[PPM_NODE, IMPACT_NODE])
 PRESETS = (
     ComfyProfilePreset(
         key="noobai-eps-1.1", name="NoobAI-XL eps v1.1",
@@ -270,6 +278,14 @@ PRESETS = (
         ),
         definition=ComfyProfileDefinition(models=[NOOBAI_EPS, NOOB_OPENPOSE, NOOB_DEPTH],
                                           custom_nodes=[PPM_NODE]),
+    ),
+    ComfyProfilePreset(
+        key="custom-image", name="自定义镜像（场景编辑器）",
+        description=(
+            "一键连接使用：校验 /root/comfyui-nai 中的 NoobAI v1.1、openpose ControlNet、"
+            "ComfyUI-ppm 与 Impact Pack，缺什么补什么，并上传角色预设引用的 LoRA"
+        ),
+        definition=CUSTOM_IMAGE,
     ),
 )
 

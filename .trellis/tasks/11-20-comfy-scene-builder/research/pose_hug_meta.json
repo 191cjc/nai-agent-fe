@@ -1,0 +1,104 @@
+{
+ "sidehug": {
+  "base": "hug, cheek-to-cheek, arm around waist, arm around shoulder, standing, cowboy shot, looking at viewer, smile",
+  "acts": [
+   "hugging, arm around waist, cheek-to-cheek, looking at viewer, smile",
+   "hugging, arm around shoulder, v, cheek-to-cheek, looking at viewer, smile"
+  ],
+  "boxes": [
+   [
+    0.256,
+    0.309
+   ],
+   [
+    0.436,
+    0.309
+   ]
+  ]
+ },
+ "facehug": {
+  "base": "hug, face-to-face, tight hug, embrace, from side, standing, cowboy shot, eyes closed, smile",
+  "acts": [
+   "hugging, face-to-face, profile, from side, eyes closed, smile",
+   "hugging, face-to-face, profile, from side, eyes closed, smile"
+  ],
+  "boxes": [
+   [
+    0.345,
+    0.204
+   ],
+   [
+    0.45,
+    0.204
+   ]
+  ]
+ },
+ "backhug": {
+  "base": "hug from behind, arms around waist, head on another's shoulder, standing, cowboy shot, looking at viewer, smile",
+  "acts": [
+   "being hugged from behind, hands on another's arms, looking at viewer, smile",
+   "hugging from behind, arms around waist, head on another's shoulder, looking at viewer, smile"
+  ],
+  "boxes": [
+   [
+    0.286,
+    0.309
+   ],
+   [
+    0.391,
+    0.309
+   ]
+  ]
+ },
+ "piggyback": {
+  "base": "piggyback, carrying, arms around neck, cowboy shot, looking at viewer, smile, open mouth",
+  "acts": [
+   "carrying, piggyback, looking at viewer, smile",
+   "piggyback, being carried, arms around neck, looking at viewer, smile, open mouth"
+  ],
+  "boxes": [
+   [
+    0.316,
+    0.309
+   ],
+   [
+    0.38,
+    0.3
+   ]
+  ]
+ },
+ "sitlean": {
+  "base": "sitting, side-by-side, head on another's shoulder, holding hands, leaning on person, cowboy shot, smile",
+  "acts": [
+   "sitting, holding hands, looking at viewer, smile",
+   "sitting, head on another's shoulder, leaning on person, holding hands, closed eyes, smile"
+  ],
+  "boxes": [
+   [
+    0.226,
+    0.309
+   ],
+   [
+    0.466,
+    0.309
+   ]
+  ]
+ },
+ "forehead": {
+  "base": "forehead-to-forehead, facing another, holding hands, interlocked fingers, from side, standing, cowboy shot, smile, closed eyes",
+  "acts": [
+   "profile, forehead-to-forehead, holding hands, closed eyes, smile",
+   "profile, forehead-to-forehead, holding hands, closed eyes, smile"
+  ],
+  "boxes": [
+   [
+    0.325,
+    0.224
+   ],
+   [
+    0.45,
+    0.224
+   ]
+  ]
+ }
+}

@@ -1,0 +1,125 @@
+import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
+import { observer } from 'mobx-react-lite'
+import {
+  LIMBS, figureRegion, jointColor, limbColor, limbPolygon, lineWidthPx,
+  type Joint, type Point, type Region, type SceneDraft,
+} from './scene-geometry'
+import type { RegionHandle, SceneStore } from './scene-store'
+
+export const FIGURE_COLORS = ['#f5c26b', '#7dd3fc', '#f9a8d4', '#86efac', '#c4b5fd', '#fca5a5', '#fde68a', '#99f6e4']
+export const figureColor = (index: number) => FIGURE_COLORS[index % FIGURE_COLORS.length]
+
+type Drag =
+  | { kind: 'joint'; id: string; joint: number }
+  | { kind: 'figure'; id: string; start: Point }
+  | { kind: 'region'; id: string; handle: RegionHandle; start: Point }
+
+const polygonPoints = (points: Point[]) => points.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ')
+
+/** Pose drawing in canvas pixels: the same limbs, colours and widths as the server PNG. */
+function PoseShapes({ joints, w, h, stroke, onLimbDown }: {
+  joints: Joint[]; w: number; h: number; stroke: number; onLimbDown?: (event: ReactPointerEvent<SVGElement>) => void
+}) {
+  const points = joints.map(joint => joint ? [joint[0] * w, joint[1] * h] as Point : null)
+  return <g>
+    {LIMBS.map(([a, b], limb) => {
+      const start = points[a - 1], end = points[b - 1]
+      if (!start || !end) return null
+      return <polygon key={limb} points={polygonPoints(limbPolygon(start, end, stroke))} fill={limbColor(limb)}
+        className={onLimbDown ? 'scene-limb' : undefined} onPointerDown={onLimbDown} />
+    })}
+    {points.map((point, index) => point && <circle key={index} cx={point[0]} cy={point[1]} r={stroke} fill={jointColor(index)} pointerEvents="none" />)}
+  </g>
+}
+
+/** Static preview of a scene's skeletons (gallery, presets). */
+export function SkeletonPreview({ scene, className }: { scene: Pick<SceneDraft, 'canvas'> & { figures: { joints: Joint[] }[] }; className?: string }) {
+  const { w, h } = scene.canvas
+  const stroke = lineWidthPx(scene.canvas)
+  return <svg className={className ?? 'scene-preview'} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`骨架预览 ${w}×${h}`}>
+    <rect width={w} height={h} fill="#000" />
+    {scene.figures.map((figure, index) => <PoseShapes key={index} joints={figure.joints} w={w} h={h} stroke={stroke} />)}
+  </svg>
+}
+
+export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
+  const svgRef = useRef<SVGSVGElement>(null)
+  const drag = useRef<Drag | null>(null)
+  const { w, h } = scene.draft.canvas
+  const stroke = lineWidthPx(scene.draft.canvas)
+  const hit = Math.max(stroke * 1.8, Math.max(w, h) / 70)
+
+  const toCanvas = (event: ReactPointerEvent): Point | null => {
+    const svg = svgRef.current
+    const matrix = svg?.getScreenCTM()
+    if (!svg || !matrix) return null
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
+    return [point.x / w, point.y / h]
+  }
+
+  const begin = (event: ReactPointerEvent<SVGElement>, next: Drag) => {
+    if (event.button !== 0) return
+    event.stopPropagation(); event.preventDefault()
+    svgRef.current?.setPointerCapture(event.pointerId)
+    scene.beginGesture(next.id)
+    drag.current = next
+  }
+
+  const move = (event: ReactPointerEvent<SVGSVGElement>) => {
+    const current = drag.current
+    if (!current) return
+    const point = toCanvas(event)
+    if (!point) return
+    if (current.kind === 'joint') scene.dragJoint(current.id, current.joint, point)
+    else if (current.kind === 'figure') scene.dragFigure(current.id, point[0] - current.start[0], point[1] - current.start[1])
+    else scene.dragRegion(current.id, current.handle, point[0] - current.start[0], point[1] - current.start[1])
+  }
+
+  const end = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (!drag.current) return
+    drag.current = null
+    scene.endGesture()
+    if (svgRef.current?.hasPointerCapture(event.pointerId)) svgRef.current.releasePointerCapture(event.pointerId)
+  }
+
+  const regionBox = (region: Region, index: number, selected: boolean, manual: boolean, id: string) => {
+    const x = region.x * w, y = region.y * h, rw = region.w * w, rh = region.h * h
+    const color = figureColor(index)
+    const handle = Math.max(w, h) / 90
+    const corners: [RegionHandle, number, number][] = [['nw', x, y], ['ne', x + rw, y], ['sw', x, y + rh], ['se', x + rw, y + rh]]
+    return <g key={`region-${id}`} className="scene-region">
+      <rect x={x} y={y} width={rw} height={rh} fill={selected && manual ? `${color}14` : 'none'} stroke={color}
+        strokeOpacity={selected ? 0.95 : 0.45} strokeWidth={Math.max(w, h) / 400} strokeDasharray={manual ? undefined : `${handle} ${handle * 0.7}`}
+        pointerEvents={selected && manual ? 'all' : 'none'} className={selected && manual ? 'scene-region-move' : undefined}
+        onPointerDown={event => { const start = toCanvas(event); if (start) begin(event, { kind: 'region', id, handle: 'move', start }) }} />
+      <text x={x + handle * 0.6} y={y + handle * 2.2} fill={color} fontSize={handle * 2} pointerEvents="none">{index + 1}{manual ? '' : ' 自动'}</text>
+      {selected && manual && corners.map(([name, cx, cy]) => <rect key={name} x={cx - handle} y={cy - handle} width={handle * 2} height={handle * 2}
+        fill={color} className={`scene-handle scene-handle-${name}`}
+        onPointerDown={event => { const start = toCanvas(event); if (start) begin(event, { kind: 'region', id, handle: name, start }) }} />)}
+    </g>
+  }
+
+  const figures = scene.draft.figures
+  const selected = scene.selected
+  return <div className="scene-canvas">
+    <svg ref={svgRef} viewBox={`0 0 ${w} ${h}`} role="application" aria-label={`骨架编辑器 ${w}×${h}：拖动关节或身体，选中人物后可调整区域框`}
+      onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={() => { if (drag.current) { drag.current = null; scene.endGesture() } }}
+      onPointerDown={event => { if (event.target === event.currentTarget || (event.target as Element).classList.contains('scene-background')) scene.select(null) }}>
+      <rect className="scene-background" width={w} height={h} fill="#000" />
+      {figures.map(figure => <g key={figure.id} opacity={selected && selected.id !== figure.id ? 0.75 : 1}>
+        <PoseShapes joints={figure.joints} w={w} h={h} stroke={stroke}
+          onLimbDown={event => { const start = toCanvas(event); if (start) begin(event, { kind: 'figure', id: figure.id, start }) }} />
+      </g>)}
+      {figures.map((figure, index) => {
+        const region = figureRegion(figure)
+        return region ? regionBox(region, index, figure.id === selected?.id, figure.region !== null, figure.id) : null
+      })}
+      {figures.map((figure, index) => <g key={`joints-${figure.id}`}>
+        {figure.joints.map((joint, jointIndex) => joint && <circle key={jointIndex} cx={joint[0] * w} cy={joint[1] * h} r={hit}
+          className={`scene-joint${figure.id === selected?.id ? ' selected-figure' : ''}${figure.id === selected?.id && scene.selectedJoint === jointIndex ? ' active' : ''}`}
+          stroke={figure.id === selected?.id ? figureColor(index) : 'transparent'} strokeWidth={Math.max(w, h) / 500}
+          onPointerDown={event => { begin(event, { kind: 'joint', id: figure.id, joint: jointIndex }); scene.selectJoint(jointIndex) }} />)}
+      </g>)}
+    </svg>
+  </div>
+})

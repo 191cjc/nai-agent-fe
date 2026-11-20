@@ -177,6 +177,10 @@ Captured provider requests use current schema5; see [Database](./database-guidel
   no busy-status table; `deploy/redeploy.py` accepts live schemas 3..22. Raise this
   bound in the same commit as every new migration, otherwise the next redeploy after
   the migrating release refuses with "Unsupported live schema".
+- ComfyUI scene builder (schema 23, migration `0023_comfy_scenes.sql`) adds preset
+  tables, the per-owner `comfy_scene_drafts` table and nullable/defaulted run/image
+  columns only (the scene web needs `/api/comfy/scene-draft`, so publish API with web); `comfy_runs` stays the busy
+  table and `deploy/redeploy.py` accepts live schemas 3..23.
 
 ## One-command Redeployment
 

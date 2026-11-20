@@ -29,9 +29,12 @@ from .advice import (
 from .auth import current_user, issue_session, revoke_session
 from .character_workflows import WorkflowFailure, WorkflowService, WorkflowStore
 from .codex_advice import CodexAdviceRunner
+from .comfy.connect import ConnectService
+from .comfy.drafts import SceneDraftStore
 from .comfy.images import IMAGE_DIRECTORY, ComfyImageStore
 from .comfy.keys import KeyStore, key_root
 from .comfy.loras import LoraLibrary, lora_root
+from .comfy.presets import CharacterPresetStore, PosePresetStore
 from .comfy.profiles import ProfileStore
 from .comfy.provision import ProvisionService
 from .comfy.routes import register_comfy_routes
@@ -244,10 +247,16 @@ def create_app(
         database, comfy_servers.store, comfy_profiles, comfy_connector, loras=comfy_loras,
     )
     comfy_templates = TemplateStore(database)
+    comfy_characters = CharacterPresetStore(database)
+    comfy_poses = PosePresetStore(database)
+    comfy_drafts = SceneDraftStore(database)
     comfy_runs = RunService(
         database, RunStore(database, comfy_servers.store, comfy_templates), comfy_servers.store,
         comfy_connector, ComfyImageStore(database.path.parent / IMAGE_DIRECTORY),
+        characters=comfy_characters,
     )
+    comfy_connect = ConnectService(comfy_servers, comfy_keys, comfy_provisioning,
+                                   comfy_characters, comfy_loras)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -287,8 +296,13 @@ def create_app(
 
     @app.exception_handler(ComfyFailure)
     async def comfy_error(_request: Request, exception: ComfyFailure) -> JSONResponse:
-        return error(exception.status, exception.code, exception.message,
-                     retryable=exception.retryable)
+        if not exception.extra:
+            return error(exception.status, exception.code, exception.message,
+                         retryable=exception.retryable)
+        content = ApiError(code=exception.code, message=exception.message,
+                           retryable=exception.retryable).model_dump()
+        return JSONResponse(status_code=exception.status, content={**content, **exception.extra},
+                            headers={"Cache-Control": "no-store"})
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(
@@ -1752,7 +1766,9 @@ def create_app(
     app.state.comfy_runs = comfy_runs
     register_comfy_routes(app, comfy_keys, comfy_servers, comfy_profiles, comfy_provisioning,
                           comfy_templates, comfy_runs, comfy_loras, require_user=require_user,
-                          error_model=ApiError, thumbnails=thumbnails)
+                          error_model=ApiError, thumbnails=thumbnails,
+                          characters=comfy_characters, poses=comfy_poses, connect=comfy_connect,
+                          drafts=comfy_drafts)
     return app
 
 

@@ -9,7 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from urllib.parse import quote
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 
 def _restrict_existing_file(path: Path, *, missing_ok: bool = False) -> None:
@@ -97,6 +97,7 @@ class Database:
                 (20, "0020_mirrored_images.sql"),
                 (21, "0021_comfy.sql"),
                 (22, "0022_dataset_collections.sql"),
+                (23, "0023_comfy_scenes.sql"),
             ):
                 if version >= next_version:
                     continue
@@ -157,6 +158,13 @@ class Database:
                 connection.execute("SELECT 1 FROM experiment_names LIMIT 1")
                 connection.execute("SELECT position FROM dataset_collection_members LIMIT 1")
                 connection.execute("SELECT 1 FROM dataset_collections LIMIT 1")
+                for table in ("comfy_character_presets", "comfy_character_seeds",
+                              "comfy_pose_presets", "comfy_scene_drafts"):
+                    connection.execute(f"SELECT 1 FROM {table} LIMIT 1")
+                connection.execute(
+                    "SELECT source_kind, scene_json, compiled_json, pose_png_sha256 "
+                    "FROM comfy_runs LIMIT 1")
+                connection.execute("SELECT role FROM comfy_images LIMIT 1")
                 connection.execute("SELECT lane FROM style_experiment_runs LIMIT 1")
                 connection.execute("SELECT 1 FROM style_experiment_inflight LIMIT 1")
                 connection.execute("SELECT parallelism FROM style_experiment_runs LIMIT 1")

@@ -1058,6 +1058,53 @@ export class WorkspaceApi {
     return blob
   }
 
+  /**
+   * PUT the owner's scene-builder draft. A 409 `comfy_scene_draft_conflict` resolves with the
+   * server's current draft instead of throwing. `keepalive` lets a save outlive the page
+   * (pagehide); such a save never ends the session on 401 (it may race a logout).
+   */
+  async comfySaveSceneDraft<T>(body: unknown, keepalive = false): Promise<{ conflict: boolean; draft: T }> {
+    const version = this.sessionVersion
+    const text = JSON.stringify(body)
+    const response = await this.fetcher.call(globalThis, `${this.webBasePath}/api/comfy/scene-draft`, {
+      method: 'PUT', body: text, headers: { 'Content-Type': 'application/json' }, credentials: 'include', cache: 'no-store',
+      // Browsers refuse keepalive bodies above 64 KiB; larger drafts fall back to a normal request.
+      ...(keepalive && new TextEncoder().encode(text).length < 60_000 ? { keepalive: true } : {}),
+    })
+    let value: unknown = null
+    if (!response.ok) {
+      try { value = await response.json() } catch { value = null }
+      const body = readErrorBody(value)
+      const current = value !== null && typeof value === 'object' ? (value as Record<string, unknown>).current : undefined
+      if (response.status === 409 && body.code === 'comfy_scene_draft_conflict' && current && typeof current === 'object') {
+        return { conflict: true, draft: current as T }
+      }
+      if (response.status === 401 && !keepalive && version === this.sessionVersion) this.onUnauthorized()
+      throw new ApiFailure(response.status, body.code ?? 'request_error',
+        body.message ?? `Request failed (${response.status}).`, body.retryable === true)
+    }
+    return { conflict: false, draft: await response.json() as T }
+  }
+
+  /** Server-rendered ControlNet pose PNG for an unsaved scene (exact image a run would use). */
+  async comfyPoseImage(scene: unknown, signal?: AbortSignal): Promise<Blob> {
+    const version = this.sessionVersion
+    const response = await this.fetcher.call(globalThis, `${this.webBasePath}/api/comfy/scenes/pose-image`, {
+      method: 'POST', body: JSON.stringify({ scene }), headers: { 'Content-Type': 'application/json' },
+      credentials: 'include', cache: 'no-store', signal,
+    })
+    if (!response.ok) {
+      let body: Partial<ErrorBody> = {}
+      try { body = readErrorBody(await response.json() as unknown) } catch { body = {} }
+      if (response.status === 401 && version === this.sessionVersion) this.onUnauthorized()
+      throw new ApiFailure(response.status, typeof body.code === 'string' ? body.code : 'request_error',
+        typeof body.message === 'string' ? body.message : `Request failed (${response.status}).`)
+    }
+    const blob = await response.blob()
+    if (blob.type !== 'image/png') throw new ApiFailure(0, 'invalid_image', 'Unexpected image format.')
+    return blob
+  }
+
   async image(path: string, signal?: AbortSignal): Promise<Blob> {
     if (!/^\/api\/generation-results\/[0-9a-f-]+\/images\/\d+$/.test(path)) {
       throw new ApiFailure(0, 'invalid_image_path', 'Invalid result image path.')

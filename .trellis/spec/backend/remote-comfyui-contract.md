@@ -2,7 +2,8 @@
 
 ## Scope / Trigger
 
-Use when changing `apps/api/src/novelai_api/comfy/`, migration `0021_comfy.sql`,
+Use when changing `apps/api/src/novelai_api/comfy/`, migrations `0021_comfy.sql` /
+`0023_comfy_scenes.sql`,
 the `/api/comfy/*` routes, `novelai-admin comfy-*` commands, or the web files
 `comfy-api.ts`, `comfy-store.ts` and `ComfyWorkspace.tsx`. The operator rents
 GPU hosts that start nearly empty; this host (no GPU) owns every durable fact
@@ -36,6 +37,20 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   `GET /api/comfy/loras`, `DELETE /api/comfy/loras/{sha256}`. Profiles list
   `library_loras` (SHA-256 ids). Nginx caps bodies at 32 MiB, so there is no
   browser upload; imports are CLI/automation only.
+- Scene builder (schema 23): `GET|POST /api/comfy/character-presets`,
+  `GET|PUT|DELETE .../{id}`; `GET|POST /api/comfy/pose-presets`, `GET|PUT|DELETE .../{id}`
+  (built-ins read-only, 409 `comfy_pose_builtin`); `POST /api/comfy/scenes/compile {scene}`
+  -> `{graph, pose_png_sha256, outputs, loras, warnings}`; `POST /api/comfy/scenes/pose-image
+  {scene}` -> PNG; `POST /api/comfy/scene-runs {id, server_id, name?, scene}` -> 202
+  `ComfyRunDetail`. One-line connect: `POST /api/comfy/connect {command, name?,
+  confirm_fingerprint?, style_lora?}` -> `{status: needs_confirmation|provisioning, server,
+  fingerprint, auto_trusted, job}`.
+- Scene draft (schema 23): `GET /api/comfy/scene-draft` -> `ComfySceneDraftView {scene|null,
+  actions, revision, updated_at}` (`revision 0`/`scene null` = none yet); `PUT
+  /api/comfy/scene-draft {scene, actions?, base_revision}` -> the saved view with
+  `revision + 1`. A stale `base_revision` is `409 comfy_scene_draft_conflict` whose
+  `ApiError` body adds `current` (the server view). Over 2 MiB canonical JSON is `413
+  comfy_scene_draft_too_large`.
 - All API models carry a `Comfy` prefix. A plain `RunCreate` collided with the
   style-experiment schema and silently renamed it in OpenAPI.
 
@@ -87,6 +102,69 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 - Servers cannot be deleted while provisioning or with unfinished runs;
   deletion keeps runs (`server_id` set NULL) and images. Template deletion keeps
   runs, which own their frozen copy.
+
+## Scene builder (schema 23, 2026-11-20)
+
+- `comfy/scene.py` is pure: `ComfyScene` (version 1) -> `compile_scene(scene, presets, seed)`
+  -> graph + pose PNG + `outputs` roles. Golden tests (`test_comfy_scene.py`) compare the
+  graph canonically (links by upstream signature, reachable from SaveImage) with the
+  verified duo T4 / duo regional / trio T4 jobs in `tests/fixtures/comfy_scene/`. Keep
+  that parity when changing node layout; node ids are fixed (figure i: 1000+i LoRA,
+  1100+i prompt, 1200+i mask, 1300..1500+i regional copies; first-pass save `81`).
+- Character LoRAs are always `LoraLoaderModelOnly` (also for one figure). Figures without
+  a LoRA get no trigger. Cross-negatives = other figures' preset feature tags minus the
+  figure's own tags, rendered `(tag:-1.0)` (NegPiP); preset negatives always apply.
+  Position hints (`<hair> girl on left|in middle|on right`) come from region centres and
+  go at `{positions}` in the base prompt, else after its leading count/group tags.
+- Pose PNG: COCO-18 limb table/colours of the reference scripts, joints normalized to
+  the canvas, hidden joints `null` (their limbs skipped), half line width
+  `max(4, round(line_width * h))` with default `1/64`. Built-in poses
+  (`comfy/builtin_poses.json`) render pixel-identically to the reference scripts.
+- Scene runs reuse `comfy_runs`: compiled graph in `workflow_json`, synthetic seed
+  binding on KSampler `3`, `source_kind='scene'`, frozen `scene_json`, `compiled_json`
+  (output roles, pose name, preset snapshots), `pose_png_sha256`; template columns hold
+  `''`/`0` and the API returns `template_id/revision = null`. The pose PNG is kept as
+  `comfy-images/<run>/.pose.png` and uploaded (`/upload/image`, `<sha256>.png`,
+  overwrite) once per SSH session **before** the first claim, so an upload failure never
+  creates an `outcome_unknown` item. Images carry `role` `final|first_pass`.
+- Character presets: Heilong/Bailong/Miya are inserted once per owner on first list or
+  create (`comfy_character_seeds` marker); LoRAs are referenced by library file name.
+- Scene draft: one row per owner in `comfy_scene_drafts(user_id PK, scene_json,
+  actions_json, revision, updated_at)`. `scene` is validated by the same `ComfyScene` model as
+  runs (stored canonically, so text is trimmed); `actions` are the editor's per-figure pose
+  action texts (index-aligned, at most one per figure, <= 2000 chars, no control characters)
+  which `ComfyScene` forbids. A stored draft that no longer validates reads as `scene: null`
+  with its revision kept. Optimistic concurrency only; no history, no deletion route.
+- Connect: strict shlex parser (`ssh`, `-p N|-pN`, ignored `-i/-o` values, one
+  `user@host`); the command is never executed. Upsert by (owner, host, port, user) with
+  the oldest imported key; a scanned host key equal to one this owner already trusts for
+  another server is trusted automatically, otherwise `needs_confirmation` until the same
+  fingerprint is sent back. Probe `/root/comfyui-nai` first and pin it as install dir when
+  ComfyUI is there. Provisioning uses the `custom-image` profile (NoobAI v1.1, openpose
+  ControlNet, ComfyUI-ppm, Impact Pack) plus library LoRAs named by presets + style LoRA
+  (missing library entries are logged and skipped). `NODE` treats an existing non-empty
+  node directory as installed (installs publish by atomic rename).
+
+- Web (`SceneBuilder.tsx`, `SkeletonEditor.tsx`, `ScenePresets.tsx`, `scene-store.ts`,
+  `scene-geometry.ts`): "场景" is the default ComfyUI tab. `scene-geometry.ts` mirrors
+  `LIMBS`/`COLORS`/`REGION_*`/line width and `auto_region` (Python `round` semantics);
+  `src/test-fixtures/scene-parity.json` is generated from the Python functions (built-in
+  poses + seeded random joints) and must be regenerated if those rules change. The draft
+  keeps browser-only `id`/`action` per figure; `toScene()` strips them (the API forbids
+  extra fields). Undo/redo snapshots the whole draft (drag = one step, typing coalesces
+  per field). The draft lives on the server (operator request 2026-11-20, so another
+  device continues it): loaded when the ComfyUI page opens on / switches to the scene tab
+  (a newer server revision replaces an unchanged local draft, undoably), saved ~1 s after
+  edits and immediately on `pagehide`/hidden visibility/closing the page (`fetch keepalive`,
+  bodies < 60 KB; a keepalive 401 never ends the session). One save is in flight at a time;
+  edits during it are saved afterwards. A 409 shows a banner: "load server version"
+  (undoable) or "overwrite" (resend with the server revision). The toolbar shows
+  加载中/待保存/保存中/已保存/保存失败(重试)/冲突. Logout/session end clears the in-memory
+  draft and history; nothing is kept in browser storage. One-time migration: a legacy
+  `localStorage` `nai.comfy.scene-draft.v1` is uploaded with `base_revision 0` when the
+  server has no draft (a 4xx rejection opens it locally, unsaved) and the key is removed
+  once the server has a draft. Web tests:
+  `npm test` (`node --test`, type stripping; tested modules import with `.ts` extensions).
 
 ## Multi-character workflows (verified 2026-11-16 on RTX 4090, ComfyUI-ppm 4826dfd)
 

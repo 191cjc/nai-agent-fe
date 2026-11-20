@@ -1,0 +1,603 @@
+{
+ "4": {
+  "class_type": "CheckpointLoaderSimple",
+  "_meta": {
+   "title": "\u5e95\u6a21"
+  },
+  "inputs": {
+   "ckpt_name": "NoobAI-XL-v1.1.safetensors"
+  }
+ },
+ "11": {
+  "class_type": "LoraLoader",
+  "_meta": {
+   "title": "\u753b\u98ce LoRA"
+  },
+  "inputs": {
+   "lora_name": "aoqistyle.safetensors",
+   "strength_model": 1.0,
+   "strength_clip": 1.0,
+   "model": [
+    "4",
+    0
+   ],
+   "clip": [
+    "4",
+    1
+   ]
+  }
+ },
+ "5": {
+  "class_type": "EmptyLatentImage",
+  "inputs": {
+   "width": 1216,
+   "height": 832,
+   "batch_size": 1
+  }
+ },
+ "6": {
+  "class_type": "CLIPTextEncode",
+  "_meta": {
+   "title": "\u6574\u4f53\u6784\u56fe"
+  },
+  "inputs": {
+   "clip": [
+    "14",
+    1
+   ],
+   "text": "aoqistyle, masterpiece, best quality, newest, absurdres, highres, 2girls, multiple girls, side-by-side, white hair girl on left, brown hair girl on right, standing, cowboy shot, looking at viewer, smile, simple background"
+  }
+ },
+ "40": {
+  "class_type": "LatentToMaskBB",
+  "_meta": {
+   "title": "\u6574\u4f53\u533a\u57df"
+  },
+  "inputs": {
+   "latent": [
+    "5",
+    0
+   ],
+   "x": 0.0,
+   "y": 0.0,
+   "w": 1.0,
+   "h": 1.0,
+   "value": 0.3,
+   "outer_value": 0.0
+  }
+ },
+ "50": {
+  "class_type": "AttentionCouplePPM",
+  "_meta": {
+   "title": "Attention Couple"
+  },
+  "inputs": {
+   "model": [
+    "14",
+    0
+   ],
+   "base_cond": [
+    "6",
+    0
+   ],
+   "base_mask": [
+    "40",
+    0
+   ],
+   "cond_1": [
+    "30",
+    0
+   ],
+   "mask_1": [
+    "41",
+    0
+   ],
+   "cond_2": [
+    "31",
+    0
+   ],
+   "mask_2": [
+    "42",
+    0
+   ]
+  }
+ },
+ "7": {
+  "class_type": "CLIPTextEncode",
+  "_meta": {
+   "title": "\u8d1f\u5411"
+  },
+  "inputs": {
+   "clip": [
+    "14",
+    1
+   ],
+   "text": "worst quality, old, early, low quality, lowres, signature, username, bad id, bad hands, mutated hands, extra arms, extra legs, fused bodies, multiple views, 3girls, 1boy, male focus, multicolored hair, two-tone hair, heterochromia, solo"
+  }
+ },
+ "3": {
+  "class_type": "KSampler",
+  "inputs": {
+   "seed": 759611912105699,
+   "steps": 28,
+   "cfg": 5.0,
+   "sampler_name": "euler_ancestral",
+   "scheduler": "normal",
+   "denoise": 1.0,
+   "model": [
+    "50",
+    0
+   ],
+   "positive": [
+    "142",
+    0
+   ],
+   "negative": [
+    "142",
+    1
+   ],
+   "latent_image": [
+    "5",
+    0
+   ]
+  }
+ },
+ "8": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "90",
+    0
+   ],
+   "vae": [
+    "4",
+    2
+   ]
+  }
+ },
+ "9": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "filename_prefix": "multi_prompt_1119_duo_stand/H1_newprompt_G1_regional_repaint/img",
+   "images": [
+    "8",
+    0
+   ]
+  }
+ },
+ "14": {
+  "class_type": "CLIPNegPip",
+  "_meta": {
+   "title": "NegPiP\uff08\u5141\u8bb8\u8d1f\u6743\u91cd\uff09"
+  },
+  "inputs": {
+   "model": [
+    "16",
+    0
+   ],
+   "clip": [
+    "11",
+    1
+   ]
+  }
+ },
+ "60": {
+  "class_type": "LoraLoader",
+  "inputs": {
+   "lora_name": "aoqistyle.safetensors",
+   "strength_model": 1.0,
+   "strength_clip": 1.0,
+   "model": [
+    "4",
+    0
+   ],
+   "clip": [
+    "4",
+    1
+   ]
+  }
+ },
+ "61": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "60",
+    1
+   ],
+   "text": "aoqistyle, masterpiece, best quality, newest, absurdres, highres, 2girls, multiple girls, side-by-side, white hair girl on left, brown hair girl on right, standing, cowboy shot, looking at viewer, smile, simple background"
+  }
+ },
+ "62": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "60",
+    1
+   ],
+   "text": "worst quality, old, early, low quality, lowres, signature, username, bad id, bad hands, mutated hands, extra arms, extra legs, fused bodies, multiple views, 3girls, 1boy, male focus, multicolored hair, two-tone hair, heterochromia, solo"
+  }
+ },
+ "80": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "3",
+    0
+   ],
+   "vae": [
+    "4",
+    2
+   ]
+  }
+ },
+ "82": {
+  "class_type": "ImageScaleBy",
+  "inputs": {
+   "image": [
+    "80",
+    0
+   ],
+   "upscale_method": "lanczos",
+   "scale_by": 1.5
+  }
+ },
+ "83": {
+  "class_type": "VAEEncode",
+  "inputs": {
+   "pixels": [
+    "82",
+    0
+   ],
+   "vae": [
+    "4",
+    2
+   ]
+  }
+ },
+ "88": {
+  "class_type": "KSampler",
+  "inputs": {
+   "seed": 1,
+   "steps": 20,
+   "cfg": 5.0,
+   "sampler_name": "euler_ancestral",
+   "scheduler": "normal",
+   "denoise": 0.4,
+   "model": [
+    "114",
+    0
+   ],
+   "positive": [
+    "111",
+    0
+   ],
+   "negative": [
+    "112",
+    0
+   ],
+   "latent_image": [
+    "83",
+    0
+   ]
+  }
+ },
+ "89": {
+  "class_type": "KSampler",
+  "inputs": {
+   "seed": 2,
+   "steps": 20,
+   "cfg": 5.0,
+   "sampler_name": "euler_ancestral",
+   "scheduler": "normal",
+   "denoise": 0.35,
+   "model": [
+    "114",
+    0
+   ],
+   "positive": [
+    "111",
+    0
+   ],
+   "negative": [
+    "112",
+    0
+   ],
+   "latent_image": [
+    "88",
+    0
+   ]
+  }
+ },
+ "90": {
+  "class_type": "KSampler",
+  "inputs": {
+   "seed": 3,
+   "steps": 20,
+   "cfg": 5.0,
+   "sampler_name": "euler_ancestral",
+   "scheduler": "normal",
+   "denoise": 0.3,
+   "model": [
+    "114",
+    0
+   ],
+   "positive": [
+    "111",
+    0
+   ],
+   "negative": [
+    "112",
+    0
+   ],
+   "latent_image": [
+    "89",
+    0
+   ]
+  }
+ },
+ "15": {
+  "class_type": "LoraLoaderModelOnly",
+  "inputs": {
+   "lora_name": "aoqiheilong_v2.safetensors",
+   "strength_model": 0.7,
+   "model": [
+    "11",
+    0
+   ]
+  }
+ },
+ "16": {
+  "class_type": "LoraLoaderModelOnly",
+  "inputs": {
+   "lora_name": "aoqibailong_v2.safetensors",
+   "strength_model": 0.7,
+   "model": [
+    "15",
+    0
+   ]
+  }
+ },
+ "30": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "14",
+    1
+   ],
+   "text": "aoqiheilong, masterpiece, best quality, newest, absurdres, highres, 1girl, white hair, very long hair, wavy hair, yellow eyes, pointy ears, dragon horns, purple wings, demon wings, demon tail, heart tail, brown leotard, frilled leotard, detached sleeves, see-through sleeves, single thighhigh, brown thighhighs, leg ribbon, cross-laced footwear, high heels, huge breasts, standing, cowboy shot, looking at viewer, smile, arms at sides, (brown hair:-1.0), (blonde hair:-1.0), (double bun:-1.0), (braid:-1.0), (hair flower:-1.0), (purple eyes:-1.0), (green eyes:-1.0), (pink wings:-1.0), (white leotard:-1.0), (elbow gloves:-1.0), (white thighhighs:-1.0), (sweater:-1.0)"
+  }
+ },
+ "41": {
+  "class_type": "LatentToMaskBB",
+  "inputs": {
+   "latent": [
+    "5",
+    0
+   ],
+   "x": 0.0,
+   "y": 0.0,
+   "w": 0.5,
+   "h": 1.0,
+   "value": 0.7,
+   "outer_value": 0.0
+  }
+ },
+ "31": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "14",
+    1
+   ],
+   "text": "aoqibailong, masterpiece, best quality, newest, absurdres, highres, 1girl, brown hair, very long hair, double bun, purple eyes, dragon horns, white horns, hair flower, white flower, pink wings, dragon wings, white leotard, gold trim, frilled leotard, white ascot, elbow gloves, white gloves, single thighhigh, white thighhighs, thigh strap, leg ribbon, white high heels, huge breasts, standing, cowboy shot, looking at viewer, smile, arms at sides, (white hair:-1.0), (blonde hair:-1.0), (wavy hair:-1.0), (braid:-1.0), (yellow eyes:-1.0), (green eyes:-1.0), (pointy ears:-1.0), (demon tail:-1.0), (heart tail:-1.0), (purple wings:-1.0), (brown leotard:-1.0), (detached sleeves:-1.0), (brown thighhighs:-1.0), (sweater:-1.0)"
+  }
+ },
+ "42": {
+  "class_type": "LatentToMaskBB",
+  "inputs": {
+   "latent": [
+    "5",
+    0
+   ],
+   "x": 0.5,
+   "y": 0.0,
+   "w": 0.5,
+   "h": 1.0,
+   "value": 0.7,
+   "outer_value": 0.0
+  }
+ },
+ "100": {
+  "class_type": "LoraLoaderModelOnly",
+  "inputs": {
+   "lora_name": "aoqiheilong_v2.safetensors",
+   "strength_model": 0.35,
+   "model": [
+    "60",
+    0
+   ]
+  }
+ },
+ "101": {
+  "class_type": "LoraLoaderModelOnly",
+  "inputs": {
+   "lora_name": "aoqibailong_v2.safetensors",
+   "strength_model": 0.35,
+   "model": [
+    "100",
+    0
+   ]
+  }
+ },
+ "110": {
+  "class_type": "CLIPNegPip",
+  "inputs": {
+   "model": [
+    "101",
+    0
+   ],
+   "clip": [
+    "60",
+    1
+   ]
+  }
+ },
+ "111": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "110",
+    1
+   ],
+   "text": "aoqistyle, masterpiece, best quality, newest, absurdres, highres, 2girls, multiple girls, side-by-side, white hair girl on left, brown hair girl on right, standing, cowboy shot, looking at viewer, smile, simple background"
+  }
+ },
+ "112": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "110",
+    1
+   ],
+   "text": "worst quality, old, early, low quality, lowres, signature, username, bad id, bad hands, mutated hands, extra arms, extra legs, fused bodies, multiple views, 3girls, 1boy, male focus, multicolored hair, two-tone hair, heterochromia, solo"
+  }
+ },
+ "113": {
+  "class_type": "LatentToMaskBB",
+  "inputs": {
+   "latent": [
+    "83",
+    0
+   ],
+   "x": 0.0,
+   "y": 0.0,
+   "w": 1.0,
+   "h": 1.0,
+   "value": 0.3,
+   "outer_value": 0.0
+  }
+ },
+ "120": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "110",
+    1
+   ],
+   "text": "aoqiheilong, masterpiece, best quality, newest, absurdres, highres, 1girl, white hair, very long hair, wavy hair, yellow eyes, pointy ears, dragon horns, purple wings, demon wings, demon tail, heart tail, brown leotard, frilled leotard, detached sleeves, see-through sleeves, single thighhigh, brown thighhighs, leg ribbon, cross-laced footwear, high heels, huge breasts, standing, cowboy shot, looking at viewer, smile, arms at sides, (brown hair:-1.0), (blonde hair:-1.0), (double bun:-1.0), (braid:-1.0), (hair flower:-1.0), (purple eyes:-1.0), (green eyes:-1.0), (pink wings:-1.0), (white leotard:-1.0), (elbow gloves:-1.0), (white thighhighs:-1.0), (sweater:-1.0)"
+  }
+ },
+ "130": {
+  "class_type": "LatentToMaskBB",
+  "inputs": {
+   "latent": [
+    "83",
+    0
+   ],
+   "x": 0.0,
+   "y": 0.0,
+   "w": 0.5,
+   "h": 1.0,
+   "value": 0.7,
+   "outer_value": 0.0
+  }
+ },
+ "121": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "110",
+    1
+   ],
+   "text": "aoqibailong, masterpiece, best quality, newest, absurdres, highres, 1girl, brown hair, very long hair, double bun, purple eyes, dragon horns, white horns, hair flower, white flower, pink wings, dragon wings, white leotard, gold trim, frilled leotard, white ascot, elbow gloves, white gloves, single thighhigh, white thighhighs, thigh strap, leg ribbon, white high heels, huge breasts, standing, cowboy shot, looking at viewer, smile, arms at sides, (white hair:-1.0), (blonde hair:-1.0), (wavy hair:-1.0), (braid:-1.0), (yellow eyes:-1.0), (green eyes:-1.0), (pointy ears:-1.0), (demon tail:-1.0), (heart tail:-1.0), (purple wings:-1.0), (brown leotard:-1.0), (detached sleeves:-1.0), (brown thighhighs:-1.0), (sweater:-1.0)"
+  }
+ },
+ "131": {
+  "class_type": "LatentToMaskBB",
+  "inputs": {
+   "latent": [
+    "83",
+    0
+   ],
+   "x": 0.5,
+   "y": 0.0,
+   "w": 0.5,
+   "h": 1.0,
+   "value": 0.7,
+   "outer_value": 0.0
+  }
+ },
+ "114": {
+  "class_type": "AttentionCouplePPM",
+  "inputs": {
+   "model": [
+    "110",
+    0
+   ],
+   "base_cond": [
+    "111",
+    0
+   ],
+   "base_mask": [
+    "113",
+    0
+   ],
+   "cond_1": [
+    "120",
+    0
+   ],
+   "mask_1": [
+    "130",
+    0
+   ],
+   "cond_2": [
+    "121",
+    0
+   ],
+   "mask_2": [
+    "131",
+    0
+   ]
+  }
+ },
+ "140": {
+  "class_type": "ControlNetLoader",
+  "inputs": {
+   "control_net_name": "noob_openpose_pre.safetensors"
+  }
+ },
+ "141": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "pose_close_duo_stand.png"
+  }
+ },
+ "142": {
+  "class_type": "ControlNetApplyAdvanced",
+  "inputs": {
+   "positive": [
+    "6",
+    0
+   ],
+   "negative": [
+    "7",
+    0
+   ],
+   "control_net": [
+    "140",
+    0
+   ],
+   "image": [
+    "141",
+    0
+   ],
+   "strength": 0.6,
+   "start_percent": 0.0,
+   "end_percent": 0.6,
+   "vae": [
+    "4",
+    2
+   ]
+  }
+ }
+}

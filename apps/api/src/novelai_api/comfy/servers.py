@@ -32,12 +32,14 @@ PROBE_TIMEOUT = 30
 
 
 class ComfyFailure(Exception):
-    def __init__(self, status: int, code: str, message: str, *, retryable: bool = False):
+    def __init__(self, status: int, code: str, message: str, *, retryable: bool = False,
+                 extra: dict | None = None):
         super().__init__(message)
         self.status = status
         self.code = code
         self.message = message
         self.retryable = retryable
+        self.extra = extra  # additional JSON fields beside the ApiError shape
 
 
 def remote_failure(exception: RemoteError) -> ComfyFailure:
@@ -316,6 +318,50 @@ class ServerStore:
                 raise ComfyFailure(409, "comfy_server_busy", "Server has unfinished runs")
             connection.execute(
                 "DELETE FROM comfy_servers WHERE id = ? AND user_id = ?", (server_id, user_id),
+            )
+
+    def find_by_address(self, user_id: str, host: str, port: int,
+                        username: str) -> ComfyServerView | None:
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM comfy_servers WHERE user_id = ? AND host = ? AND port = ? "
+                "AND username = ? ORDER BY created_at, id LIMIT 1",
+                (user_id, host, port, username),
+            ).fetchone()
+        return self._view(row) if row else None
+
+    def unique_name(self, user_id: str, base: str) -> str:
+        with self._database.connect() as connection:
+            taken = {row[0] for row in connection.execute(
+                "SELECT name FROM comfy_servers WHERE user_id = ?", (user_id,))}
+        name, number = base[:80], 2
+        while name in taken:
+            suffix = f" ({number})"
+            name, number = base[:80 - len(suffix)] + suffix, number + 1
+        return name
+
+    def trusted_elsewhere(self, user_id: str, server_id: str, public_key: str) -> bool:
+        """True when the owner already trusts this exact host key for another server."""
+        with self._database.connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM comfy_servers WHERE user_id = ? AND id != ? AND host_key = ?",
+                (user_id, server_id, public_key),
+            ).fetchone() is not None
+
+    def pending_host_key(self, user_id: str, server_id: str) -> str | None:
+        with self._database.connect() as connection:
+            return self._row(connection, user_id, server_id)["pending_host_key"]
+
+    def set_install_dir(self, user_id: str, server_id: str, install_dir: str) -> None:
+        install_dir = validate_install_dir(install_dir) or ""
+        with self._database.connect(write=True) as connection:
+            row = self._row(connection, user_id, server_id)
+            if row["install_dir"] == install_dir:
+                return
+            connection.execute(
+                "UPDATE comfy_servers SET install_dir = ?, probe_json = NULL, probed_at = NULL, "
+                "updated_at = ? WHERE id = ? AND user_id = ?",
+                (install_dir, int(time.time()), server_id, user_id),
             )
 
     def host_address(self, user_id: str, server_id: str) -> tuple[str, int]:

@@ -1,0 +1,440 @@
+// Scene builder model and pure geometry. Mirrors apps/api/src/novelai_api/comfy/scene.py
+// (ComfyScene v1, COCO-18 limb table/colours, line-width and auto-region rules) so the
+// browser preview matches the pose image the server renders for ControlNet.
+// No imports with runtime effects: this module is loaded directly by `node --test`.
+
+export type Point = [number, number]
+export type Joint = Point | null
+export interface Region { x: number; y: number; w: number; h: number }
+
+export interface SceneFigure {
+  joints: Joint[]
+  region: Region | null
+  character_preset: string | null
+  lora_strength: number | null
+  prompt: string
+  extra_negative: string
+}
+
+export type RepaintMode = 't4' | 'regional' | 'off'
+export type SceneSeedMode = 'random' | 'fixed' | 'increment'
+export const UPSCALE_METHODS = ['lanczos', 'bicubic', 'bilinear', 'nearest-exact', 'area'] as const
+
+export interface Scene {
+  version: 1
+  canvas: { w: number; h: number; line_width: number | null }
+  quality: string
+  style: { lora: string | null; strength: number; trigger: string }
+  base_prompt: string
+  negative: string
+  position_hints: boolean
+  controlnet: { model: string; strength: number; start: number; end: number }
+  sampler: { checkpoint: string; steps: number; cfg: number; name: string; scheduler: string }
+  coupling: { base: number; region: number }
+  figures: SceneFigure[]
+  cross_negatives: boolean
+  repaint: { mode: RepaintMode; scale: number; passes: number[]; steps: number; regional_lora_scale: number; upscale_method: typeof UPSCALE_METHODS[number] }
+  keep_first_pass: boolean
+  seeds: { mode: SceneSeedMode; value: number | null }
+  count: number
+}
+
+/** Browser-side figure: the scene figure plus a stable key and the pose action text. */
+export interface DraftFigure extends SceneFigure { id: string; action: string }
+export interface SceneDraft extends Omit<Scene, 'figures'> { figures: DraftFigure[] }
+
+export const QUALITY = 'masterpiece, best quality, newest, absurdres, highres'
+export const DEFAULT_NEGATIVE = 'worst quality, old, early, low quality, lowres, signature, username, bad id, bad hands, '
+  + 'mutated hands, extra arms, extra legs, fused bodies, multiple views'
+export const DEFAULT_CHECKPOINT = 'NoobAI-XL-v1.1.safetensors'
+export const DEFAULT_CONTROLNET = 'noob_openpose_pre.safetensors'
+export const DEFAULT_STYLE_LORA = 'aoqistyle.safetensors'
+export const JOINTS = 18
+export const MAX_FIGURES = 16
+
+// COCO-18 limb table (1-based joint pairs) and colours; identical to scene.py.
+export const LIMBS: readonly (readonly [number, number])[] = [
+  [2, 3], [2, 6], [3, 4], [4, 5], [6, 7], [7, 8], [2, 9], [9, 10], [10, 11], [2, 12],
+  [12, 13], [13, 14], [2, 1], [1, 15], [15, 17], [1, 16], [16, 18],
+]
+export const COLORS: readonly (readonly [number, number, number])[] = [
+  [255, 0, 0], [255, 85, 0], [255, 170, 0], [255, 255, 0], [170, 255, 0], [85, 255, 0],
+  [0, 255, 0], [0, 255, 85], [0, 255, 170], [0, 255, 255], [0, 170, 255], [0, 85, 255],
+  [0, 0, 255], [85, 0, 255], [170, 0, 255], [255, 0, 255], [255, 0, 170], [255, 0, 85],
+]
+export const REGION_JOINTS = [0, 1, 2, 5, 8, 9, 11, 12, 14, 15, 16, 17]
+export const REGION_PAD_X = 0.07
+export const REGION_PAD_TOP = 0.1
+export const REGION_PAD_BOTTOM = 0.08
+export const DEFAULT_LINE_WIDTH = 1 / 64
+export const JOINT_NAMES = ['鼻', '颈', '右肩', '右肘', '右腕', '左肩', '左肘', '左腕', '右髋', '右膝', '右踝',
+  '左髋', '左膝', '左踝', '右眼', '左眼', '右耳', '左耳']
+/** Left/right joint pairs swapped by a horizontal mirror so the figure keeps facing the viewer. */
+export const MIRROR_PAIRS: readonly (readonly [number, number])[] = [[2, 5], [3, 6], [4, 7], [8, 11], [9, 12], [10, 13], [14, 15], [16, 17]]
+
+export const CANVAS_PRESETS: readonly { w: number; h: number; label: string }[] = [
+  { w: 1216, h: 832, label: '1216×832 横' }, { w: 832, h: 1216, label: '832×1216 竖' },
+  { w: 1024, h: 1024, label: '1024×1024 方' }, { w: 1536, h: 768, label: '1536×768 宽' },
+]
+
+/** Standing pose (built-in "单人站立", 832×1216): x offsets from the centre in canvas-height units. */
+const STAND_DX = [0, 0, -0.08500, -0.11, -0.12, 0.08500, 0.11, 0.12, -0.05500, -0.06, -0.06, 0.05500, 0.06, 0.06, -0.018, 0.018, -0.04, 0.04]
+const STAND_Y = [0.125, 0.21, 0.22, 0.37, 0.51, 0.22, 0.37, 0.51, 0.54, 0.75, 0.96, 0.54, 0.75, 0.96, 0.11, 0.11, 0.12, 0.12]
+
+// Python-compatible rounding ---------------------------------------------------------------
+/** `round(value, digits)` with Python semantics (exact decimal value, ties to even). */
+export function pyRound(value: number, digits = 0): number {
+  if (!Number.isFinite(value)) return value
+  const exact = Math.abs(value).toFixed(100)
+  const point = exact.indexOf('.')
+  const kept = exact.slice(0, point + 1 + digits)
+  const rest = exact.slice(point + 1 + digits)
+  let rounded = Number(kept.endsWith('.') ? kept.slice(0, -1) : kept)
+  const step = 10 ** -digits
+  if (rest[0] > '5' || (rest[0] === '5' && /[1-9]/.test(rest.slice(1)))) rounded += step
+  else if (rest[0] === '5') {
+    const lastDigit = Number(kept.replace('.', '').slice(-1))
+    if (lastDigit % 2 === 1) rounded += step
+  }
+  return Number((Math.sign(value) * rounded).toFixed(digits))
+}
+
+// Geometry ---------------------------------------------------------------------------------
+export const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value))
+const visible = (joints: Joint[]) => joints.filter((joint): joint is Point => joint !== null)
+
+/** Automatic region box: scene.py `auto_region` (arms excluded, padded, clamped, 4 decimals). */
+export function autoRegion(joints: Joint[]): Region | null {
+  let points = REGION_JOINTS.map(index => joints[index]).filter((joint): joint is Point => joint != null)
+  if (!points.length) points = visible(joints)
+  if (!points.length) return null
+  const xs = points.map(point => point[0]), ys = points.map(point => point[1])
+  const x0 = Math.min(1, Math.max(0, Math.min(...xs) - REGION_PAD_X))
+  const x1 = Math.max(0, Math.min(1, Math.max(...xs) + REGION_PAD_X))
+  const y0 = Math.min(1, Math.max(0, Math.min(...ys) - REGION_PAD_TOP))
+  const y1 = Math.max(0, Math.min(1, Math.max(...ys) + REGION_PAD_BOTTOM))
+  if (x1 - x0 < 0.01 || y1 - y0 < 0.01) return null
+  return { x: pyRound(x0, 4), y: pyRound(y0, 4), w: pyRound(x1 - x0, 4), h: pyRound(y1 - y0, 4) }
+}
+
+export function figureRegion(figure: Pick<SceneFigure, 'joints' | 'region'>): Region | null {
+  return figure.region ?? autoRegion(figure.joints)
+}
+
+/** Half line width in pixels: `max(4, round(fraction * h))`. */
+export function lineWidthPx(canvas: Scene['canvas']): number {
+  return Math.max(4, pyRound((canvas.line_width ?? DEFAULT_LINE_WIDTH) * canvas.h))
+}
+
+/** Same 36-point ellipse polygon Pillow fills for a limb (pixel coordinates). */
+export function limbPolygon(a: Point, b: Point, stroke: number): Point[] {
+  const [x1, y1] = a, [x2, y2] = b
+  const length = Math.hypot(x2 - x1, y2 - y1)
+  const angle = Math.atan2(y2 - y1, x2 - x1)
+  const mx = (x1 + x2) / 2, my = (y1 + y2) / 2
+  const points: Point[] = []
+  for (let index = 0; index < 36; index += 1) {
+    const t = index * Math.PI / 18
+    points.push([
+      mx + Math.cos(angle) * length / 2 * Math.cos(t) - Math.sin(angle) * stroke * Math.sin(t),
+      my + Math.sin(angle) * length / 2 * Math.cos(t) + Math.cos(angle) * stroke * Math.sin(t),
+    ])
+  }
+  return points
+}
+
+/** Limb fill colour: the joint colour at 60 % (`int(c * 0.6)`). */
+export function limbColor(limb: number): string {
+  const [r, g, b] = COLORS[limb].map(c => Math.trunc(c * 0.6))
+  return `rgb(${r},${g},${b})`
+}
+export function jointColor(index: number): string {
+  const [r, g, b] = COLORS[index]
+  return `rgb(${r},${g},${b})`
+}
+
+/** Centre of the visible joints' bounding box (the pivot for figure transforms). */
+export function figureCenter(joints: Joint[]): Point | null {
+  const points = visible(joints)
+  if (!points.length) return null
+  const xs = points.map(point => point[0]), ys = points.map(point => point[1])
+  return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]
+}
+
+const JOINT_MIN = -1, JOINT_MAX = 2
+const clampJoint = (point: Point): Point => [clamp(point[0], JOINT_MIN, JOINT_MAX), clamp(point[1], JOINT_MIN, JOINT_MAX)]
+
+/** Normalized point transform applied to every joint and to manual region corners. */
+type Mapper = (point: Point) => Point
+
+function mapRegion(region: Region | null, map: Mapper): Region | null {
+  if (!region) return null
+  const corners = [map([region.x, region.y]), map([region.x + region.w, region.y]),
+    map([region.x, region.y + region.h]), map([region.x + region.w, region.y + region.h])]
+  const xs = corners.map(point => clamp(point[0], 0, 1)), ys = corners.map(point => clamp(point[1], 0, 1))
+  const x = Math.min(...xs), y = Math.min(...ys)
+  const w = Math.max(...xs) - x, h = Math.max(...ys) - y
+  if (w < 0.01 || h < 0.01) return null
+  return { x, y, w, h }
+}
+
+function mapFigure<T extends Pick<SceneFigure, 'joints' | 'region'>>(figure: T, map: Mapper): T {
+  return { ...figure, joints: figure.joints.map(joint => joint ? clampJoint(map(joint)) : null), region: mapRegion(figure.region, map) }
+}
+
+export function translateFigure<T extends Pick<SceneFigure, 'joints' | 'region'>>(figure: T, dx: number, dy: number): T {
+  const moved = mapFigure({ ...figure, region: null }, ([x, y]) => [x + dx, y + dy])
+  if (!figure.region) return moved
+  const region = figure.region
+  return { ...moved, region: { ...region, x: clamp(region.x + dx, 0, 1 - region.w), y: clamp(region.y + dy, 0, 1 - region.h) } }
+}
+
+export function scaleFigure<T extends Pick<SceneFigure, 'joints' | 'region'>>(figure: T, factor: number): T {
+  const center = figureCenter(figure.joints)
+  if (!center) return figure
+  const [cx, cy] = center
+  return mapFigure(figure, ([x, y]) => [cx + (x - cx) * factor, cy + (y - cy) * factor])
+}
+
+/** Rotate in pixel space (aspect = w / h) around the figure centre; positive = clockwise on screen. */
+export function rotateFigure<T extends Pick<SceneFigure, 'joints' | 'region'>>(figure: T, degrees: number, aspect: number): T {
+  const center = figureCenter(figure.joints)
+  if (!center) return figure
+  const [cx, cy] = center
+  const radians = degrees * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians)
+  return mapFigure(figure, ([x, y]) => {
+    const px = (x - cx) * aspect, py = y - cy
+    return [cx + (px * cos - py * sin) / aspect, cy + px * sin + py * cos]
+  })
+}
+
+/** Horizontal mirror around the figure centre, swapping left/right joints. */
+export function mirrorFigure<T extends Pick<SceneFigure, 'joints' | 'region'>>(figure: T): T {
+  const center = figureCenter(figure.joints)
+  if (!center) return figure
+  const cx = center[0]
+  const flipped = mapFigure(figure, ([x, y]) => [2 * cx - x, y])
+  const joints = [...flipped.joints]
+  for (const [a, b] of MIRROR_PAIRS) [joints[a], joints[b]] = [joints[b], joints[a]]
+  return { ...flipped, joints }
+}
+
+/** Keep skeleton shapes (relative to canvas height) when the canvas aspect changes. */
+export function refitFigure<T extends Pick<SceneFigure, 'joints' | 'region'>>(figure: T, from: { w: number; h: number }, to: { w: number; h: number }): T {
+  const factor = (from.w * to.h) / (from.h * to.w)
+  if (Math.abs(factor - 1) < 1e-9) return figure
+  return mapFigure(figure, ([x, y]) => [0.5 + (x - 0.5) * factor, y])
+}
+
+/** Region moved/resized by a drag; `handle` is 'move' or a corner ('nw' | 'ne' | 'sw' | 'se'). */
+export function dragRegion(region: Region, handle: 'move' | 'nw' | 'ne' | 'sw' | 'se', dx: number, dy: number): Region {
+  const min = 0.02
+  if (handle === 'move') return { ...region, x: clamp(region.x + dx, 0, 1 - region.w), y: clamp(region.y + dy, 0, 1 - region.h) }
+  let x0 = region.x, y0 = region.y, x1 = region.x + region.w, y1 = region.y + region.h
+  if (handle.includes('w')) x0 = clamp(x0 + dx, 0, x1 - min)
+  else x1 = clamp(x1 + dx, x0 + min, 1)
+  if (handle.includes('n')) y0 = clamp(y0 + dy, 0, y1 - min)
+  else y1 = clamp(y1 + dy, y0 + min, 1)
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+/** Default standing joints centred at `cx` for a canvas of the given aspect (w / h). */
+export function standingJoints(aspect: number, cx = 0.5): Point[] {
+  return STAND_DX.map((dx, index) => [cx + dx / aspect, STAND_Y[index]])
+}
+
+/** Where to put a re-shown joint: its standing-pose offset from the neck, scaled to the figure. */
+export function restoreJoint(joints: Joint[], index: number, aspect: number): Point {
+  const stand = standingJoints(aspect)
+  const neck = joints[1]
+  const hips = [joints[8], joints[11]].filter((joint): joint is Point => joint !== null)
+  if (neck && index !== 1) {
+    let scale = 1
+    if (hips.length) {
+      const hip: Point = [hips.reduce((s, p) => s + p[0], 0) / hips.length, hips.reduce((s, p) => s + p[1], 0) / hips.length]
+      const current = Math.hypot((hip[0] - neck[0]) * aspect, hip[1] - neck[1])
+      const standard = STAND_Y[8] - STAND_Y[1]
+      if (current > 1e-3) scale = current / standard
+    }
+    return clampJoint([neck[0] + (stand[index][0] - stand[1][0]) * scale, neck[1] + (stand[index][1] - stand[1][1]) * scale])
+  }
+  const center = figureCenter(joints)
+  if (!center) return stand[index]
+  return [center[0] + stand[index][0] - 0.5, center[1] + stand[index][1] - 0.5]
+}
+
+/** Horizontal slot for a new figure: the candidate farthest from existing figures (neck, else centre). */
+export function freeSlot(figures: Pick<SceneFigure, 'joints'>[]): number {
+  const anchors = figures.map(figure => figure.joints[1]?.[0] ?? figureCenter(figure.joints)?.[0]).filter((x): x is number => x !== undefined)
+  if (!anchors.length) return 0.5
+  let best = 0.5, bestDistance = -1
+  for (const candidate of [0.5, 0.3, 0.7, 0.2, 0.8, 0.4, 0.6]) {
+    const distance = Math.min(...anchors.map(x => Math.abs(x - candidate)))
+    if (distance > bestDistance + 1e-9) { best = candidate; bestDistance = distance }
+  }
+  return best
+}
+
+// Draft model ------------------------------------------------------------------------------
+const uid = () => globalThis.crypto.randomUUID()
+
+export function newFigure(aspect: number, cx = 0.5): DraftFigure {
+  return { id: uid(), action: '', joints: standingJoints(aspect, cx), region: null, character_preset: null,
+    lora_strength: null, prompt: '', extra_negative: '' }
+}
+
+export function defaultDraft(): SceneDraft {
+  return {
+    version: 1, canvas: { w: 1216, h: 832, line_width: null }, quality: QUALITY,
+    style: { lora: DEFAULT_STYLE_LORA, strength: 1, trigger: 'aoqistyle' }, base_prompt: '', negative: DEFAULT_NEGATIVE,
+    position_hints: true, controlnet: { model: DEFAULT_CONTROLNET, strength: 0.6, start: 0, end: 0.6 },
+    sampler: { checkpoint: DEFAULT_CHECKPOINT, steps: 28, cfg: 5, name: 'euler_ancestral', scheduler: 'normal' },
+    coupling: { base: 0.3, region: 0.7 }, figures: [newFigure(1216 / 832)], cross_negatives: false,
+    repaint: { mode: 't4', scale: 1.5, passes: [0.4, 0.35, 0.3], steps: 20, regional_lora_scale: 0.5, upscale_method: 'lanczos' },
+    keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
+  }
+}
+
+/** The API scene (extra browser fields removed). */
+export function toScene(draft: SceneDraft): Scene {
+  const copy = JSON.parse(JSON.stringify(draft)) as SceneDraft
+  return {
+    ...copy,
+    seeds: { mode: copy.seeds.mode, value: copy.seeds.mode === 'random' ? null : copy.seeds.value },
+    figures: copy.figures.map(({ joints, region, character_preset, lora_strength, prompt, extra_negative }) =>
+      ({ joints, region, character_preset, lora_strength, prompt, extra_negative })),
+  }
+}
+
+// Normalization of untrusted drafts (localStorage, frozen runs) -----------------------------
+type Raw = Record<string, unknown>
+const obj = (value: unknown): Raw => value && typeof value === 'object' && !Array.isArray(value) ? value as Raw : {}
+const num = (value: unknown, fallback: number, low: number, high: number) =>
+  typeof value === 'number' && Number.isFinite(value) ? clamp(value, low, high) : fallback
+const int = (value: unknown, fallback: number, low: number, high: number) => Math.round(num(value, fallback, low, high))
+const str = (value: unknown, fallback: string, max = 20000) => typeof value === 'string' ? value.slice(0, max) : fallback
+const bool = (value: unknown, fallback: boolean) => typeof value === 'boolean' ? value : fallback
+const pick = <T extends string>(value: unknown, options: readonly T[], fallback: T): T =>
+  options.includes(value as T) ? value as T : fallback
+const nullableNum = (value: unknown, low: number, high: number) =>
+  typeof value === 'number' && Number.isFinite(value) ? clamp(value, low, high) : null
+export const canvasSize = (value: number) => clamp(Math.round(value / 8) * 8, 256, 4096)
+
+function normalizeRegion(value: unknown): Region | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = obj(value)
+  const x = num(raw.x, 0, 0, 1), y = num(raw.y, 0, 0, 1)
+  const w = num(raw.w, 1, 0, 1 - x), h = num(raw.h, 1, 0, 1 - y)
+  return w > 0 && h > 0 ? { x, y, w, h } : null
+}
+
+export function normalizeJoints(value: unknown, aspect: number): Joint[] {
+  if (!Array.isArray(value) || value.length !== JOINTS) return standingJoints(aspect)
+  return value.map(joint => Array.isArray(joint) && joint.length === 2 && joint.every(c => typeof c === 'number' && Number.isFinite(c))
+    ? clampJoint([joint[0], joint[1]]) : null)
+}
+
+/** Repair any stored or frozen scene into a complete draft (unknown fields dropped). */
+export function normalizeDraft(value: unknown): SceneDraft {
+  const base = defaultDraft()
+  const raw = obj(value)
+  const canvas = obj(raw.canvas), style = obj(raw.style), cn = obj(raw.controlnet), sampler = obj(raw.sampler)
+  const coupling = obj(raw.coupling), repaint = obj(raw.repaint), seeds = obj(raw.seeds)
+  const w = canvasSize(num(canvas.w, base.canvas.w, 256, 4096)), h = canvasSize(num(canvas.h, base.canvas.h, 256, 4096))
+  const start = num(cn.start, 0, 0, 1)
+  const passes = Array.isArray(repaint.passes) ? repaint.passes.filter((p): p is number => typeof p === 'number' && Number.isFinite(p))
+    .map(p => clamp(p, 0.01, 1)).slice(0, 6) : []
+  const figures = Array.isArray(raw.figures) ? raw.figures.slice(0, MAX_FIGURES).map(item => {
+    const figure = obj(item)
+    return {
+      id: typeof figure.id === 'string' && figure.id ? figure.id : uid(),
+      action: str(figure.action, '', 2000),
+      joints: normalizeJoints(figure.joints, w / h),
+      region: normalizeRegion(figure.region),
+      character_preset: typeof figure.character_preset === 'string' && figure.character_preset ? figure.character_preset : null,
+      lora_strength: nullableNum(figure.lora_strength, -4, 4),
+      prompt: str(figure.prompt, ''), extra_negative: str(figure.extra_negative, ''),
+    }
+  }) : base.figures
+  const seedValue = nullableNum(seeds.value, 0, Number.MAX_SAFE_INTEGER)
+  return {
+    version: 1,
+    canvas: { w, h, line_width: nullableNum(canvas.line_width, 0.001, 0.05) },
+    quality: str(raw.quality, base.quality, 2000),
+    style: { lora: style.lora === null ? null : str(style.lora, base.style.lora ?? '', 160) || null,
+      strength: num(style.strength, 1, -4, 4), trigger: str(style.trigger, base.style.trigger, 200) },
+    base_prompt: str(raw.base_prompt, ''), negative: str(raw.negative, base.negative),
+    position_hints: bool(raw.position_hints, true),
+    controlnet: { model: str(cn.model, base.controlnet.model, 200) || base.controlnet.model, strength: num(cn.strength, 0.6, 0, 2),
+      start, end: num(cn.end, 0.6, start, 1) },
+    sampler: { checkpoint: str(sampler.checkpoint, base.sampler.checkpoint, 200) || base.sampler.checkpoint,
+      steps: int(sampler.steps, 28, 1, 150), cfg: num(sampler.cfg, 5, 0, 30),
+      name: str(sampler.name, base.sampler.name, 64) || base.sampler.name, scheduler: str(sampler.scheduler, base.sampler.scheduler, 64) || base.sampler.scheduler },
+    coupling: { base: num(coupling.base, 0.3, 0, 1), region: num(coupling.region, 0.7, 0, 1) },
+    figures, cross_negatives: bool(raw.cross_negatives, false),
+    repaint: { mode: pick(repaint.mode, ['t4', 'regional', 'off'] as const, 't4'), scale: num(repaint.scale, 1.5, 1, 2),
+      passes: passes.length ? passes : base.repaint.passes, steps: int(repaint.steps, 20, 1, 150),
+      regional_lora_scale: num(repaint.regional_lora_scale, 0.5, 0, 1),
+      upscale_method: pick(repaint.upscale_method, UPSCALE_METHODS, 'lanczos') },
+    keep_first_pass: bool(raw.keep_first_pass, false),
+    seeds: { mode: pick(seeds.mode, ['random', 'fixed', 'increment'] as const, 'random'), value: seedValue === null ? null : Math.round(seedValue) },
+    count: int(raw.count, 1, 1, 500),
+  }
+}
+
+// Prompts and pose presets -------------------------------------------------------------------
+export interface CharacterLike { id: string; positive: string }
+
+/** Default figure prompt: `1girl, <features>, <action>`. */
+export function composePrompt(preset: Pick<CharacterLike, 'positive'> | null | undefined, action: string): string {
+  return ['1girl', preset?.positive ?? '', action].map(part => part.trim().replace(/^,+|,+$/g, '').trim()).filter(Boolean).join(', ')
+}
+
+export interface PoseFigureLike { joints: Joint[]; region: Region | null; action: string }
+export interface PosePresetLike { aspect_w: number; aspect_h: number; line_width: number | null; base_prompt: string; figures: PoseFigureLike[] }
+
+/** Canvas for a pose aspect: exact when it is a valid size, else ~1 MP with sides in multiples of 8. */
+export function canvasForAspect(aspectW: number, aspectH: number): { w: number; h: number } {
+  const valid = (v: number) => Number.isInteger(v) && v % 8 === 0 && v >= 256 && v <= 4096
+  if (valid(aspectW) && valid(aspectH)) return { w: aspectW, h: aspectH }
+  const ratio = aspectW / aspectH
+  const area = 1216 * 832
+  return { w: canvasSize(Math.sqrt(area * ratio)), h: canvasSize(Math.sqrt(area / ratio)) }
+}
+
+/** Prompt after an action change: recompose untouched prompts, else swap/append the action text. */
+export function promptWithAction(prompt: string, preset: Pick<CharacterLike, 'positive'> | null | undefined, oldAction: string, newAction: string): string {
+  if (!prompt.trim() || prompt === composePrompt(preset, oldAction)) return composePrompt(preset, newAction)
+  const old = oldAction.trim()
+  const at = old ? prompt.lastIndexOf(old) : -1
+  if (at >= 0) {
+    const next = `${prompt.slice(0, at)}${newAction.trim()}${prompt.slice(at + old.length)}`
+    return newAction.trim() ? next : next.replace(/,\s*,/g, ',').replace(/,\s*$/, '').trim()
+  }
+  if (!newAction.trim() || prompt.includes(newAction.trim())) return prompt
+  return `${prompt.trim().replace(/,+$/, '')}, ${newAction.trim()}`
+}
+
+/**
+ * Replace skeletons and canvas with a pose preset. Character assignment, LoRA strength and
+ * extra negatives stay with the figure at the same index; prompts receive the new action.
+ */
+export function applyPosePreset(draft: SceneDraft, preset: PosePresetLike, characters: CharacterLike[]): SceneDraft {
+  const canvas = canvasForAspect(preset.aspect_w, preset.aspect_h)
+  const figures = preset.figures.slice(0, MAX_FIGURES).map((pose, index): DraftFigure => {
+    const previous = draft.figures[index]
+    const character = previous?.character_preset ? characters.find(item => item.id === previous.character_preset) : undefined
+    const action = pose.action ?? ''
+    return {
+      id: previous?.id ?? uid(), action,
+      joints: normalizeJoints(pose.joints, canvas.w / canvas.h), region: pose.region ? { ...pose.region } : null,
+      character_preset: previous?.character_preset ?? null, lora_strength: previous?.lora_strength ?? null,
+      prompt: promptWithAction(previous?.prompt ?? '', character, previous?.action ?? '', action),
+      extra_negative: previous?.extra_negative ?? '',
+    }
+  })
+  return {
+    ...draft, canvas: { w: canvas.w, h: canvas.h, line_width: preset.line_width ?? null },
+    base_prompt: preset.base_prompt.trim() ? preset.base_prompt : draft.base_prompt, figures,
+  }
+}

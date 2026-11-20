@@ -10,6 +10,7 @@ ordinal; an unreachable host pauses the server lane with backoff.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import secrets
@@ -21,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..db import Database
 from .images import FORMATS, ComfyImageStore, InvalidImage, StorageUnavailable, inspect_image
+from .scene import ComfyScene, SceneError, compile_scene, render_pose
 from .servers import ComfyFailure, ServerStore, remote_failure
 from .ssh import RemoteConnector, RemoteError
 from .templates import (
@@ -36,6 +38,8 @@ from .templates import (
 )
 
 logger = logging.getLogger(__name__)
+
+POSE_FILE = ".pose.png"
 
 MAX_ACTIVE_RUNS = 20
 MAX_COUNT = 500
@@ -58,6 +62,27 @@ class ComfyRunCreate(BaseModel):
     seed_mode: Literal["random", "increment", "fixed"] = "random"
 
 
+class ComfySceneRunCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: uuid.UUID
+    server_id: uuid.UUID
+    name: str | None = Field(None, max_length=80)
+    scene: ComfyScene
+
+
+class ComfySceneCompileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scene: ComfyScene
+
+
+class ComfySceneCompileResult(BaseModel):
+    graph: dict[str, Any]
+    pose_png_sha256: str | None
+    outputs: dict[str, Literal["final", "first_pass"]]
+    loras: list[str]
+    warnings: list[str]
+
+
 class ComfyRequirementCheck(BaseModel):
     model_config = ConfigDict(extra="forbid")
     template_id: uuid.UUID
@@ -78,6 +103,7 @@ class ComfyImageView(BaseModel):
     width: int
     height: int
     content_type: str
+    role: Literal["final", "first_pass"] = "final"
     url: str
     thumbnail_url: str
 
@@ -95,11 +121,12 @@ class ComfyItemView(BaseModel):
 
 class ComfyRunView(BaseModel):
     id: str
+    source_kind: Literal["template", "scene"] = "template"
     server_id: str | None
     server_name: str
-    template_id: str
+    template_id: str | None
     template_name: str
-    revision: int
+    revision: int | None
     values: dict[str, Any]
     bindings: list[ComfyBoundValue]
     count: int
@@ -123,6 +150,7 @@ class ComfyRunView(BaseModel):
 
 class ComfyRunDetail(ComfyRunView):
     items: list[ComfyItemView]
+    scene: dict[str, Any] | None = None  # frozen scene spec of scene runs
 
 
 class ComfyRunPage(BaseModel):
@@ -144,7 +172,8 @@ def _image_view(row) -> ComfyImageView:
     kind = row["content_type"]
     return ComfyImageView(
         id=row["id"], ordinal=row["ordinal"], index=row["image_index"], width=row["width"],
-        height=row["height"], content_type=kind, url=f"/api/comfy/images/{row['id']}",
+        height=row["height"], content_type=kind, role=row["role"],
+        url=f"/api/comfy/images/{row['id']}",
         thumbnail_url=f"/api/comfy/images/{row['id']}/thumbnail",
     )
 
@@ -209,6 +238,78 @@ class RunStore:
             )
         return run_id
 
+    def create_scene(self, user_id: str, payload: ComfySceneRunCreate,
+                     characters) -> tuple[str, bytes | None]:
+        """Compile and freeze a scene run. Returns (run_id, pose PNG if newly created)."""
+        server = self._servers.get(user_id, str(payload.server_id))
+        scene = payload.scene
+        scene_json = scene.model_dump_json()
+        name = (payload.name or "").strip() or "场景"
+        definition = json.dumps({
+            "kind": "scene", "server_id": server.id, "name": name,
+            "scene": json.loads(scene_json),
+        }, sort_keys=True, ensure_ascii=False)
+        run_id = str(payload.id)
+        with self._database.connect() as connection:
+            existing = connection.execute(
+                "SELECT user_id, definition_json FROM comfy_runs WHERE id = ?", (run_id,),
+            ).fetchone()
+        if existing is not None:
+            if existing["user_id"] == user_id and existing["definition_json"] == definition:
+                return run_id, None
+            raise ComfyFailure(409, "comfy_run_conflict", "Run id already used")
+        presets = characters.resolve(user_id, {
+            str(figure.character_preset) for figure in scene.figures
+            if figure.character_preset is not None})
+        base_seed = scene.seeds.value if scene.seeds.value is not None \
+            else secrets.randbelow(2**50)
+        try:
+            compiled = compile_scene(scene, presets, base_seed)
+        except SceneError as exception:
+            raise ComfyFailure(422, exception.code, exception.message) from None
+        binding = ComfyBinding(key="seed", label="种子", role="seed", kind="int",
+                               node_id=compiled.seed_node, input="seed")
+        meta = {
+            "outputs": compiled.outputs, "pose_image": compiled.pose_image_name,
+            "loras": compiled.loras, "warnings": compiled.warnings,
+            "presets": {key: vars(value) for key, value in sorted(presets.items())},
+        }
+        now = _now()
+        with self._database.connect(write=True) as connection:
+            existing = connection.execute(
+                "SELECT user_id, definition_json FROM comfy_runs WHERE id = ?", (run_id,),
+            ).fetchone()
+            if existing is not None:
+                if existing["user_id"] == user_id and existing["definition_json"] == definition:
+                    return run_id, None
+                raise ComfyFailure(409, "comfy_run_conflict", "Run id already used")
+            active = connection.execute(
+                "SELECT COUNT(*) FROM comfy_runs WHERE user_id = ? AND status IN (?, ?)",
+                (user_id, *UNFINISHED),
+            ).fetchone()[0]
+            if active >= MAX_ACTIVE_RUNS:
+                raise ComfyFailure(409, "comfy_run_queue_full", "Too many unfinished runs")
+            connection.execute(
+                "INSERT INTO comfy_runs (id, user_id, server_id, server_name, template_id, "
+                "template_name, revision, workflow_json, bindings_json, values_json, "
+                "definition_json, count, seed_mode, base_seed, status, created_at, updated_at, "
+                "source_kind, scene_json, compiled_json, pose_png_sha256) "
+                "VALUES (?, ?, ?, ?, '', ?, 0, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, 'scene', "
+                "?, ?, ?)",
+                (run_id, user_id, server.id, server.name, name,
+                 json.dumps(compiled.graph, ensure_ascii=False),
+                 json.dumps([binding.model_dump()], ensure_ascii=False),
+                 json.dumps({"seed": base_seed}), definition, scene.count, scene.seeds.mode,
+                 str(base_seed), now, now, scene_json, json.dumps(meta, ensure_ascii=False),
+                 compiled.pose_sha256),
+            )
+        return run_id, compiled.pose_png
+
+    def discard_new_run(self, run_id: str) -> None:
+        with self._database.connect(write=True) as connection:
+            connection.execute("DELETE FROM comfy_runs WHERE id = ? AND next_ordinal = 1",
+                               (run_id,))
+
     # Reads -------------------------------------------------------------------
     def _run_row(self, connection, user_id: str, run_id: str):
         row = connection.execute(
@@ -236,10 +337,13 @@ class RunStore:
             "SELECT id FROM comfy_images WHERE run_id = ? ORDER BY ordinal, image_index LIMIT 1",
             (row["id"],),
         ).fetchone()
+        scene = row["source_kind"] == "scene"
         return ComfyRunView(
-            id=row["id"], server_id=row["server_id"], server_name=row["server_name"],
-            template_id=row["template_id"], template_name=row["template_name"],
-            revision=row["revision"], values=json.loads(row["values_json"]), bindings=bindings,
+            id=row["id"], source_kind=row["source_kind"], server_id=row["server_id"],
+            server_name=row["server_name"],
+            template_id=None if scene else row["template_id"], template_name=row["template_name"],
+            revision=None if scene else row["revision"], values=json.loads(row["values_json"]),
+            bindings=bindings,
             count=row["count"], seed_mode=row["seed_mode"], base_seed=row["base_seed"],
             status=row["status"], queue_position=self._queue_position(connection, row),
             succeeded_count=row["succeeded_count"], failed_count=row["failed_count"],
@@ -269,7 +373,8 @@ class RunStore:
         by_ordinal: dict[int, list[ComfyImageView]] = {}
         for image in images:
             by_ordinal.setdefault(image["ordinal"], []).append(_image_view(image))
-        return ComfyRunDetail(**view.model_dump(), items=[ComfyItemView(
+        scene = json.loads(row["scene_json"]) if row["scene_json"] else None
+        return ComfyRunDetail(**view.model_dump(), scene=scene, items=[ComfyItemView(
             ordinal=item["ordinal"], status=item["status"], seed=item["seed"],
             error_code=item["error_code"], error_message=item["error_message"],
             images=by_ordinal.get(item["ordinal"], []), started_at=item["started_at"],
@@ -436,14 +541,15 @@ class RunStore:
                 )
 
     def add_image(self, user_id: str, run_id: str, ordinal: int, index: int, name: str,
-                  content_type: str, width: int, height: int, size: int) -> bool:
+                  content_type: str, width: int, height: int, size: int,
+                  role: str = "final") -> bool:
         with self._database.connect(write=True) as connection:
             inserted = connection.execute(
                 "INSERT OR IGNORE INTO comfy_images (id, user_id, run_id, ordinal, image_index, "
-                "file_name, content_type, width, height, bytes, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "file_name, content_type, width, height, bytes, created_at, role) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (str(uuid.uuid4()), user_id, run_id, ordinal, index, name, content_type, width,
-                 height, size, _now()),
+                 height, size, _now(), role),
             ).rowcount
             if inserted:
                 connection.execute(
@@ -471,7 +577,7 @@ class RunStore:
 
 class RunService:
     def __init__(self, database: Database, store: RunStore, servers: ServerStore,
-                 connector: RemoteConnector, images: ComfyImageStore, *,
+                 connector: RemoteConnector, images: ComfyImageStore, *, characters=None,
                  poll_interval: float = 2, tick: float = 1, item_timeout: float = 1800,
                  backoff: tuple[float, float] = (15, 120), missing_checks: int = 3):
         self._database = database
@@ -479,6 +585,7 @@ class RunService:
         self._servers = servers
         self._connector = connector
         self.images = images
+        self.characters = characters
         self._poll = poll_interval
         self._tick = tick
         self._item_timeout = item_timeout
@@ -541,6 +648,32 @@ class RunService:
         self.wake(str(payload.server_id))
         return await asyncio.to_thread(self.store.get, user_id, run_id)
 
+    async def create_scene(self, user_id: str, payload: ComfySceneRunCreate) -> ComfyRunDetail:
+        run_id, pose_png = await asyncio.to_thread(self.store.create_scene, user_id, payload,
+                                                   self.characters)
+        if pose_png is not None:
+            try:
+                await asyncio.to_thread(self.images.put, run_id, POSE_FILE, pose_png)
+            except StorageUnavailable:
+                await asyncio.to_thread(self.store.discard_new_run, run_id)
+                raise ComfyFailure(503, "result_storage_unavailable",
+                                   "Not enough storage for the run", retryable=True) from None
+        self.wake(str(payload.server_id))
+        return await asyncio.to_thread(self.store.get, user_id, run_id)
+
+    async def compile_preview(self, user_id: str, scene: ComfyScene) -> ComfySceneCompileResult:
+        presets = await asyncio.to_thread(self.characters.resolve, user_id, {
+            str(figure.character_preset) for figure in scene.figures
+            if figure.character_preset is not None})
+        try:
+            compiled = compile_scene(scene, presets, scene.seeds.value or 0)
+        except SceneError as exception:
+            raise ComfyFailure(422, exception.code, exception.message) from None
+        return ComfySceneCompileResult(graph=compiled.graph,
+                                       pose_png_sha256=compiled.pose_sha256,
+                                       outputs=compiled.outputs, loras=compiled.loras,
+                                       warnings=compiled.warnings)
+
     async def stop_run(self, user_id: str, run_id: str) -> ComfyRunDetail:
         await asyncio.to_thread(self.store.request_stop, user_id, run_id)
         detail = await asyncio.to_thread(self.store.get, user_id, run_id)
@@ -594,8 +727,36 @@ class RunService:
             await asyncio.to_thread(self.store.finish_run, run["id"], "stopped")
             self._live.pop(run["id"], None)
 
+    async def _upload_pose(self, session, run) -> str | None:
+        """Upload the frozen pose image under its content name; returns an error code."""
+        meta = json.loads(run["compiled_json"] or "{}")
+        name, sha = meta.get("pose_image"), run["pose_png_sha256"]
+        if not name or not sha:
+            return None
+        data = await asyncio.to_thread(self.images.read, run["id"], POSE_FILE)
+        if data is None or hashlib.sha256(data).hexdigest() != sha:
+            # Re-render from the frozen scene; identical bytes are required.
+            scene = ComfyScene.model_validate_json(run["scene_json"])
+            data = render_pose(scene.canvas, [figure.joints for figure in scene.figures])
+            if hashlib.sha256(data).hexdigest() != sha:
+                return "comfy_pose_unavailable"
+        response = await session.comfy_http(
+            "POST", "/upload/image", timeout=120, max_bytes=64 * 1024,
+            files={"image": (name, data, "image/png")},
+            data={"overwrite": "true", "type": "input"},
+        )
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if response.status != 200 or not isinstance(body, dict) or body.get("name") != name \
+                or body.get("subfolder") not in (None, ""):
+            return "comfy_pose_upload_failed"
+        return None
+
     async def _drive(self, session, server_id: str) -> None:
         checked: set[str] = set()
+        uploaded: set[str] = set()
         while True:
             run = await asyncio.to_thread(self.store.next_run, server_id)
             if run is None:
@@ -623,6 +784,16 @@ class RunService:
                     self._live.pop(run["id"], None)
                     continue
             checked.add(run["id"])
+            if item is None and run["source_kind"] == "scene" and run["id"] not in uploaded:
+                # Before the claim: a lost connection here leaves nothing to recover.
+                self._live[run["id"]] = {"phase": "uploading"}
+                error = await self._upload_pose(session, run)
+                if error is not None:
+                    await asyncio.to_thread(self.store.finish_run, run["id"], "failed", error,
+                                            "骨架图上传失败")
+                    self._live.pop(run["id"], None)
+                    continue
+                uploaded.add(run["id"])
             fresh = False
             if item is None:
                 item = await asyncio.to_thread(self.store.claim, run, seed_key)
@@ -756,13 +927,14 @@ class RunService:
 
     async def _collect(self, session, run, ordinal: int, outputs: Any) -> str | None:
         files = []
+        roles = json.loads(run["compiled_json"] or "{}").get("outputs") or {}
         if isinstance(outputs, dict):
             for node_id in sorted(outputs, key=lambda key: (not key.isdigit(),
                                                             int(key) if key.isdigit() else key)):
                 node = outputs[node_id]
                 for image in (node.get("images") or []) if isinstance(node, dict) else []:
                     if isinstance(image, dict) and isinstance(image.get("filename"), str):
-                        files.append(image)
+                        files.append({**image, "_role": roles.get(node_id, "final")})
         files = files[:MAX_IMAGES_PER_ITEM]
         for index, image in enumerate(files):
             params = {"filename": image["filename"][:500],
@@ -784,7 +956,8 @@ class RunService:
                 return "result_storage_unavailable"
             await asyncio.to_thread(self.store.add_image, run["user_id"], run["id"], ordinal,
                                     index, name, content_type, width, height,
-                                    len(response.body))
+                                    len(response.body),
+                                    "first_pass" if image["_role"] == "first_pass" else "final")
         return None
 
 

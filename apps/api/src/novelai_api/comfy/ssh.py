@@ -83,7 +83,8 @@ class RemoteSession(Protocol):
     async def comfy_http(
         self, method: str, path: str, *, json: Any = None,
         params: Mapping[str, str] | None = None, timeout: float = 30,
-        max_bytes: int = 4 * 1024 * 1024,
+        max_bytes: int = 4 * 1024 * 1024, files: Mapping[str, Any] | None = None,
+        data: Mapping[str, str] | None = None,
     ) -> HttpResult: ...
 
 
@@ -196,13 +197,14 @@ class _AsyncsshSession:
             return self._client
 
     async def comfy_http(self, method, path, *, json=None, params=None, timeout=30,
-                         max_bytes=4 * 1024 * 1024) -> HttpResult:
+                         max_bytes=4 * 1024 * 1024, files=None, data=None) -> HttpResult:
         if not path.startswith("/") or "://" in path:
             raise ValueError("ComfyUI path must be absolute")
         try:
             client = await self._http_client()
             async with asyncio.timeout(timeout):
                 async with client.stream(method, path, json=json, params=params,
+                                         files=files, data=data,
                                          timeout=timeout) as response:
                     body = bytearray()
                     async for chunk in response.aiter_raw():

@@ -154,6 +154,14 @@ class ProvisionService:
             ).fetchone()
         return ComfyLatestProvisionJob(job=self._view(row) if row else None)
 
+    def running_job(self, user_id: str, server_id: str) -> ComfyProvisionJobView | None:
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM comfy_provision_jobs WHERE server_id = ? AND user_id = ? "
+                "AND status = 'running'", (server_id, user_id),
+            ).fetchone()
+        return self._view(row) if row else None
+
     def is_running(self, server_id: str) -> bool:
         with self._database.connect() as connection:
             return connection.execute(
@@ -173,6 +181,14 @@ class ProvisionService:
                 raise ComfyFailure(422, "comfy_profile_required", "Choose a profile")
             profile = await asyncio.to_thread(self._profiles.get, user_id, request.profile_id)
             definition, profile_name = profile.definition, profile.name
+        return await self.start_job(user_id, server_id, request.mode, definition, profile_name,
+                                    install_dir=server.install_dir, target=target)
+
+    async def start_job(self, user_id: str, server_id: str, mode: str,
+                        definition: ComfyProfileDefinition | None, profile_name: str | None, *,
+                        install_dir: str | None, target: SshTarget,
+                        notes: tuple[str, ...] = ()) -> ComfyProvisionJobView:
+        """Insert and launch a job (one running job per server)."""
         job_id = str(uuid.uuid4())
         now = int(time.time())
 
@@ -188,15 +204,17 @@ class ProvisionService:
                     "INSERT INTO comfy_provision_jobs (id, user_id, server_id, mode, "
                     "profile_name, definition_json, status, created_at, updated_at) "
                     "VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)",
-                    (job_id, user_id, server_id, request.mode, profile_name,
+                    (job_id, user_id, server_id, mode, profile_name,
                      definition.model_dump_json() if definition else None, now, now),
                 )
 
         await asyncio.to_thread(insert)
         job = _Job(job_id)
+        for note in notes:
+            job.log(note)
         self._jobs[job_id] = job
         job.task = asyncio.create_task(
-            self._run(job, user_id, server_id, server.install_dir, target, definition),
+            self._run(job, user_id, server_id, install_dir, target, definition),
         )
         return await asyncio.to_thread(self.get, user_id, job_id)
 

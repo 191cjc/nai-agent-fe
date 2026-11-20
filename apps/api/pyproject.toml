@@ -31,7 +31,7 @@ novelai-admin = "novelai_api.admin:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-novelai_api = ["migrations/*.sql"]
+novelai_api = ["migrations/*.sql", "comfy/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

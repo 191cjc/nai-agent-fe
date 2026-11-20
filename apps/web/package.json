@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "lint": "eslint . && tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test 'src/**/*.test.ts'",
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {

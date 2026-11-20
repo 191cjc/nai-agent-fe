@@ -1,0 +1,212 @@
+"""One-line connect: paste an ``ssh`` command, get a provisioned, running ComfyUI.
+
+The command string is never executed. A strict shlex-based parser extracts only
+``-p`` and ``user@host`` (``-i``/``-o`` values are ignored); every other token is
+rejected. Host and user are then validated like manually entered servers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import shlex
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .keys import KeyStore
+from .loras import LoraLibrary
+from .presets import CharacterPresetStore
+from .profiles import CUSTOM_IMAGE, CUSTOM_IMAGE_DIR
+from .provision import ComfyProvisionJobView, ProvisionService
+from .scene import DEFAULT_STYLE_LORA, _lora_name
+from .servers import (
+    _USERNAME,
+    ComfyFailure,
+    ComfyServerCreate,
+    ComfyServerView,
+    ServerService,
+    remote_failure,
+    run_probe,
+    validate_host,
+)
+from .ssh import RemoteError, fingerprint_of
+
+MAX_COMMAND = 1000
+PROFILE_NAME = "自定义镜像（一键连接）"
+HINT = "请粘贴形如 ssh -p 26130 root@i-2.gpushare.com 的命令"
+
+
+@dataclass(frozen=True)
+class SshCommand:
+    host: str
+    port: int
+    username: str
+
+
+def _invalid(reason: str) -> ComfyFailure:
+    return ComfyFailure(422, "comfy_ssh_command_invalid", f"{reason}；{HINT}")
+
+
+def _port(value: str) -> int:
+    if not value.isascii() or not value.isdigit() or len(value) > 5 or not 1 <= int(value) <= 65535:
+        raise _invalid("端口必须是 1-65535 的数字")
+    return int(value)
+
+
+def parse_ssh_command(command: str) -> SshCommand:
+    """Accept ``ssh [-p N|-pN] [-i path] [-o opt] user@host`` in any option order."""
+    command = command.strip()
+    if not command or len(command) > MAX_COMMAND:
+        raise _invalid("命令为空或过长")
+    if any(ord(char) < 32 or ord(char) == 127 for char in command):
+        raise _invalid("命令只能有一行")
+    try:
+        tokens = shlex.split(command, comments=False, posix=True)
+    except ValueError:
+        raise _invalid("引号不匹配") from None
+    if not tokens or tokens[0] != "ssh":
+        raise _invalid("命令必须以 ssh 开头")
+    port: int | None = None
+    destination: str | None = None
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        if token in ("-p", "-i", "-o"):
+            if index + 1 >= len(tokens):
+                raise _invalid(f"{token} 后缺少参数")
+            value = tokens[index + 1]
+            if token == "-p":
+                if port is not None:
+                    raise _invalid("端口重复")
+                port = _port(value)
+            index += 2
+            continue
+        if token.startswith("-p") and len(token) > 2:
+            if port is not None:
+                raise _invalid("端口重复")
+            port = _port(token[2:])
+        elif token.startswith(("-i", "-o")) and len(token) > 2:
+            pass  # identity file / option values are ignored; the imported key is used
+        elif token.startswith("-"):
+            raise _invalid(f"不支持的选项 {token[:20]}")
+        elif destination is None:
+            destination = token
+        else:
+            raise _invalid("不支持在 ssh 命令中附带远程命令")
+        index += 1
+    if destination is None:
+        raise _invalid("缺少 user@host")
+    username, separator, host = destination.rpartition("@")
+    if not separator or not username or not host:
+        raise _invalid("缺少 user@host")
+    if not _USERNAME.match(username):
+        raise _invalid("用户名无效")
+    try:
+        host = validate_host(host)
+    except ValueError:
+        raise _invalid("主机名无效") from None
+    return SshCommand(host=host, port=port or 22, username=username)
+
+
+class ComfyConnectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    command: str = Field(max_length=MAX_COMMAND)
+    name: str | None = Field(None, max_length=80)
+    # Fingerprint shown by an earlier needs_confirmation answer.
+    confirm_fingerprint: str | None = Field(None, min_length=8, max_length=100)
+    style_lora: str | None = Field(DEFAULT_STYLE_LORA, max_length=160)
+
+    @field_validator("style_lora")
+    @classmethod
+    def check_style(cls, value: str | None) -> str | None:
+        return _lora_name(value)
+
+
+class ComfyConnectResult(BaseModel):
+    status: Literal["needs_confirmation", "provisioning"]
+    server: ComfyServerView
+    fingerprint: str | None
+    auto_trusted: bool
+    job: ComfyProvisionJobView | None
+
+
+class ConnectService:
+    def __init__(self, servers: ServerService, keys: KeyStore, provisioning: ProvisionService,
+                 characters: CharacterPresetStore, loras: LoraLibrary):
+        self._servers = servers
+        self._store = servers.store
+        self._keys = keys
+        self._provisioning = provisioning
+        self._characters = characters
+        self._loras = loras
+
+    def _upsert(self, user_id: str, parsed: SshCommand, name: str | None) -> ComfyServerView:
+        existing = self._store.find_by_address(user_id, parsed.host, parsed.port, parsed.username)
+        if existing is not None:
+            return existing
+        keys = self._keys.list()
+        if not keys:
+            raise ComfyFailure(422, "ssh_key_missing",
+                               "No SSH key imported; run novelai-admin comfy-import-key first")
+        base = (name or "").strip() or f"{parsed.host}:{parsed.port}"
+        payload = ComfyServerCreate(
+            name=self._store.unique_name(user_id, base), host=parsed.host, port=parsed.port,
+            username=parsed.username, key_id=keys[0].id,
+        )
+        return self._store.create(user_id, payload)
+
+    def _plan(self, user_id: str, style_lora: str | None):
+        """Custom-image profile plus every library LoRA the presets and style refer to."""
+        self._characters.list(user_id)  # offers the default presets on first use
+        wanted = list(dict.fromkeys(
+            [*self._characters.lora_names(user_id), *([style_lora] if style_lora else [])]))
+        library = {item.file_name: item.sha256 for item in self._loras.list()}
+        notes = tuple(f"[lora] {name} 不在本机 LoRA 库中，跳过上传（远端需已有此文件）"
+                      for name in wanted if name not in library)
+        definition = CUSTOM_IMAGE.model_copy(update={
+            "library_loras": [library[name] for name in wanted if name in library]})
+        return definition, notes
+
+    async def connect(self, user_id: str, payload: ComfyConnectRequest) -> ComfyConnectResult:
+        parsed = parse_ssh_command(payload.command)
+        server = await asyncio.to_thread(self._upsert, user_id, parsed, payload.name)
+        auto_trusted = False
+        if server.status != "ready":
+            server = await self._servers.scan_host_key(user_id, server.id)
+            pending = await asyncio.to_thread(self._store.pending_host_key, user_id, server.id)
+            fingerprint = fingerprint_of(pending)
+            if await asyncio.to_thread(self._store.trusted_elsewhere, user_id, server.id,
+                                       pending):
+                auto_trusted = True
+            elif (payload.confirm_fingerprint or "").strip() != fingerprint:
+                return ComfyConnectResult(status="needs_confirmation", server=server,
+                                          fingerprint=fingerprint, auto_trusted=False, job=None)
+            server = await asyncio.to_thread(self._store.trust_pending, user_id, server.id,
+                                             fingerprint)
+        target = await asyncio.to_thread(self._store.target, user_id, server.id)
+        install_dir = server.install_dir
+        try:
+            async with self._servers.connector.session(target) as session:
+                if install_dir is None:
+                    probe = await run_probe(session, CUSTOM_IMAGE_DIR)
+                    if probe.comfyui_installed:
+                        install_dir = CUSTOM_IMAGE_DIR
+                    else:
+                        probe = await run_probe(session, None)
+                else:
+                    probe = await run_probe(session, install_dir)
+        except RemoteError as exception:
+            raise remote_failure(exception) from None
+        if install_dir is not None and install_dir != server.install_dir:
+            await asyncio.to_thread(self._store.set_install_dir, user_id, server.id, install_dir)
+        server = await asyncio.to_thread(self._store.save_probe, user_id, server.id, target,
+                                         probe)
+        job = await asyncio.to_thread(self._provisioning.running_job, user_id, server.id)
+        if job is None:
+            definition, notes = await asyncio.to_thread(self._plan, user_id, payload.style_lora)
+            job = await self._provisioning.start_job(
+                user_id, server.id, "full", definition, PROFILE_NAME, install_dir=install_dir,
+                target=target, notes=notes)
+        return ComfyConnectResult(status="provisioning", server=server, fingerprint=None,
+                                  auto_trusted=auto_trusted, job=job)

@@ -8,8 +8,24 @@ from uuid import UUID
 from fastapi import Depends, Query, Response
 
 from ..thumbnails import ThumbnailBusy
+from .connect import ComfyConnectRequest, ComfyConnectResult, ConnectService
+from .drafts import (
+    ComfySceneDraftSave,
+    ComfySceneDraftView,
+    SceneDraftStore,
+)
 from .keys import KeyStore
 from .loras import ComfyLoraList, ComfyLoraView, LoraLibrary
+from .presets import (
+    CharacterPresetStore,
+    ComfyCharacterPresetCreate,
+    ComfyCharacterPresetList,
+    ComfyCharacterPresetView,
+    ComfyPosePresetCreate,
+    ComfyPosePresetList,
+    ComfyPosePresetView,
+    PosePresetStore,
+)
 from .profiles import (
     PRESETS,
     ComfyPresetList,
@@ -30,8 +46,12 @@ from .runs import (
     ComfyRunCreate,
     ComfyRunDetail,
     ComfyRunPage,
+    ComfySceneCompileRequest,
+    ComfySceneCompileResult,
+    ComfySceneRunCreate,
     RunService,
 )
+from .scene import render_pose
 from .servers import (
     ComfyFailure,
     ComfyHostKeyTrust,
@@ -59,7 +79,8 @@ from .templates import (
 def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles: ProfileStore,
                           provisioning: ProvisionService, templates: TemplateStore,
                           runs: RunService, loras: LoraLibrary, *, require_user, error_model,
-                          thumbnails):
+                          thumbnails, characters: CharacterPresetStore, poses: PosePresetStore,
+                          connect: ConnectService, drafts: SceneDraftStore):
     store = servers.store
     read_errors = {code: {"model": error_model} for code in (401, 404, 422, 503)}
     write_errors = {code: {"model": error_model} for code in (401, 403, 404, 409, 422, 503)}
@@ -86,6 +107,12 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
             return await servers.scan_host_key(user.id, created.id)
         except ComfyFailure:  # creation already committed; report the saved state
             return await asyncio.to_thread(store.get, user.id, created.id)
+
+    @app.post("/api/comfy/connect", response_model=ComfyConnectResult,
+              responses=remote_errors)
+    async def comfy_connect(payload: ComfyConnectRequest,
+                            user: Annotated[object, Depends(require_user)]):
+        return await connect.connect(user.id, payload)
 
     @app.get("/api/comfy/servers/{server_id}", response_model=ComfyServerView,
              responses=read_errors)
@@ -193,6 +220,100 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
     def comfy_profile_delete(profile_id: UUID, user: Annotated[object, Depends(require_user)]):
         profiles.delete(user.id, str(profile_id))
         return Response(status_code=204)
+
+    @app.get("/api/comfy/character-presets", response_model=ComfyCharacterPresetList,
+             responses={c: {"model": error_model} for c in (401, 422, 503)})
+    def comfy_character_presets(user: Annotated[object, Depends(require_user)]):
+        return ComfyCharacterPresetList(items=characters.list(user.id))
+
+    @app.post("/api/comfy/character-presets", status_code=201,
+              response_model=ComfyCharacterPresetView,
+              responses={c: {"model": error_model} for c in (401, 403, 409, 422, 503)})
+    def comfy_character_create(payload: ComfyCharacterPresetCreate,
+                               user: Annotated[object, Depends(require_user)]):
+        return characters.create(user.id, payload)
+
+    @app.get("/api/comfy/character-presets/{preset_id}",
+             response_model=ComfyCharacterPresetView, responses=read_errors)
+    def comfy_character_get(preset_id: UUID, user: Annotated[object, Depends(require_user)]):
+        return characters.get(user.id, str(preset_id))
+
+    @app.put("/api/comfy/character-presets/{preset_id}",
+             response_model=ComfyCharacterPresetView, responses=write_errors)
+    def comfy_character_update(preset_id: UUID, payload: ComfyCharacterPresetCreate,
+                               user: Annotated[object, Depends(require_user)]):
+        return characters.update(user.id, str(preset_id), payload)
+
+    @app.delete("/api/comfy/character-presets/{preset_id}", status_code=204,
+                responses=write_errors)
+    def comfy_character_delete(preset_id: UUID, user: Annotated[object, Depends(require_user)]):
+        characters.delete(user.id, str(preset_id))
+        return Response(status_code=204)
+
+    @app.get("/api/comfy/pose-presets", response_model=ComfyPosePresetList,
+             responses={c: {"model": error_model} for c in (401, 422, 503)})
+    def comfy_pose_presets(user: Annotated[object, Depends(require_user)]):
+        return ComfyPosePresetList(items=poses.list(user.id))
+
+    @app.post("/api/comfy/pose-presets", status_code=201, response_model=ComfyPosePresetView,
+              responses={c: {"model": error_model} for c in (401, 403, 409, 422, 503)})
+    def comfy_pose_create(payload: ComfyPosePresetCreate,
+                          user: Annotated[object, Depends(require_user)]):
+        return poses.create(user.id, payload)
+
+    @app.get("/api/comfy/pose-presets/{preset_id}", response_model=ComfyPosePresetView,
+             responses=read_errors)
+    def comfy_pose_get(preset_id: UUID, user: Annotated[object, Depends(require_user)]):
+        return poses.get(user.id, str(preset_id))
+
+    @app.put("/api/comfy/pose-presets/{preset_id}", response_model=ComfyPosePresetView,
+             responses=write_errors)
+    def comfy_pose_update(preset_id: UUID, payload: ComfyPosePresetCreate,
+                          user: Annotated[object, Depends(require_user)]):
+        return poses.update(user.id, str(preset_id), payload)
+
+    @app.delete("/api/comfy/pose-presets/{preset_id}", status_code=204, responses=write_errors)
+    def comfy_pose_delete(preset_id: UUID, user: Annotated[object, Depends(require_user)]):
+        poses.delete(user.id, str(preset_id))
+        return Response(status_code=204)
+
+    @app.get("/api/comfy/scene-draft", response_model=ComfySceneDraftView,
+             responses={c: {"model": error_model} for c in (401, 422, 503)})
+    def comfy_scene_draft_get(user: Annotated[object, Depends(require_user)]):
+        return drafts.get(user.id)
+
+    @app.put("/api/comfy/scene-draft", response_model=ComfySceneDraftView,
+             responses={409: {"model": error_model, "description":
+                              "comfy_scene_draft_conflict: the body adds `current`, the "
+                              "server ComfySceneDraftView"},
+                        **{c: {"model": error_model} for c in (401, 403, 413, 422, 503)}})
+    def comfy_scene_draft_put(payload: ComfySceneDraftSave,
+                              user: Annotated[object, Depends(require_user)]):
+        return drafts.save(user.id, payload)
+
+    @app.post("/api/comfy/scenes/compile", response_model=ComfySceneCompileResult,
+              responses={c: {"model": error_model} for c in (401, 403, 422, 503)})
+    async def comfy_scene_compile(payload: ComfySceneCompileRequest,
+                                  user: Annotated[object, Depends(require_user)]):
+        return await runs.compile_preview(user.id, payload.scene)
+
+    @app.post("/api/comfy/scenes/pose-image", response_class=Response,
+              responses={200: {"content": {"image/png": {}}},
+                         **{c: {"model": error_model} for c in (401, 403, 422, 503)}})
+    async def comfy_scene_pose_image(payload: ComfySceneCompileRequest,
+                                     _user: Annotated[object, Depends(require_user)]):
+        scene = payload.scene
+        data = await asyncio.to_thread(render_pose, scene.canvas,
+                                       [figure.joints for figure in scene.figures])
+        return Response(data, media_type="image/png",
+                        headers={"X-Content-Type-Options": "nosniff",
+                                 "Cache-Control": "no-store"})
+
+    @app.post("/api/comfy/scene-runs", status_code=202, response_model=ComfyRunDetail,
+              responses={c: {"model": error_model} for c in (401, 403, 404, 409, 422, 503)})
+    async def comfy_scene_run_create(payload: ComfySceneRunCreate,
+                                     user: Annotated[object, Depends(require_user)]):
+        return await runs.create_scene(user.id, payload)
 
     @app.post("/api/comfy/templates/analyze", response_model=ComfyWorkflowAnalysis,
               responses={c: {"model": error_model} for c in (401, 403, 422, 503)})

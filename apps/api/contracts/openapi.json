@@ -1085,6 +1085,243 @@
         "title": "ComfyBoundValue",
         "type": "object"
       },
+      "ComfyCharacterPresetCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "lora_name": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lora Name"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          },
+          "negative": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Negative",
+            "type": "string"
+          },
+          "positive": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Positive",
+            "type": "string"
+          },
+          "strength": {
+            "default": 0.7,
+            "maximum": 4.0,
+            "minimum": -4.0,
+            "title": "Strength",
+            "type": "number"
+          },
+          "trigger": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ComfyCharacterPresetCreate",
+        "type": "object"
+      },
+      "ComfyCharacterPresetList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ComfyCharacterPresetView"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ComfyCharacterPresetList",
+        "type": "object"
+      },
+      "ComfyCharacterPresetView": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "lora_name": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lora Name"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          },
+          "negative": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Negative",
+            "type": "string"
+          },
+          "positive": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Positive",
+            "type": "string"
+          },
+          "strength": {
+            "default": 0.7,
+            "maximum": 4.0,
+            "minimum": -4.0,
+            "title": "Strength",
+            "type": "number"
+          },
+          "trigger": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Trigger",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "id",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ComfyCharacterPresetView",
+        "type": "object"
+      },
+      "ComfyConnectRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "maxLength": 1000,
+            "title": "Command",
+            "type": "string"
+          },
+          "confirm_fingerprint": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 8,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm Fingerprint"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "style_lora": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "aoqistyle.safetensors",
+            "title": "Style Lora"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "title": "ComfyConnectRequest",
+        "type": "object"
+      },
+      "ComfyConnectResult": {
+        "properties": {
+          "auto_trusted": {
+            "title": "Auto Trusted",
+            "type": "boolean"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fingerprint"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComfyProvisionJobView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "server": {
+            "$ref": "#/components/schemas/ComfyServerView"
+          },
+          "status": {
+            "enum": [
+              "needs_confirmation",
+              "provisioning"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "server",
+          "fingerprint",
+          "auto_trusted",
+          "job"
+        ],
+        "title": "ComfyConnectResult",
+        "type": "object"
+      },
       "ComfyCustomNode": {
         "additionalProperties": false,
         "properties": {
@@ -1155,6 +1392,15 @@
           "ordinal": {
             "title": "Ordinal",
             "type": "integer"
+          },
+          "role": {
+            "default": "final",
+            "enum": [
+              "final",
+              "first_pass"
+            ],
+            "title": "Role",
+            "type": "string"
           },
           "thumbnail_url": {
             "title": "Thumbnail Url",
@@ -1451,6 +1697,222 @@
           "source"
         ],
         "title": "ComfyModelFile",
+        "type": "object"
+      },
+      "ComfyPoseFigure": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Action",
+            "type": "string"
+          },
+          "joints": {
+            "items": {
+              "anyOf": [
+                {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxItems": 18,
+            "minItems": 18,
+            "title": "Joints",
+            "type": "array"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComfySceneRegion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "joints"
+        ],
+        "title": "ComfyPoseFigure",
+        "type": "object"
+      },
+      "ComfyPosePresetCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "aspect_h": {
+            "maximum": 16384.0,
+            "minimum": 1.0,
+            "title": "Aspect H",
+            "type": "integer"
+          },
+          "aspect_w": {
+            "maximum": 16384.0,
+            "minimum": 1.0,
+            "title": "Aspect W",
+            "type": "integer"
+          },
+          "base_prompt": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Base Prompt",
+            "type": "string"
+          },
+          "figures": {
+            "items": {
+              "$ref": "#/components/schemas/ComfyPoseFigure"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Figures",
+            "type": "array"
+          },
+          "line_width": {
+            "anyOf": [
+              {
+                "maximum": 0.05,
+                "minimum": 0.001,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Width"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "aspect_w",
+          "aspect_h",
+          "figures"
+        ],
+        "title": "ComfyPosePresetCreate",
+        "type": "object"
+      },
+      "ComfyPosePresetList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ComfyPosePresetView"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ComfyPosePresetList",
+        "type": "object"
+      },
+      "ComfyPosePresetView": {
+        "additionalProperties": false,
+        "properties": {
+          "aspect_h": {
+            "maximum": 16384.0,
+            "minimum": 1.0,
+            "title": "Aspect H",
+            "type": "integer"
+          },
+          "aspect_w": {
+            "maximum": 16384.0,
+            "minimum": 1.0,
+            "title": "Aspect W",
+            "type": "integer"
+          },
+          "base_prompt": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Base Prompt",
+            "type": "string"
+          },
+          "builtin": {
+            "title": "Builtin",
+            "type": "boolean"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "figures": {
+            "items": {
+              "$ref": "#/components/schemas/ComfyPoseFigure"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Figures",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "line_width": {
+            "anyOf": [
+              {
+                "maximum": 0.05,
+                "minimum": 0.001,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Width"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "aspect_w",
+          "aspect_h",
+          "figures",
+          "id",
+          "key",
+          "builtin",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ComfyPosePresetView",
         "type": "object"
       },
       "ComfyPresetList": {
@@ -2063,8 +2525,27 @@
             "title": "Remote Queue Position"
           },
           "revision": {
-            "title": "Revision",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "scene": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene"
           },
           "seed_mode": {
             "enum": [
@@ -2101,6 +2582,15 @@
             "title": "Server Name",
             "type": "string"
           },
+          "source_kind": {
+            "default": "template",
+            "enum": [
+              "template",
+              "scene"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
           "status": {
             "enum": [
               "running",
@@ -2117,8 +2607,15 @@
             "type": "integer"
           },
           "template_id": {
-            "title": "Template Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Id"
           },
           "template_name": {
             "title": "Template Name",
@@ -2311,8 +2808,15 @@
             "title": "Remote Queue Position"
           },
           "revision": {
-            "title": "Revision",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
           },
           "seed_mode": {
             "enum": [
@@ -2349,6 +2853,15 @@
             "title": "Server Name",
             "type": "string"
           },
+          "source_kind": {
+            "default": "template",
+            "enum": [
+              "template",
+              "scene"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
           "status": {
             "enum": [
               "running",
@@ -2365,8 +2878,15 @@
             "type": "integer"
           },
           "template_id": {
-            "title": "Template Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Id"
           },
           "template_name": {
             "title": "Template Name",
@@ -2410,6 +2930,637 @@
           "finished_at"
         ],
         "title": "ComfyRunView",
+        "type": "object"
+      },
+      "ComfyScene": {
+        "additionalProperties": false,
+        "description": "Frozen with every scene run; re-openable in the builder.",
+        "properties": {
+          "base_prompt": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Base Prompt",
+            "type": "string"
+          },
+          "canvas": {
+            "$ref": "#/components/schemas/ComfySceneCanvas"
+          },
+          "controlnet": {
+            "$ref": "#/components/schemas/ComfySceneControlNet"
+          },
+          "count": {
+            "default": 1,
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "coupling": {
+            "$ref": "#/components/schemas/ComfySceneCoupling"
+          },
+          "cross_negatives": {
+            "default": false,
+            "title": "Cross Negatives",
+            "type": "boolean"
+          },
+          "figures": {
+            "items": {
+              "$ref": "#/components/schemas/ComfySceneFigure"
+            },
+            "maxItems": 16,
+            "title": "Figures",
+            "type": "array"
+          },
+          "keep_first_pass": {
+            "default": false,
+            "title": "Keep First Pass",
+            "type": "boolean"
+          },
+          "negative": {
+            "default": "worst quality, old, early, low quality, lowres, signature, username, bad id, bad hands, mutated hands, extra arms, extra legs, fused bodies, multiple views",
+            "maxLength": 20000,
+            "title": "Negative",
+            "type": "string"
+          },
+          "position_hints": {
+            "default": true,
+            "title": "Position Hints",
+            "type": "boolean"
+          },
+          "quality": {
+            "default": "masterpiece, best quality, newest, absurdres, highres",
+            "maxLength": 2000,
+            "title": "Quality",
+            "type": "string"
+          },
+          "repaint": {
+            "$ref": "#/components/schemas/ComfySceneRepaint"
+          },
+          "sampler": {
+            "$ref": "#/components/schemas/ComfySceneSampler"
+          },
+          "seeds": {
+            "$ref": "#/components/schemas/ComfySceneSeeds"
+          },
+          "style": {
+            "$ref": "#/components/schemas/ComfySceneStyle"
+          },
+          "version": {
+            "const": 1,
+            "default": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "title": "ComfyScene",
+        "type": "object"
+      },
+      "ComfySceneCanvas": {
+        "additionalProperties": false,
+        "properties": {
+          "h": {
+            "default": 832,
+            "maximum": 4096.0,
+            "minimum": 256.0,
+            "multipleOf": 8.0,
+            "title": "H",
+            "type": "integer"
+          },
+          "line_width": {
+            "anyOf": [
+              {
+                "maximum": 0.05,
+                "minimum": 0.001,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Width"
+          },
+          "w": {
+            "default": 1216,
+            "maximum": 4096.0,
+            "minimum": 256.0,
+            "multipleOf": 8.0,
+            "title": "W",
+            "type": "integer"
+          }
+        },
+        "title": "ComfySceneCanvas",
+        "type": "object"
+      },
+      "ComfySceneCompileRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "scene": {
+            "$ref": "#/components/schemas/ComfyScene"
+          }
+        },
+        "required": [
+          "scene"
+        ],
+        "title": "ComfySceneCompileRequest",
+        "type": "object"
+      },
+      "ComfySceneCompileResult": {
+        "properties": {
+          "graph": {
+            "additionalProperties": true,
+            "title": "Graph",
+            "type": "object"
+          },
+          "loras": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Loras",
+            "type": "array"
+          },
+          "outputs": {
+            "additionalProperties": {
+              "enum": [
+                "final",
+                "first_pass"
+              ],
+              "type": "string"
+            },
+            "title": "Outputs",
+            "type": "object"
+          },
+          "pose_png_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pose Png Sha256"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "graph",
+          "pose_png_sha256",
+          "outputs",
+          "loras",
+          "warnings"
+        ],
+        "title": "ComfySceneCompileResult",
+        "type": "object"
+      },
+      "ComfySceneControlNet": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "default": 0.6,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "End",
+            "type": "number"
+          },
+          "model": {
+            "default": "noob_openpose_pre.safetensors",
+            "maxLength": 200,
+            "title": "Model",
+            "type": "string"
+          },
+          "start": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Start",
+            "type": "number"
+          },
+          "strength": {
+            "default": 0.6,
+            "maximum": 2.0,
+            "minimum": 0.0,
+            "title": "Strength",
+            "type": "number"
+          }
+        },
+        "title": "ComfySceneControlNet",
+        "type": "object"
+      },
+      "ComfySceneCoupling": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "default": 0.3,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Base",
+            "type": "number"
+          },
+          "region": {
+            "default": 0.7,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Region",
+            "type": "number"
+          }
+        },
+        "title": "ComfySceneCoupling",
+        "type": "object"
+      },
+      "ComfySceneDraftSave": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Actions",
+            "type": "array"
+          },
+          "base_revision": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Base Revision",
+            "type": "integer"
+          },
+          "scene": {
+            "$ref": "#/components/schemas/ComfyScene"
+          }
+        },
+        "required": [
+          "scene",
+          "base_revision"
+        ],
+        "title": "ComfySceneDraftSave",
+        "type": "object"
+      },
+      "ComfySceneDraftView": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "scene": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComfyScene"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "scene",
+          "revision",
+          "updated_at"
+        ],
+        "title": "ComfySceneDraftView",
+        "type": "object"
+      },
+      "ComfySceneFigure": {
+        "additionalProperties": false,
+        "properties": {
+          "character_preset": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Character Preset"
+          },
+          "extra_negative": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Extra Negative",
+            "type": "string"
+          },
+          "joints": {
+            "items": {
+              "anyOf": [
+                {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxItems": 18,
+            "minItems": 18,
+            "title": "Joints",
+            "type": "array"
+          },
+          "lora_strength": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": -4.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lora Strength"
+          },
+          "prompt": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComfySceneRegion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "joints"
+        ],
+        "title": "ComfySceneFigure",
+        "type": "object"
+      },
+      "ComfySceneRegion": {
+        "additionalProperties": false,
+        "properties": {
+          "h": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 1.0,
+            "title": "H",
+            "type": "number"
+          },
+          "w": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 1.0,
+            "title": "W",
+            "type": "number"
+          },
+          "x": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h"
+        ],
+        "title": "ComfySceneRegion",
+        "type": "object"
+      },
+      "ComfySceneRepaint": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "default": "t4",
+            "enum": [
+              "t4",
+              "regional",
+              "off"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "passes": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Passes",
+            "type": "array"
+          },
+          "regional_lora_scale": {
+            "default": 0.5,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Regional Lora Scale",
+            "type": "number"
+          },
+          "scale": {
+            "default": 1.5,
+            "maximum": 2.0,
+            "minimum": 1.0,
+            "title": "Scale",
+            "type": "number"
+          },
+          "steps": {
+            "default": 20,
+            "maximum": 150.0,
+            "minimum": 1.0,
+            "title": "Steps",
+            "type": "integer"
+          },
+          "upscale_method": {
+            "default": "lanczos",
+            "enum": [
+              "lanczos",
+              "bicubic",
+              "bilinear",
+              "nearest-exact",
+              "area"
+            ],
+            "title": "Upscale Method",
+            "type": "string"
+          }
+        },
+        "title": "ComfySceneRepaint",
+        "type": "object"
+      },
+      "ComfySceneRunCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "scene": {
+            "$ref": "#/components/schemas/ComfyScene"
+          },
+          "server_id": {
+            "format": "uuid",
+            "title": "Server Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "server_id",
+          "scene"
+        ],
+        "title": "ComfySceneRunCreate",
+        "type": "object"
+      },
+      "ComfySceneSampler": {
+        "additionalProperties": false,
+        "properties": {
+          "cfg": {
+            "default": 5.0,
+            "maximum": 30.0,
+            "minimum": 0.0,
+            "title": "Cfg",
+            "type": "number"
+          },
+          "checkpoint": {
+            "default": "NoobAI-XL-v1.1.safetensors",
+            "maxLength": 200,
+            "title": "Checkpoint",
+            "type": "string"
+          },
+          "name": {
+            "default": "euler_ancestral",
+            "maxLength": 64,
+            "title": "Name",
+            "type": "string"
+          },
+          "scheduler": {
+            "default": "normal",
+            "maxLength": 64,
+            "title": "Scheduler",
+            "type": "string"
+          },
+          "steps": {
+            "default": 28,
+            "maximum": 150.0,
+            "minimum": 1.0,
+            "title": "Steps",
+            "type": "integer"
+          }
+        },
+        "title": "ComfySceneSampler",
+        "type": "object"
+      },
+      "ComfySceneSeeds": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "default": "random",
+            "enum": [
+              "random",
+              "fixed",
+              "increment"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "maximum": 1.8446744073709552e+19,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "title": "ComfySceneSeeds",
+        "type": "object"
+      },
+      "ComfySceneStyle": {
+        "additionalProperties": false,
+        "properties": {
+          "lora": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "aoqistyle.safetensors",
+            "title": "Lora"
+          },
+          "strength": {
+            "default": 1.0,
+            "maximum": 4.0,
+            "minimum": -4.0,
+            "title": "Strength",
+            "type": "number"
+          },
+          "trigger": {
+            "default": "aoqistyle",
+            "maxLength": 200,
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "title": "ComfySceneStyle",
         "type": "object"
       },
       "ComfyServerCreate": {
@@ -9736,6 +10887,589 @@
         "summary": "Workflow Revision Get"
       }
     },
+    "/api/comfy/character-presets": {
+      "get": {
+        "operationId": "comfy_character_presets_api_comfy_character_presets_get",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyCharacterPresetList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Character Presets"
+      },
+      "post": {
+        "operationId": "comfy_character_create_api_comfy_character_presets_post",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComfyCharacterPresetCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyCharacterPresetView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Character Create"
+      }
+    },
+    "/api/comfy/character-presets/{preset_id}": {
+      "delete": {
+        "operationId": "comfy_character_delete_api_comfy_character_presets__preset_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Character Delete"
+      },
+      "get": {
+        "operationId": "comfy_character_get_api_comfy_character_presets__preset_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyCharacterPresetView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Character Get"
+      },
+      "put": {
+        "operationId": "comfy_character_update_api_comfy_character_presets__preset_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComfyCharacterPresetCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyCharacterPresetView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Character Update"
+      }
+    },
+    "/api/comfy/connect": {
+      "post": {
+        "operationId": "comfy_connect_api_comfy_connect_post",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComfyConnectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyConnectResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "summary": "Comfy Connect"
+      }
+    },
     "/api/comfy/images/{image_id}": {
       "delete": {
         "operationId": "comfy_image_delete_api_comfy_images__image_id__delete",
@@ -10227,6 +11961,463 @@
           }
         },
         "summary": "Comfy Lora Delete"
+      }
+    },
+    "/api/comfy/pose-presets": {
+      "get": {
+        "operationId": "comfy_pose_presets_api_comfy_pose_presets_get",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyPosePresetList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Pose Presets"
+      },
+      "post": {
+        "operationId": "comfy_pose_create_api_comfy_pose_presets_post",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComfyPosePresetCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyPosePresetView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Pose Create"
+      }
+    },
+    "/api/comfy/pose-presets/{preset_id}": {
+      "delete": {
+        "operationId": "comfy_pose_delete_api_comfy_pose_presets__preset_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Pose Delete"
+      },
+      "get": {
+        "operationId": "comfy_pose_get_api_comfy_pose_presets__preset_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyPosePresetView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Pose Get"
+      },
+      "put": {
+        "operationId": "comfy_pose_update_api_comfy_pose_presets__preset_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComfyPosePresetCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyPosePresetView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Pose Update"
       }
     },
     "/api/comfy/profile-presets": {
@@ -11425,6 +13616,450 @@
           }
         },
         "summary": "Comfy Run Stop"
+      }
+    },
+    "/api/comfy/scene-draft": {
+      "get": {
+        "operationId": "comfy_scene_draft_get_api_comfy_scene_draft_get",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfySceneDraftView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Scene Draft Get"
+      },
+      "put": {
+        "operationId": "comfy_scene_draft_put_api_comfy_scene_draft_put",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComfySceneDraftSave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfySceneDraftView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "comfy_scene_draft_conflict: the body adds `current`, the server ComfySceneDraftView"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Scene Draft Put"
+      }
+    },
+    "/api/comfy/scene-runs": {
+      "post": {
+        "operationId": "comfy_scene_run_create_api_comfy_scene_runs_post",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComfySceneRunCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyRunDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Scene Run Create"
+      }
+    },
+    "/api/comfy/scenes/compile": {
+      "post": {
+        "operationId": "comfy_scene_compile_api_comfy_scenes_compile_post",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComfySceneCompileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfySceneCompileResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Scene Compile"
+      }
+    },
+    "/api/comfy/scenes/pose-image": {
+      "post": {
+        "operationId": "comfy_scene_pose_image_api_comfy_scenes_pose_image_post",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComfySceneCompileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {}
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Scene Pose Image"
       }
     },
     "/api/comfy/servers": {

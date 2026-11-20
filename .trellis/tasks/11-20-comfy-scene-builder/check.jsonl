@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "backend verification gate"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "new migration and backup rules"}
+{"file": ".trellis/spec/backend/api-contract.md", "reason": "OpenAPI snapshot and browser boundary"}
+{"file": ".trellis/spec/backend/remote-comfyui-contract.md", "reason": "existing ComfyUI servers/runs/provisioning contract to extend"}
+{"file": ".trellis/spec/backend/durable-experiment-contract.md", "reason": "run lifecycle and no-resubmit recovery"}
+{"file": ".trellis/spec/frontend/workspace-contract.md", "reason": "auth state and same-origin paths"}

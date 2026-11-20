@@ -1,0 +1,343 @@
+"""Scene compiler parity with the verified ComfyUI graphs, pose rendering and prompt rules.
+
+Fixtures in ``fixtures/comfy_scene`` are the real API graphs of the accepted 11-19/11-20
+test pages (assistant-authored prompts, no private data). Pose parity is checked against
+a port of the reference pose script; all images are synthetic skeletons.
+"""
+
+import hashlib
+import io
+import json
+import math
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageChops, ImageDraw
+from pydantic import ValidationError
+
+from novelai_api.comfy.presets import SEED_CHARACTERS, builtin_poses
+from novelai_api.comfy.scene import (
+    COLORS,
+    LIMBS,
+    CharacterPreset,
+    ComfyScene,
+    ComfySceneCanvas,
+    SceneError,
+    auto_region,
+    base_text,
+    compile_scene,
+    figure_negatives,
+    render_pose,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures" / "comfy_scene"
+HEILONG, BAILONG, MIYA = (f"00000000-0000-4000-8000-00000000000{i}" for i in (1, 2, 3))
+PRESETS = {preset_id: CharacterPreset(id=preset_id, **seed.model_dump())
+           for preset_id, seed in zip((HEILONG, BAILONG, MIYA), SEED_CHARACTERS, strict=True)}
+NEGATIVE = (
+    "worst quality, old, early, low quality, lowres, signature, username, bad id, bad hands, "
+    "mutated hands, extra arms, extra legs, fused bodies, multiple views, {n}girls, 1boy, "
+    "male focus, multicolored hair, two-tone hair, heterochromia, solo"
+)
+SEED = 759611912105699
+POSES = {pose.key: pose for pose in builtin_poses()}
+
+
+def _is_link(value) -> bool:
+    return isinstance(value, list) and len(value) == 2 and isinstance(value[0], str) \
+        and isinstance(value[1], int)
+
+
+def canonical(graph: dict) -> list[str]:
+    """Node multiset reachable from SaveImage, with links replaced by upstream signatures.
+
+    Node ids, titles, SaveImage prefixes and the pose file name are not semantic.
+    """
+    memo: dict[str, str] = {}
+
+    def signature(node_id: str) -> str:
+        if node_id not in memo:
+            node = graph[node_id]
+            inputs = {}
+            for name, value in node["inputs"].items():
+                inputs[name] = ["link", signature(value[0]), value[1]] if _is_link(value) \
+                    else value
+            if node["class_type"] == "SaveImage":
+                inputs.pop("filename_prefix", None)
+            if node["class_type"] == "LoadImage":
+                inputs["image"] = "<pose>"
+            text = json.dumps([node["class_type"], inputs], sort_keys=True, ensure_ascii=False)
+            memo[node_id] = node["class_type"] + ":" + hashlib.sha256(text.encode()).hexdigest()
+        return memo[node_id]
+
+    live: set[str] = set()
+    pending = [node_id for node_id, node in graph.items() if node["class_type"] == "SaveImage"]
+    while pending:
+        node_id = pending.pop()
+        if node_id not in live:
+            live.add(node_id)
+            pending.extend(v[0] for v in graph[node_id]["inputs"].values() if _is_link(v))
+    return sorted(signature(node_id) for node_id in live)
+
+
+def scene_from_pose(key: str, characters: list[str | None], **overrides) -> ComfyScene:
+    pose = POSES[key]
+    figures = []
+    for figure, preset_id in zip(pose.figures, characters, strict=True):
+        features = PRESETS[preset_id].positive + ", " if preset_id else ""
+        figures.append({"joints": figure.joints, "region": figure.region.model_dump(),
+                        "character_preset": preset_id,
+                        "prompt": f"1girl, {features}{figure.action}"})
+    body = {"canvas": {"w": pose.aspect_w, "h": pose.aspect_h, "line_width": pose.line_width},
+            "base_prompt": pose.base_prompt, "figures": figures,
+            "negative": NEGATIVE.format(n=len(figures) + 1), **overrides}
+    return ComfyScene.model_validate(body)
+
+
+def fixture(name: str) -> dict:
+    return json.loads((FIXTURES / name).read_text())
+
+
+def test_duo_t4_matches_verified_graph() -> None:
+    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG])
+    compiled = compile_scene(scene, PRESETS, SEED)
+    expected = fixture("verified_duo_t4.json")
+    assert canonical(compiled.graph) == canonical(expected)
+    texts = {n["inputs"]["text"] for n in compiled.graph.values() if "text" in n["inputs"]}
+    assert texts == {n["inputs"]["text"] for n in expected.values() if "text" in n["inputs"]}
+    assert compiled.outputs == {"9": "final"} and compiled.seed_node == "3"
+    assert compiled.graph["141"]["inputs"]["image"] == f"{compiled.pose_sha256}.png"
+    assert compiled.pose_sha256 == hashlib.sha256(compiled.pose_png).hexdigest()
+    assert compiled.loras == ["aoqistyle.safetensors", "aoqiheilong_v2.safetensors",
+                              "aoqibailong_v2.safetensors"]
+
+
+def test_duo_regional_repaint_matches_verified_graph() -> None:
+    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG],
+                            repaint={"mode": "regional"})
+    compiled = compile_scene(scene, PRESETS, SEED)
+    # The verified job also carried the unused T4 prompt nodes 61/62; ComfyUI only runs
+    # nodes reachable from outputs, which is what the canonical form compares.
+    assert canonical(compiled.graph) == canonical(fixture("verified_duo_regional_repaint.json"))
+    loras = [n["inputs"]["strength_model"] for n in compiled.graph.values()
+             if n["class_type"] == "LoraLoaderModelOnly"]
+    assert sorted(loras) == [0.35, 0.35, 0.7, 0.7]
+
+
+def test_trio_t4_matches_verified_graph() -> None:
+    scene = scene_from_pose("close-trio", [HEILONG, MIYA, BAILONG])
+    expected = fixture("verified_trio_t4.json")
+    # Known slip in the verified job: its repaint negative still said "3girls" while the
+    # first pass said "4girls". The compiler uses one scene negative for both.
+    assert expected["62"]["inputs"]["text"] == expected["7"]["inputs"]["text"].replace(
+        "4girls", "3girls")
+    expected["62"]["inputs"]["text"] = expected["7"]["inputs"]["text"]
+    compiled = compile_scene(scene, PRESETS, SEED)
+    assert canonical(compiled.graph) == canonical(expected)
+    assert "blonde hair girl in middle" in compiled.graph["6"]["inputs"]["text"]
+
+
+def test_single_figure_is_comparable_to_verified_single_t4() -> None:
+    expected = fixture("verified_single_t4.json")
+    miya = CharacterPreset(id=MIYA, name="Miya", lora_name="aoqimiya_v2.safetensors",
+                           trigger="aoqimiya", strength=1.0, positive="", negative="")
+    pose = POSES["single-stand"]
+    scene = ComfyScene.model_validate({
+        "canvas": {"w": 832, "h": 1216}, "base_prompt": "simple background",
+        "negative": expected["7"]["inputs"]["text"],
+        "figures": [{"joints": pose.figures[0].joints, "character_preset": MIYA,
+                     "prompt": "1girl, solo, mature female, blonde hair, curly hair, "
+                               "hair between eyes, green eyes, white sweater, white thighhighs, "
+                               "upper body, looking at viewer, smile"}],
+    })
+    graph = compile_scene(scene, {MIYA: miya}, 1083086788469425).graph
+    # Same prompts, negative, sampler and T4 chain as the verified single job ...
+    assert graph["6"]["inputs"]["text"] == expected["6"]["inputs"]["text"]
+    assert graph["61"]["inputs"]["text"] == expected["13"]["inputs"]["text"]
+    assert graph["62"]["inputs"]["text"] == expected["14"]["inputs"]["text"]
+    samplers = sorted((n["inputs"]["seed"], n["inputs"]["steps"], n["inputs"]["denoise"])
+                      for n in graph.values() if n["class_type"] == "KSampler")
+    assert samplers == sorted((n["inputs"]["seed"], n["inputs"]["steps"], n["inputs"]["denoise"])
+                              for n in expected.values() if n["class_type"] == "KSampler")
+    # ... but the character LoRA is model-only (consistent with multi-figure scenes), there is
+    # no regional coupling, and the skeleton drives an OpenPose ControlNet.
+    char = [n for n in graph.values() if n["class_type"] == "LoraLoaderModelOnly"]
+    assert [(n["inputs"]["lora_name"], n["inputs"]["strength_model"]) for n in char] == [
+        ("aoqimiya_v2.safetensors", 1.0)]
+    classes = {n["class_type"] for n in graph.values()}
+    assert "AttentionCouplePPM" not in classes and "ControlNetApplyAdvanced" in classes
+
+
+def test_zero_figures_off_and_keep_first_pass_variants() -> None:
+    plain = compile_scene(ComfyScene(base_prompt="scenery", repaint={"mode": "off"}), {}, 5)
+    classes = sorted(n["class_type"] for n in plain.graph.values())
+    assert classes == ["CLIPTextEncode", "CLIPTextEncode", "CheckpointLoaderSimple",
+                       "EmptyLatentImage", "KSampler", "LoraLoader", "SaveImage", "VAEDecode"]
+    assert plain.pose_png is None and plain.graph["3"]["inputs"]["seed"] == 5
+    assert plain.graph["8"]["inputs"]["samples"] == ["3", 0]
+
+    scene = scene_from_pose("close-duo-stand", [HEILONG, None], keep_first_pass=True,
+                            style={"lora": None, "trigger": ""},
+                            repaint={"passes": [0.5, 0.4], "scale": 1.25})
+    compiled = compile_scene(scene, PRESETS, 1)
+    graph = compiled.graph
+    assert compiled.outputs == {"9": "final", "81": "first_pass"}
+    assert graph["81"]["inputs"]["images"] == ["80", 0]
+    assert graph["82"]["inputs"]["scale_by"] == 1.25
+    assert [graph[k]["inputs"]["denoise"] for k in ("88", "89")] == [0.5, 0.4]
+    assert graph["88"]["inputs"]["model"] == ["4", 0]  # no style LoRA: plain checkpoint
+    loras = [n for n in graph.values() if n["class_type"] == "LoraLoaderModelOnly"]
+    assert len(loras) == 1  # the second figure has no LoRA ...
+    second = graph["1102"]["inputs"]["text"]
+    assert second.startswith("masterpiece") and "aoqi" not in second  # ... and no trigger
+    assert not graph["6"]["inputs"]["text"].startswith(",")
+
+
+def test_many_figures_get_unique_nodes_and_warning() -> None:
+    joints = POSES["single-stand"].figures[0].joints
+    figures = []
+    for index in range(5):
+        shifted = [((j[0] - 0.5) / 3 + (index + 0.5) / 5, j[1]) if j else None for j in joints]
+        figures.append({"joints": shifted, "character_preset": HEILONG, "prompt": "1girl"})
+    compiled = compile_scene(ComfyScene(figures=figures, repaint={"mode": "regional"}),
+                             PRESETS, 1)
+    couple = compiled.graph["50"]["inputs"]
+    assert [k for k in couple if k.startswith("cond_")] == [f"cond_{i}" for i in range(1, 6)]
+    assert len(compiled.graph["114"]["inputs"]) == 3 + 10
+    assert compiled.warnings and compiled.loras == ["aoqistyle.safetensors",
+                                                    "aoqiheilong_v2.safetensors"]
+
+
+def test_cross_negatives_exclude_shared_tags_and_follow_toggle() -> None:
+    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG], cross_negatives=True)
+    negatives = figure_negatives(scene, PRESETS, 0)
+    assert "brown hair" in negatives and "white gloves" in negatives
+    shared = {"very long hair", "dragon horns", "huge breasts", "frilled leotard", "leg ribbon",
+              "single thighhigh"}
+    assert shared.isdisjoint(negatives)
+    assert len(negatives) == len(set(negatives))
+    assert negatives[:12] == [tag.strip() for tag in PRESETS[HEILONG].negative.split(",")]
+    off = scene_from_pose("close-duo-stand", [HEILONG, BAILONG])
+    assert "white gloves" not in figure_negatives(off, PRESETS, 0)
+    extra = off.model_copy(update={"figures": [
+        off.figures[0].model_copy(update={"extra_negative": "hat, (cat ears:-0.5), white hair"}),
+        off.figures[1]]})
+    tags = figure_negatives(extra, PRESETS, 0)
+    assert "hat" in tags and "(cat ears:-0.5)" in tags and "white hair" not in tags
+    text = compile_scene(extra, PRESETS, 1).graph["1101"]["inputs"]["text"]
+    assert "(hat:-1.0)" in text and "(cat ears:-0.5)" in text
+
+
+def test_position_hints_placement_placeholder_and_vertical_skip() -> None:
+    scene = scene_from_pose("close-duo-stand", [BAILONG, HEILONG])
+    assert ("side-by-side, brown hair girl on left, white hair girl on right, standing"
+            in base_text(scene, PRESETS))
+    manual = scene.model_copy(update={"base_prompt": "{positions}, 2girls, park"})
+    assert base_text(manual, PRESETS).endswith(
+        "highres, brown hair girl on left, white hair girl on right, 2girls, park")
+    assert "{positions}" not in base_text(manual.model_copy(update={"position_hints": False}),
+                                          PRESETS)
+    off = scene.model_copy(update={"position_hints": False})
+    assert "on left" not in base_text(off, PRESETS)
+    stacked = scene_from_pose("vertical-shoulder", [HEILONG, BAILONG])
+    assert "on left" not in base_text(stacked, PRESETS)
+
+
+def test_scene_validation_rejects_bad_input() -> None:
+    joints = POSES["single-stand"].figures[0].joints
+    bad = [
+        {"canvas": {"w": 1001, "h": 832}},
+        {"figures": [{"joints": joints[:17]}]},
+        {"figures": [{"joints": [[float("nan"), 0.5]] + joints[1:]}]},
+        {"figures": [{"joints": joints, "region": {"x": 0.8, "y": 0, "w": 0.5, "h": 1}}]},
+        {"style": {"lora": "../x.safetensors"}},
+        {"sampler": {"name": "euler; rm -rf"}},
+        {"sampler": {"checkpoint": "../../etc/passwd"}},
+        {"controlnet": {"start": 0.8, "end": 0.2}},
+        {"repaint": {"passes": []}},
+        {"base_prompt": "line\x00break"},
+        {"unknown": True},
+        {"count": 501},
+    ]
+    for body in bad:
+        with pytest.raises(ValidationError):
+            ComfyScene.model_validate(body)
+    hidden = [None] * 18
+    with pytest.raises(SceneError) as error:
+        compile_scene(ComfyScene(figures=[{"joints": hidden}, {"joints": joints}]), {}, 1)
+    assert error.value.code == "comfy_scene_region_missing"
+    with pytest.raises(SceneError) as error:
+        compile_scene(ComfyScene(figures=[{"joints": joints, "character_preset": HEILONG}]),
+                      {}, 1)
+    assert error.value.code == "comfy_scene_preset_missing"
+
+
+def _reference_close(size, scale, figures) -> Image.Image:
+    """Port of research/pose_close_reference.py (absolute coordinates, dict draw order)."""
+    base = {0: (0, .085), 1: (0, .17), 2: (-.085, .18), 5: (.085, .18), 3: (-.11, .33),
+            6: (.11, .33), 4: (-.12, .47), 7: (.12, .47), 8: (-.055, .50), 11: (.055, .50),
+            9: (-.06, .71), 12: (.06, .71), 10: (-.06, .92), 13: (.06, .92),
+            14: (-.018, .07), 15: (.018, .07), 16: (-.04, .08), 17: (.04, .08)}
+    variants = {"base": base, "wave": {**base, 3: (-.15, .13), 4: (-.13, .01)},
+                "hips": {**base, 3: (-.15, .33), 4: (-.07, .48), 6: (.15, .33), 7: (.07, .48)}}
+    width, height = size
+    image = Image.new("RGB", size)
+    draw = ImageDraw.Draw(image)
+    h, top = height * scale, height * .04
+    for cx, variant in figures:
+        points = {k: (cx * width + x * h, top + y * h) for k, (x, y) in variants[variant].items()}
+        sw = max(4, int(h / 90))
+        for i, (a, b) in enumerate(LIMBS):
+            (x1, y1), (x2, y2) = points[a - 1], points[b - 1]
+            length = math.hypot(x2 - x1, y2 - y1)
+            angle = math.atan2(y2 - y1, x2 - x1)
+            mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+            polygon = [(mx + math.cos(angle) * length / 2 * math.cos(t)
+                        - math.sin(angle) * sw * math.sin(t),
+                        my + math.sin(angle) * length / 2 * math.cos(t)
+                        + math.cos(angle) * sw * math.sin(t))
+                       for t in [j * math.pi / 18 for j in range(36)]]
+            draw.polygon(polygon, fill=tuple(int(c * .6) for c in COLORS[i]))
+        for k, (x, y) in points.items():
+            draw.ellipse([x - sw, y - sw, x + sw, y + sw], fill=COLORS[k])
+    return image
+
+
+@pytest.mark.parametrize(("key", "size", "scale", "figures"), [
+    ("close-duo-stand", (1216, 832), 1.45, [(.34, "base"), (.66, "base")]),
+    ("close-duo-wave-hips", (1216, 832), 1.45, [(.34, "wave"), (.66, "hips")]),
+    ("close-trio", (1536, 768), 1.35, [(.24, "base"), (.5, "hips"), (.76, "wave")]),
+])
+def test_builtin_pose_renders_like_the_reference_script(key, size, scale, figures) -> None:
+    pose = POSES[key]
+    canvas = ComfySceneCanvas(w=pose.aspect_w, h=pose.aspect_h, line_width=pose.line_width)
+    rendered = Image.open(io.BytesIO(render_pose(canvas, [f.joints for f in pose.figures])))
+    reference = _reference_close(size, scale, figures)
+    assert rendered.size == reference.size and rendered.mode == "RGB"
+    assert ImageChops.difference(rendered, reference).getbbox() is None
+
+
+def test_hidden_joints_skip_limbs_and_builtins_are_complete() -> None:
+    assert len(POSES) == 16 and len({pose.id for pose in POSES.values()}) == 16
+    for pose in POSES.values():
+        assert all(figure.region is not None for figure in pose.figures)
+    facehug = POSES["hug-facehug"]
+    assert [sum(j is None for j in f.joints) for f in facehug.figures] == [2, 2]
+    canvas = ComfySceneCanvas(w=512, h=512)
+    only_neck = [None] * 18
+    only_neck[1] = (0.5, 0.5)
+    image = Image.open(io.BytesIO(render_pose(canvas, [only_neck])))
+    assert image.getbbox() == (248, 248, 265, 265)  # one dot of radius 8, no limbs
+    assert image.getpixel((256, 256)) == COLORS[1]
+    assert render_pose(canvas, [only_neck]) == render_pose(canvas, [only_neck])  # deterministic
+
+
+def test_auto_region_pads_body_joints_and_clamps() -> None:
+    joints = POSES["single-stand"].figures[0].joints
+    region = auto_region(joints)
+    xs = [joints[k][0] for k in (0, 1, 2, 5, 8, 9, 11, 12, 14, 15, 16, 17)]
+    ys = [joints[k][1] for k in (0, 1, 2, 5, 8, 9, 11, 12, 14, 15, 16, 17)]
+    assert region.x == round(min(xs) - 0.07, 4) and region.y == round(min(ys) - 0.1, 4)
+    assert region.y + region.h == pytest.approx(min(1.0, max(j[1] for j in (
+        joints[k] for k in (0, 1, 2, 5, 8, 9, 11, 12, 14, 15, 16, 17))) + 0.08), abs=1e-3)
+    assert auto_region([None] * 18) is None

@@ -1,4 +1,5 @@
 import { ApiFailure, errorText, type WorkspaceApi } from './api'
+import type { Joint, Region, Scene } from './scene-geometry'
 
 export interface ComfyKey { id: string; name: string; algorithm: string; fingerprint: string; created_at: number }
 
@@ -57,20 +58,36 @@ export interface ComfyTemplate {
 export type SeedMode = 'random' | 'increment' | 'fixed'
 export type RunStatus = 'running' | 'stopping' | 'completed' | 'stopped' | 'failed'
 export type ItemStatus = 'submitting' | 'running' | 'succeeded' | 'failed' | 'outcome_unknown' | 'stopped'
-export interface ComfyImage { id: string; ordinal: number; index: number; width: number; height: number; content_type: string; url: string; thumbnail_url: string }
+export type ComfyImageRole = 'final' | 'first_pass'
+export interface ComfyImage { id: string; ordinal: number; index: number; width: number; height: number; content_type: string; url: string; thumbnail_url: string; role?: ComfyImageRole }
 export interface ComfyItem {
   ordinal: number; status: ItemStatus; seed: string | null; error_code: string | null; error_message: string | null
   images: ComfyImage[]; started_at: number | null; finished_at: number | null
 }
 export interface ComfyRun {
-  id: string; server_id: string | null; server_name: string; template_id: string; template_name: string; revision: number
+  id: string; source_kind?: 'template' | 'scene'; server_id: string | null; server_name: string
+  /** Null for scene runs; `template_name` then holds the run name. */
+  template_id: string | null; template_name: string; revision: number | null
   values: Record<string, BindingValue>; bindings: ComfyBoundValue[]; count: number; seed_mode: SeedMode; base_seed: string | null
   status: RunStatus; queue_position: number | null; succeeded_count: number; failed_count: number; image_count: number
   phase: string | null; remote_queue_position: number | null; server_error: string | null
   error_code: string | null; error_message: string | null; cover_image_id: string | null
   created_at: number; updated_at: number; finished_at: number | null
 }
-export interface ComfyRunDetail extends ComfyRun { items: ComfyItem[] }
+export interface ComfyRunDetail extends ComfyRun { items: ComfyItem[]; scene?: Record<string, unknown> | null }
+
+export interface ComfyCharacterPresetInput { name: string; lora_name: string | null; trigger: string; strength: number; positive: string; negative: string }
+export interface ComfyCharacterPreset extends ComfyCharacterPresetInput { id: string; created_at: number; updated_at: number }
+export interface ComfyPoseFigure { joints: Joint[]; region: Region | null; action: string }
+export interface ComfyPosePresetInput { name: string; aspect_w: number; aspect_h: number; line_width: number | null; base_prompt: string; figures: ComfyPoseFigure[] }
+export interface ComfyPosePreset extends ComfyPosePresetInput { id: string; key: string | null; builtin: boolean; created_at: number; updated_at: number }
+export interface ComfySceneCompileResult { graph: Record<string, unknown>; pose_png_sha256: string | null; outputs: Record<string, ComfyImageRole>; loras: string[]; warnings: string[] }
+export interface ComfyConnectResult {
+  status: 'needs_confirmation' | 'provisioning'; server: ComfyServer; fingerprint: string | null; auto_trusted: boolean; job: ComfyProvisionJob | null
+}
+/** The owner's in-progress scene (server copy). `actions` are the per-figure pose action texts. */
+export interface ComfySceneDraft { scene: Scene | null; actions: string[]; revision: number; updated_at: number | null }
+export interface ComfySceneDraftSave { scene: Scene; actions: string[]; base_revision: number }
 export interface ComfyRequirementResult { ready: boolean; missing_nodes: string[]; missing_models: string[] }
 
 const json = (value: unknown, method = 'POST'): RequestInit => ({ method, body: JSON.stringify(value) })
@@ -127,6 +144,29 @@ export class ComfyApi {
   deleteRun(id: string) { return this.api.comfy<void>(`/api/comfy/runs/${id}`, { method: 'DELETE' }) }
   deleteImage(id: string) { return this.api.comfy<void>(`/api/comfy/images/${id}`, { method: 'DELETE' }) }
   image(path: string, signal?: AbortSignal) { return this.api.comfyImage(path, signal) }
+
+  connect(command: string, confirmFingerprint: string | null = null) {
+    return this.api.comfy<ComfyConnectResult>('/api/comfy/connect', json({ command, confirm_fingerprint: confirmFingerprint }))
+  }
+
+  // Scene builder ------------------------------------------------------------------------
+  characterPresets() { return this.api.comfy<{ items: ComfyCharacterPreset[] }>('/api/comfy/character-presets').then(page => page.items) }
+  createCharacterPreset(input: ComfyCharacterPresetInput) { return this.api.comfy<ComfyCharacterPreset>('/api/comfy/character-presets', json(input)) }
+  updateCharacterPreset(id: string, input: ComfyCharacterPresetInput) {
+    return this.api.comfy<ComfyCharacterPreset>(`/api/comfy/character-presets/${id}`, json(input, 'PUT'))
+  }
+  deleteCharacterPreset(id: string) { return this.api.comfy<void>(`/api/comfy/character-presets/${id}`, { method: 'DELETE' }) }
+  posePresets() { return this.api.comfy<{ items: ComfyPosePreset[] }>('/api/comfy/pose-presets').then(page => page.items) }
+  createPosePreset(input: ComfyPosePresetInput) { return this.api.comfy<ComfyPosePreset>('/api/comfy/pose-presets', json(input)) }
+  updatePosePreset(id: string, input: ComfyPosePresetInput) { return this.api.comfy<ComfyPosePreset>(`/api/comfy/pose-presets/${id}`, json(input, 'PUT')) }
+  deletePosePreset(id: string) { return this.api.comfy<void>(`/api/comfy/pose-presets/${id}`, { method: 'DELETE' }) }
+  sceneDraft() { return this.api.comfy<ComfySceneDraft>('/api/comfy/scene-draft') }
+  saveSceneDraft(body: ComfySceneDraftSave, keepalive = false) { return this.api.comfySaveSceneDraft<ComfySceneDraft>(body, keepalive) }
+  compileScene(scene: Scene) { return this.api.comfy<ComfySceneCompileResult>('/api/comfy/scenes/compile', json({ scene })) }
+  poseImage(scene: Scene) { return this.api.comfyPoseImage(scene) }
+  createSceneRun(body: { id: string; server_id: string; name: string | null; scene: Scene }) {
+    return this.api.comfy<ComfyRunDetail>('/api/comfy/scene-runs', json(body))
+  }
 }
 
 const MESSAGES: Record<string, string> = {
@@ -162,9 +202,24 @@ const MESSAGES: Record<string, string> = {
   comfy_run_active: '任务仍在进行，请先停止。',
   comfy_image_not_found: '图片不存在或已删除。',
   comfy_lora_not_found: 'LoRA 不存在或已删除。',
+  comfy_ssh_command_invalid: '无法识别这条 ssh 命令，请粘贴形如 ssh -p 26130 root@i-2.gpushare.com 的命令。',
+  comfy_character_not_found: '角色预设不存在或已删除。',
+  comfy_character_name_taken: '角色预设名称已被使用。',
+  comfy_pose_not_found: '姿势预设不存在或已删除。',
+  comfy_pose_name_taken: '姿势预设名称已被使用。',
+  comfy_pose_builtin: '内置姿势不能修改或删除，可另存为自己的预设。',
+  comfy_preset_limit: '预设数量已达上限。',
+  comfy_scene_preset_missing: '有人物使用的角色预设已被删除，请重新选择。',
+  comfy_scene_region_missing: '多人场景中每个人物都需要区域框或至少一个可见关节。',
+  comfy_pose_unavailable: '骨架图丢失，无法继续这次作图。',
+  comfy_scene_draft_too_large: '场景草稿过大，无法保存到服务器。',
+  comfy_scene_draft_conflict: '场景草稿已在其他设备或标签页中修改。',
+  comfy_pose_upload_failed: '骨架图上传到 ComfyUI 失败。',
 }
 
 export function comfyErrorText(error: unknown): string {
+  // The connect parser explains in Chinese which part of the pasted command is wrong.
+  if (error instanceof ApiFailure && error.code === 'comfy_ssh_command_invalid' && /[\u3400-\u9fff]/.test(error.message)) return error.message
   if (error instanceof ApiFailure && MESSAGES[error.code]) return MESSAGES[error.code]
   if (error instanceof ApiFailure && error.code === 'validation_error') return '输入不符合要求，请检查各字段格式。'
   return errorText(error)
@@ -175,6 +230,7 @@ const ITEM_CODES: Record<string, string> = {
   comfy_item_timeout: '超时', comfy_download_failed: '图片下载失败', comfy_invalid_image: '图片格式无效',
   result_storage_unavailable: '本机存储空间不足', outcome_unknown: '结果未知（未重复提交）',
   comfy_requirements_missing: '服务器缺少节点或模型', interrupted: '服务重启中断',
+  comfy_pose_upload_failed: '骨架图上传失败', comfy_pose_unavailable: '骨架图丢失',
   provision_base_failed: '安装 ComfyUI 失败', provision_node_failed: '安装节点失败', provision_model_failed: '下载模型失败',
   provision_start_failed: '启动失败', provision_lora_missing: '本机 LoRA 库缺少所选 LoRA',
   provision_lora_failed: '上传 LoRA 失败', comfy_start_timeout: 'ComfyUI 启动后未就绪', provision_internal_error: '内部错误',

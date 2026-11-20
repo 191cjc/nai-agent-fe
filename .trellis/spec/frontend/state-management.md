@@ -40,7 +40,11 @@ Questions to answer:
 
 <!-- How server data is cached and synchronized -->
 
-(To be filled by the team)
+- Editor drafts that contain prompts are server state, not browser storage: the ComfyUI
+  scene draft (`scene-store.ts`) loads from `/api/comfy/scene-draft`, saves debounced and
+  on pagehide with a revision check (409 -> user picks server or local), and is cleared
+  from memory on logout. See
+  [Remote ComfyUI](../backend/remote-comfyui-contract.md#scene-builder-schema-23-2026-11-20).
 
 ---
 

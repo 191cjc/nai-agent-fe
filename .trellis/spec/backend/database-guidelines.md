@@ -28,7 +28,7 @@ generated image bytes to it.
   directories or change the process-wide umask.
 - Admin migrations run before API readiness. DB schema lives in the ordered SQL
   files under `migrations/`, from `0001_auth.sql` through
-  `0022_dataset_collections.sql`, with `PRAGMA user_version` and transactional scripts.
+  `0023_comfy_scenes.sql`, with `PRAGMA user_version` and transactional scripts.
   Store job parameters, effective
   seed, timestamps and outcome, including optional experiment metadata in
   settings_json. Durable compact run/cursor/seed/Stop state uses the schema3 run table; see
@@ -107,6 +107,14 @@ They hold identifiers, a name and order only; set deletion removes the set's
 member rows in the same transaction. Tests that simulate an older schema must
 drop both tables before lowering `user_version`. See
 [Training-set collections](./dataset-review-contract.md#training-set-collections-schema22).
+
+Schema23 adds owner-scoped `comfy_character_presets`, the `comfy_character_seeds`
+default-offer marker, `comfy_pose_presets` (normalized joints JSON) and the per-owner
+`comfy_scene_drafts` (validated scene JSON, action texts, revision), plus defaulted
+`comfy_runs.source_kind/scene_json/compiled_json/pose_png_sha256` and
+`comfy_images.role` columns; existing rows read as template runs with final images.
+Tests that simulate an older schema must drop the four new tables before lowering
+`user_version`. See [Remote ComfyUI](./remote-comfyui-contract.md#scene-builder-schema-23-2026-11-20).
 
 ## Validation & Error Matrix
 

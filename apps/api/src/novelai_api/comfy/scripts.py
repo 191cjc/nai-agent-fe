@@ -116,7 +116,10 @@ set -euo pipefail
 dir="$1"; name="$2"; url="$3"; ref="$4"; pip_index="$5"; archive="${6:-}"
 log() { printf '[node %s] %s\n' "$name" "$*"; }
 cd "$dir/ComfyUI/custom_nodes"
-if [ -d "$name/.git" ] || [ -f "$name/.nai-installed" ]; then
+if [ -d "$name/.git" ] || [ -f "$name/.nai-installed" ] \
+    || { [ -d "$name" ] && [ -n "$(ls -A "$name" 2>/dev/null)" ]; }; then
+  # Installs publish by an atomic rename, so an existing non-empty directory is
+  # complete (custom images may carry nodes installed by other means).
   log "already installed"
 elif [ -n "$archive" ]; then
   log "downloading source archive"

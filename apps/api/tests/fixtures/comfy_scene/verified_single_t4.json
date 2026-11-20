@@ -1,0 +1,272 @@
+{
+ "4": {
+  "class_type": "CheckpointLoaderSimple",
+  "inputs": {
+   "ckpt_name": "NoobAI-XL-v1.1.safetensors"
+  }
+ },
+ "10": {
+  "class_type": "LoraLoader",
+  "inputs": {
+   "lora_name": "aoqimiya_v2.safetensors",
+   "strength_model": 1.0,
+   "strength_clip": 1.0,
+   "model": [
+    "4",
+    0
+   ],
+   "clip": [
+    "4",
+    1
+   ]
+  }
+ },
+ "11": {
+  "class_type": "LoraLoader",
+  "inputs": {
+   "lora_name": "aoqistyle.safetensors",
+   "strength_model": 1.0,
+   "strength_clip": 1.0,
+   "model": [
+    "10",
+    0
+   ],
+   "clip": [
+    "10",
+    1
+   ]
+  }
+ },
+ "12": {
+  "class_type": "LoraLoader",
+  "inputs": {
+   "lora_name": "aoqistyle.safetensors",
+   "strength_model": 1.0,
+   "strength_clip": 1.0,
+   "model": [
+    "4",
+    0
+   ],
+   "clip": [
+    "4",
+    1
+   ]
+  }
+ },
+ "5": {
+  "class_type": "EmptyLatentImage",
+  "inputs": {
+   "width": 832,
+   "height": 1216,
+   "batch_size": 1
+  }
+ },
+ "6": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "11",
+    1
+   ],
+   "text": "aoqimiya, aoqistyle, masterpiece, best quality, newest, absurdres, highres, 1girl, solo, mature female, blonde hair, curly hair, hair between eyes, green eyes, white sweater, white thighhighs, upper body, looking at viewer, smile, simple background"
+  }
+ },
+ "7": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "11",
+    1
+   ],
+   "text": "worst quality, old, early, low quality, lowres, signature, username, bad id, bad hands, mutated hands, extra arms, extra legs, bad anatomy, multiple views, 2girls, extra digits, fewer digits, fused fingers, extra limbs, missing limb, deformed"
+  }
+ },
+ "13": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "12",
+    1
+   ],
+   "text": "aoqistyle, masterpiece, best quality, newest, absurdres, highres, 1girl, solo, mature female, blonde hair, curly hair, hair between eyes, green eyes, white sweater, white thighhighs, upper body, looking at viewer, smile, simple background"
+  }
+ },
+ "14": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "12",
+    1
+   ],
+   "text": "worst quality, old, early, low quality, lowres, signature, username, bad id, bad hands, mutated hands, extra arms, extra legs, bad anatomy, multiple views, 2girls, extra digits, fewer digits, fused fingers, extra limbs, missing limb, deformed"
+  }
+ },
+ "3": {
+  "class_type": "KSampler",
+  "inputs": {
+   "seed": 1083086788469425,
+   "steps": 28,
+   "cfg": 5.0,
+   "sampler_name": "euler_ancestral",
+   "scheduler": "normal",
+   "denoise": 1.0,
+   "model": [
+    "11",
+    0
+   ],
+   "positive": [
+    "6",
+    0
+   ],
+   "negative": [
+    "7",
+    0
+   ],
+   "latent_image": [
+    "5",
+    0
+   ]
+  }
+ },
+ "80": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "3",
+    0
+   ],
+   "vae": [
+    "4",
+    2
+   ]
+  }
+ },
+ "82": {
+  "class_type": "ImageScaleBy",
+  "inputs": {
+   "image": [
+    "80",
+    0
+   ],
+   "upscale_method": "lanczos",
+   "scale_by": 1.5
+  }
+ },
+ "83": {
+  "class_type": "VAEEncode",
+  "inputs": {
+   "pixels": [
+    "82",
+    0
+   ],
+   "vae": [
+    "4",
+    2
+   ]
+  }
+ },
+ "88": {
+  "class_type": "KSampler",
+  "inputs": {
+   "seed": 1,
+   "steps": 20,
+   "cfg": 5.0,
+   "sampler_name": "euler_ancestral",
+   "scheduler": "normal",
+   "denoise": 0.4,
+   "model": [
+    "12",
+    0
+   ],
+   "positive": [
+    "13",
+    0
+   ],
+   "negative": [
+    "14",
+    0
+   ],
+   "latent_image": [
+    "83",
+    0
+   ]
+  }
+ },
+ "91": {
+  "class_type": "KSampler",
+  "inputs": {
+   "seed": 2,
+   "steps": 20,
+   "cfg": 5.0,
+   "sampler_name": "euler_ancestral",
+   "scheduler": "normal",
+   "denoise": 0.35,
+   "model": [
+    "12",
+    0
+   ],
+   "positive": [
+    "13",
+    0
+   ],
+   "negative": [
+    "14",
+    0
+   ],
+   "latent_image": [
+    "88",
+    0
+   ]
+  }
+ },
+ "92": {
+  "class_type": "KSampler",
+  "inputs": {
+   "seed": 3,
+   "steps": 20,
+   "cfg": 5.0,
+   "sampler_name": "euler_ancestral",
+   "scheduler": "normal",
+   "denoise": 0.3,
+   "model": [
+    "12",
+    0
+   ],
+   "positive": [
+    "13",
+    0
+   ],
+   "negative": [
+    "14",
+    0
+   ],
+   "latent_image": [
+    "91",
+    0
+   ]
+  }
+ },
+ "8": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "92",
+    0
+   ],
+   "vae": [
+    "4",
+    2
+   ]
+  }
+ },
+ "9": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "filename_prefix": "miya_v2_compare_1118/V3_new_v2_T4/img",
+   "images": [
+    "8",
+    0
+   ]
+  }
+ }
+}

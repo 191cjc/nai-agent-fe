@@ -5,16 +5,17 @@ import { Download, Play, Plus, RefreshCw, Server, Square, Trash2, Upload, X } fr
 import {
   MODEL_FOLDERS, comfyErrorText, failureText,
   type ComfyBinding, type ComfyBoundValue, type ComfyCustomNode, type ComfyImage, type ComfyModelFile, type ComfyProfile,
-  type ComfyProfileDefinition, type ComfyRun, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
+  type ComfyProfileDefinition, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
   type ComfyTemplate, type ComfyWorkflow, type BindingValue,
 } from './comfy-api'
 import type { ComfyStore, ComfyTab } from './comfy-store'
+import { ActiveRuns, ProvisionJobView, RUN_STATUS, RunLine, time } from './ComfyShared'
+import { SceneTab } from './SceneBuilder'
+import { normalizeDraft } from './scene-geometry'
+import { SkeletonPreview } from './SkeletonEditor'
 
-const TABS: [ComfyTab, string][] = [['compose', '作图'], ['gallery', '图库'], ['servers', '服务器'], ['workflows', '工作流'], ['profiles', '环境配置']]
-const RUN_STATUS: Record<string, string> = { running: '进行中', stopping: '正在停止', completed: '已完成', stopped: '已停止', failed: '失败' }
+const TABS: [ComfyTab, string][] = [['scene', '场景'], ['compose', '模板作图'], ['gallery', '图库'], ['servers', '服务器'], ['workflows', '工作流'], ['profiles', '环境配置']]
 const ITEM_STATUS: Record<string, string> = { submitting: '提交中', running: '执行中', succeeded: '成功', failed: '失败', outcome_unknown: '结果未知', stopped: '已停止' }
-const PHASES: Record<string, string> = { checking: '检查服务器环境', submitting: '提交中', queued: '远端排队', executing: '生成中', collecting: '下载图片' }
-const time = (value: number | null) => value ? new Date(value * 1000).toLocaleString() : '—'
 const gib = (bytes: number | null) => bytes === null ? '—' : `${(bytes / 1024 ** 3).toFixed(1)} GiB`
 const IMPORT_COMMAND = 'sudo /srv/novelai/current/apps/api/.venv/bin/novelai-admin comfy-import-key /home/ubuntu/.ssh/gpushare_ed25519 --name gpushare --state-dir /var/lib/novelai'
 
@@ -51,7 +52,7 @@ export const ComfyWorkspace = observer(({ store }: { store: ComfyStore }) => {
         {store.error && <p className="alert" role="alert">{store.error}</p>}
         {store.notice && <p className="comfy-notice" role="status">{store.notice}</p>}
         {store.loading && <p className="subtle" role="status">正在读取…</p>}
-        {store.tab === 'compose' ? <ComposeTab store={store} /> : store.tab === 'gallery' ? <GalleryTab store={store} />
+        {store.tab === 'scene' ? <SceneTab store={store} /> : store.tab === 'compose' ? <ComposeTab store={store} /> : store.tab === 'gallery' ? <GalleryTab store={store} />
           : store.tab === 'servers' ? <ServersTab store={store} /> : store.tab === 'workflows' ? <WorkflowsTab store={store} /> : <ProfilesTab store={store} />}
       </div>
     </div>
@@ -104,20 +105,8 @@ const ComposeTab = observer(({ store }: { store: ComfyStore }) => {
       {store.check && (store.check.ready ? <p className="comfy-notice">✓ 服务器已具备所需节点与模型。</p>
         : <p className="alert">缺少：{[...store.check.missing_nodes, ...store.check.missing_models].join('，')}。请在「环境配置」添加后到「服务器」页重新初始化。</p>)}
     </>}
-    {store.activeRuns.length > 0 && <section className="comfy-active"><h3>进行中的任务</h3>{store.activeRuns.map(run => <RunLine key={run.id} store={store} run={run} />)}</section>}
+    <ActiveRuns store={store} />
   </form>
-})
-
-const RunLine = observer(({ store, run }: { store: ComfyStore; run: ComfyRun }) => {
-  const done = run.succeeded_count + run.failed_count
-  return <div className="comfy-run-line">
-    <button className="text-action" type="button" onClick={() => { store.setTab('gallery'); store.selectRun(run.id) }}>{run.template_name}</button>
-    <span>{run.server_name} · {RUN_STATUS[run.status]} · {done}/{run.count}{run.failed_count ? `（失败 ${run.failed_count}）` : ''}</span>
-    <span className="subtle">{run.server_error ? `连接中断：${failureText(run.server_error)}，自动重试中`
-      : run.queue_position ? `排在第 ${run.queue_position + 1} 位` : run.phase ? PHASES[run.phase] ?? run.phase : ''}
-      {run.remote_queue_position ? ` · 远端第 ${run.remote_queue_position} 位` : ''}</span>
-    {run.status === 'running' && <button className="icon-button" type="button" aria-label="停止任务" disabled={store.acting} onClick={() => void store.stopRun(run.id)}><Square size={14} aria-hidden="true" /></button>}
-  </div>
 })
 
 // Gallery ------------------------------------------------------------------------------
@@ -128,7 +117,7 @@ const GalleryTab = observer(({ store }: { store: ComfyStore }) => {
     <aside className="workflow-sidebar" aria-label="作图记录">
       {store.runs.map(item => <button key={item.id} type="button" className={item.id === run?.id ? 'workflow-list-item selected' : 'workflow-list-item'} onClick={() => store.selectRun(item.id)}>
         {item.cover_image_id ? <ComfyImg store={store} className="comfy-cover" alt="" path={`/api/comfy/images/${item.cover_image_id}/thumbnail`} /> : <div className="comfy-cover comfy-img-missing">—</div>}
-        <strong>{item.template_name}</strong><span>{RUN_STATUS[item.status]} · {item.image_count} 张 · {time(item.created_at)}</span></button>)}
+        <strong>{item.source_kind === 'scene' ? '场景 · ' : ''}{item.template_name}</strong><span>{RUN_STATUS[item.status]} · {item.image_count} 张 · {time(item.created_at)}</span></button>)}
       {!store.runs.length && <p className="subtle">还没有作图记录。</p>}
       {store.runsNext !== null && <button className="text-action" type="button" onClick={() => void store.loadRuns(store.runsNext ?? 0)}>加载更多</button>}
     </aside>
@@ -137,24 +126,47 @@ const GalleryTab = observer(({ store }: { store: ComfyStore }) => {
   </div>
 })
 
+const ROLE_LABEL = { final: '终图', first_pass: '第一遍' } as const
+/** Images of one item: first pass before final so each pair reads left to right. */
+const orderedImages = (images: ComfyImage[]) => [...images].sort((a, b) => Number(a.role !== 'first_pass') - Number(b.role !== 'first_pass') || a.index - b.index)
+
 const RunDetailView = observer(({ store, run, onView }: { store: ComfyStore; run: ComfyRunDetail; onView: (image: ComfyImage) => void }) => {
   const prompt = run.bindings.find(binding => binding.role === 'positive')
+  const isScene = run.source_kind === 'scene'
+  const paired = (run.items ?? []).some(item => item.images.some(image => image.role === 'first_pass'))
   return <div className="comfy-run-detail">
     <RunLine store={store} run={run} />
-    <p className="subtle">{run.server_name} · {run.template_name} v{run.revision} · {time(run.created_at)} · 种子：{({ random: '随机', increment: '递增', fixed: '固定' })[run.seed_mode]}</p>
+    <p className="subtle">{run.server_name} · {isScene ? '场景' : `${run.template_name} v${run.revision ?? '—'}`} · {time(run.created_at)} · 种子：{({ random: '随机', increment: '递增', fixed: '固定' })[run.seed_mode]}{run.base_seed ? `（基准 ${run.base_seed}）` : ''}</p>
     {run.error_code && <p className="alert">{failureText(run.error_code)}{run.error_message ? `：${run.error_message}` : ''}</p>}
-    {prompt && <p className="comfy-prompt">{String(run.values[prompt.key] ?? '')}</p>}
+    {isScene && run.scene ? <SceneSummary store={store} scene={run.scene} /> : prompt && <p className="comfy-prompt">{String(run.values[prompt.key] ?? '')}</p>}
     <div className="comfy-actions">
-      <button className="secondary" type="button" onClick={() => store.reuse(run)}>用这些参数再作图</button>
+      {isScene ? <button className="secondary" type="button" disabled={!run.scene} onClick={() => store.openSceneRun(run)}>在编辑器中打开</button>
+        : <button className="secondary" type="button" onClick={() => store.reuse(run)}>用这些参数再作图</button>}
       {run.status === 'running' && <button className="secondary" type="button" disabled={store.acting} onClick={() => void store.stopRun(run.id)}><Square size={14} aria-hidden="true" /> 停止</button>}
       {(run.status !== 'running' && run.status !== 'stopping') && <button className="text-action danger" type="button" disabled={store.acting}
         onClick={() => { if (window.confirm('删除这条记录及其全部图片？此操作不可恢复。')) void store.deleteRun(run.id) }}><Trash2 size={14} aria-hidden="true" /> 删除记录</button>}
     </div>
-    <div className="comfy-grid">{(run.items ?? []).map(item => item.images.length ? item.images.map(image =>
-      <button key={image.id} type="button" className="comfy-tile" onClick={() => onView(image)} title={`第 ${item.ordinal} 张 · 种子 ${item.seed ?? '—'}`}>
-        <ComfyImg store={store} path={image.thumbnail_url} alt={`第 ${item.ordinal} 张`} /><span>#{item.ordinal}{image.index ? `-${image.index + 1}` : ''}</span></button>)
+    {paired && <p className="subtle">每张的「第一遍」（未重绘）与「终图」并排显示。</p>}
+    <div className="comfy-grid">{(run.items ?? []).map(item => item.images.length ? orderedImages(item.images).map(image =>
+      <button key={image.id} type="button" className={`comfy-tile${image.role === 'first_pass' ? ' comfy-tile-first' : ''}`} onClick={() => onView(image)} title={`第 ${item.ordinal} 张 · 种子 ${item.seed ?? '—'}`}>
+        <ComfyImg store={store} path={image.thumbnail_url} alt={`第 ${item.ordinal} 张${paired ? ` ${ROLE_LABEL[image.role ?? 'final']}` : ''}`} />
+        <span>#{item.ordinal}{image.index && !paired ? `-${image.index + 1}` : ''}{paired ? ` · ${ROLE_LABEL[image.role ?? 'final']}` : ''}</span></button>)
       : <div key={item.ordinal} className="comfy-tile comfy-tile-empty"><span>#{item.ordinal} {ITEM_STATUS[item.status]}</span>
         {item.error_code && <small>{failureText(item.error_code)}{item.error_message ? `：${item.error_message}` : ''}</small>}</div>)}</div>
+  </div>
+})
+
+/** Frozen scene of a scene run: skeleton thumbnail, size, figures and their characters. */
+const SceneSummary = observer(({ store, scene }: { store: ComfyStore; scene: Record<string, unknown> }) => {
+  const draft = normalizeDraft(scene)
+  const repaint = { t4: `T4 ×${draft.repaint.scale} · ${draft.repaint.passes.join(' / ')}`, regional: `区域重绘 ×${draft.repaint.scale}`, off: '不修复' }[draft.repaint.mode]
+  return <div className="scene-summary">
+    <SkeletonPreview className="scene-summary-thumb" scene={draft} />
+    <div>
+      <p className="subtle">{draft.canvas.w}×{draft.canvas.h} · {draft.figures.length} 人 · {repaint}{draft.style.lora ? ` · 画风 ${draft.style.lora} ${draft.style.strength}` : ''}</p>
+      {draft.base_prompt && <p className="comfy-prompt">{draft.base_prompt}</p>}
+      {draft.figures.map((figure, index) => <p key={figure.id} className="comfy-prompt"><strong>人物 {index + 1}{figure.character_preset ? ` · ${store.scene.character(figure.character_preset)?.name ?? '角色预设'}` : ''}：</strong>{figure.prompt}</p>)}
+    </div>
   </div>
 })
 
@@ -164,7 +176,7 @@ const ImageViewer = observer(({ store, run, image, onClose }: { store: ComfyStor
   useEffect(() => { let live = true; store.imageUrl(image.url).then(value => { if (live) setUrl(value) }, () => {}); return () => { live = false } }, [store, image.url])
   const extension = image.content_type === 'image/jpeg' ? 'jpg' : image.content_type.split('/')[1]
   return <div className="comfy-viewer" role="dialog" aria-label="查看图片" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
-    <div className="comfy-viewer-bar"><span>#{image.ordinal} · {image.width}×{image.height} · 种子 {item?.seed ?? '—'}</span>
+    <div className="comfy-viewer-bar"><span>#{image.ordinal}{image.role === 'first_pass' ? ' · 第一遍' : ''} · {image.width}×{image.height} · 种子 {item?.seed ?? '—'}</span>
       {url && <a className="text-action" href={url} download={`comfy-${run.id.slice(0, 8)}-${image.ordinal}-${image.index}.${extension}`}><Download size={14} aria-hidden="true" /> 下载原图</a>}
       <button className="text-action danger" type="button" onClick={() => { if (window.confirm('删除这张图片？')) { void store.deleteImage(run.id, image.id); onClose() } }}><Trash2 size={14} aria-hidden="true" /> 删除</button>
       <button className="icon-button" type="button" aria-label="关闭" autoFocus onClick={onClose}><X size={18} aria-hidden="true" /></button></div>
@@ -211,8 +223,6 @@ const ServerCard = observer(({ store, server, onEdit }: { store: ComfyStore; ser
   const [profileId, setProfileId] = useState('')
   const job = store.provisionJobs[server.id]
   const running = job?.status === 'running'
-  const logRef = useRef<HTMLPreElement>(null)
-  useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight }, [job?.log])
   const probe = server.probe
   const selectedProfile = profileId || store.profiles[0]?.id || ''
   return <section className="comfy-card" aria-label={server.name}>
@@ -242,12 +252,7 @@ const ServerCard = observer(({ store, server, onEdit }: { store: ComfyStore; ser
       <button className="secondary" type="button" disabled={store.acting || running} onClick={() => void store.provision(server.id, 'start', null)}>仅启动 ComfyUI</button>
       <button className="text-action" type="button" disabled={store.acting || running || !probe?.comfyui_running} onClick={() => void store.stopComfy(server.id)}>停止 ComfyUI</button>
     </div>}
-    {job && <div className="comfy-job">
-      <div className="comfy-card-head"><span>{job.mode === 'full' ? `初始化 · ${job.profile_name ?? ''}` : '启动'} · {({ running: '进行中', succeeded: '完成', failed: '失败', stopped: '已停止' })[job.status]}{job.step ? ` · ${job.step}` : ''}</span>
-        {job.error_code && <span className="alert-inline">{failureText(job.error_code)}</span>}
-        {running && <button className="text-action" type="button" onClick={() => void store.stopProvision(server.id)}>停止初始化</button>}
-        <span className="subtle">{time(job.created_at)}</span></div>
-      <pre ref={logRef} className="comfy-log">{job.log || '（暂无日志）'}</pre></div>}
+    {job && <ProvisionJobView store={store} serverId={server.id} job={job} />}
   </section>
 })
 

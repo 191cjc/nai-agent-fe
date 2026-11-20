@@ -1,0 +1,590 @@
+import { makeAutoObservable, reaction, runInAction } from 'mobx'
+import type {
+  ComfyApi, ComfyCharacterPreset, ComfyCharacterPresetInput, ComfyPosePreset, ComfyPosePresetInput, ComfyRunDetail,
+  ComfySceneCompileResult, ComfySceneDraft,
+} from './comfy-api'
+import {
+  MAX_FIGURES, applyPosePreset, autoRegion, composePrompt, defaultDraft, dragRegion, freeSlot, mirrorFigure, newFigure,
+  normalizeDraft, refitFigure, restoreJoint, rotateFigure, scaleFigure, toScene, translateFigure,
+  type DraftFigure, type Point, type Scene, type SceneDraft,
+} from './scene-geometry.ts'
+
+export type SceneClient = Pick<ComfyApi, 'characterPresets' | 'createCharacterPreset' | 'updateCharacterPreset' | 'deleteCharacterPreset'
+  | 'posePresets' | 'createPosePreset' | 'updatePosePreset' | 'deletePosePreset' | 'compileScene' | 'poseImage' | 'createSceneRun'
+  | 'sceneDraft' | 'saveSceneDraft'>
+export type DraftStorage = Pick<Storage, 'getItem' | 'removeItem'>
+export type DraftSyncStatus = 'loading' | 'load_error' | 'conflict' | 'saving' | 'error' | 'unsaved' | 'saved'
+export type RegionHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se'
+
+export interface SceneStoreOptions {
+  client: SceneClient
+  errorText: (error: unknown) => string
+  /** Where older builds kept the draft; read once to migrate it to the server, then cleared. */
+  legacyStorage?: DraftStorage | null
+  onRun?: (run: ComfyRunDetail) => void
+  now?: () => number
+  newId?: () => string
+}
+
+/** Pre-server draft location; only read for the one-time migration. */
+export const DRAFT_KEY = 'nai.comfy.scene-draft.v1'
+const HISTORY_LIMIT = 100
+const COALESCE_MS = 1200
+export const SAVE_DELAY_MS = 1000
+const MAX_ACTION = 2000
+
+/** The server draft body for a browser draft: the API scene plus per-figure action texts. */
+function draftPayload(draft: SceneDraft): string {
+  return JSON.stringify({ scene: toScene(draft), actions: draft.figures.map(figure => figure.action.slice(0, MAX_ACTION)) })
+}
+
+function draftFromServer(view: ComfySceneDraft): SceneDraft {
+  if (!view.scene) return defaultDraft()
+  return normalizeDraft({ ...view.scene, figures: view.scene.figures.map((figure, index) => ({ ...figure, action: view.actions[index] ?? '' })) })
+}
+
+/**
+ * The scene builder draft: skeleton editing with undo/redo, figure assignments, settings,
+ * character/pose presets and run submission. The draft lives on the server (one per owner),
+ * saved about a second after edits and when the page is hidden, with revision checks.
+ */
+export class SceneStore {
+  draft: SceneDraft
+  selectedId: string | null = null
+  selectedJoint: number | null = null
+  characters: ComfyCharacterPreset[] = []
+  poses: ComfyPosePreset[] = []
+  acting = false
+  error = ''
+  notice = ''
+  compiled: ComfySceneCompileResult | null = null
+  past: string[] = []
+  future: string[] = []
+  // Server draft sync
+  loaded = false
+  loadingDraft = false
+  saving = false
+  syncError = ''
+  /** The server draft that a save found newer than ours; the user picks which one wins. */
+  conflict: ComfySceneDraft | null = null
+  revision = 0
+  savedPayload = ''
+  private readonly options: SceneStoreOptions
+  private lastKey = ''
+  private lastAt = 0
+  private gesture: { id: string; base: DraftFigure } | null = null
+  private persistence: (() => void) | null = null
+  private epoch = 0
+  private saveAgain = false
+
+  constructor(options: SceneStoreOptions) {
+    this.options = options
+    this.draft = defaultDraft()
+    this.selectedId = this.draft.figures[0]?.id ?? null
+    // Lookups used inside computed values stay plain functions so their reads are tracked.
+    makeAutoObservable<SceneStore, 'options' | 'lastKey' | 'lastAt' | 'gesture' | 'persistence' | 'epoch' | 'saveAgain'>(this,
+      { options: false, lastKey: false, lastAt: false, gesture: false, persistence: false, epoch: false, saveAgain: false,
+        character: false, isPromptAuto: false, poseInput: false },
+      { autoBind: true })
+    const stop = reaction(() => this.payload, () => { void this.save() }, { delay: SAVE_DELAY_MS })
+    // A reload or tab switch right after an edit must not lose it: save when the page is hidden.
+    const flush = () => this.flush()
+    const hidden = () => { if (typeof document !== 'undefined' && document.visibilityState === 'hidden') this.flush() }
+    if (typeof window !== 'undefined') window.addEventListener('pagehide', flush)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', hidden)
+    this.persistence = () => {
+      stop()
+      if (typeof window !== 'undefined') window.removeEventListener('pagehide', flush)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', hidden)
+    }
+  }
+
+  // Derived -------------------------------------------------------------------------------
+  get scene(): Scene { return toScene(this.draft) }
+  get aspect(): number { return this.draft.canvas.w / this.draft.canvas.h }
+  get selectedIndex(): number { return this.draft.figures.findIndex(figure => figure.id === this.selectedId) }
+  get selected(): DraftFigure | null { return this.draft.figures.find(figure => figure.id === this.selectedId) ?? null }
+  get canUndo(): boolean { return this.past.length > 0 }
+  get canRedo(): boolean { return this.future.length > 0 }
+
+  character(id: string | null): ComfyCharacterPreset | undefined {
+    return id ? this.characters.find(item => item.id === id) : undefined
+  }
+
+  /** Figures that load a character LoRA (each one adds a model patch; > 2 is untested). */
+  get characterLoraCount(): number {
+    return this.draft.figures.filter(figure => Boolean(this.character(figure.character_preset)?.lora_name)).length
+  }
+
+  /** Client-side problems shown before a run (the server validates again). */
+  get problems(): string[] {
+    const problems: string[] = []
+    if (this.draft.figures.length > 1 && this.draft.figures.some(figure => !figure.region && !autoRegion(figure.joints))) {
+      problems.push('多人场景中每个人物都需要区域框或至少一个可见关节。')
+    }
+    if (this.draft.figures.some(figure => figure.character_preset && this.characters.length && !this.character(figure.character_preset))) {
+      problems.push('有人物使用的角色预设已不存在，请重新选择。')
+    }
+    return problems
+  }
+
+  get warnings(): string[] {
+    const warnings: string[] = []
+    if (this.characterLoraCount > 2) warnings.push(`使用了 ${this.characterLoraCount} 个角色 LoRA；超过 2 个尚未实测，效果可能不稳定。`)
+    return warnings
+  }
+
+  /** Default run name: the assigned character names, else the server default. */
+  get runName(): string | null {
+    const names = this.draft.figures.map(figure => this.character(figure.character_preset)?.name).filter((name): name is string => Boolean(name))
+    return names.length ? names.join(' + ').slice(0, 80) : null
+  }
+
+  isPromptAuto(figure: DraftFigure): boolean {
+    return !figure.prompt.trim() || figure.prompt === composePrompt(this.character(figure.character_preset), figure.action)
+  }
+
+  // Server draft ----------------------------------------------------------------------------
+  /** The body a save would send (scene + actions); compared with the last saved one. */
+  get payload(): string { return draftPayload(this.draft) }
+
+  get syncStatus(): DraftSyncStatus {
+    if (!this.loaded) return this.syncError && !this.loadingDraft ? 'load_error' : 'loading'
+    if (this.conflict) return 'conflict'
+    if (this.saving) return 'saving'
+    if (this.syncError) return 'error'
+    return this.payload === this.savedPayload ? 'saved' : 'unsaved'
+  }
+
+  private legacyDraft(): SceneDraft | null {
+    try {
+      const text = this.options.legacyStorage?.getItem(DRAFT_KEY)
+      return text ? normalizeDraft(JSON.parse(text)) : null
+    } catch {
+      return null  // corrupt or inaccessible: nothing to migrate
+    }
+  }
+
+  private dropLegacyDraft(): void {
+    try { this.options.legacyStorage?.removeItem(DRAFT_KEY) } catch { /* storage disabled */ }
+  }
+
+  /** Take over a server draft; `undoable` keeps the current draft one undo step away. */
+  private adopt(view: ComfySceneDraft, undoable: boolean): void {
+    const draft = draftFromServer(view)
+    if (undoable) this.checkpoint()
+    else { this.past = []; this.future = [] }
+    this.replace(draft)
+    this.selectedId = draft.figures[0]?.id ?? null
+    this.revision = view.revision
+    this.savedPayload = this.payload
+  }
+
+  /**
+   * Load the owner's server draft (on opening the scene tab). Unsaved local edits are kept;
+   * a newer server draft then surfaces as a conflict. A draft left in local storage by older
+   * builds is uploaded once when the server has none, then removed locally.
+   */
+  async loadDraft(): Promise<void> {
+    if (this.loadingDraft || this.saving || this.conflict) return
+    if (this.loaded && this.payload !== this.savedPayload) return  // the pending save checks the revision
+    const epoch = this.epoch
+    const before = this.payload, startRevision = this.revision
+    this.loadingDraft = true; this.syncError = ''
+    try {
+      let view = await this.options.client.sceneDraft()
+      if (epoch !== this.epoch) return
+      // One-time migration of a pre-server local draft. A draft the server rejects (4xx) is
+      // still opened locally, unsaved, so its content is not lost; its save error shows.
+      let migrated: { draft: SceneDraft; saved: boolean } | null = null
+      const legacy = view.revision === 0 && !this.loaded ? this.legacyDraft() : null
+      if (legacy && this.payload === before) {
+        const body = JSON.parse(draftPayload(legacy)) as { scene: Scene; actions: string[] }
+        try {
+          const result = await this.options.client.saveSceneDraft({ ...body, base_revision: 0 })
+          view = result.draft
+          if (!result.conflict) migrated = { draft: legacy, saved: true }
+        } catch (error) {
+          const status = (error as { status?: unknown }).status
+          if (typeof status !== 'number' || status < 400 || status >= 500 || status === 401) throw error
+          migrated = { draft: legacy, saved: false }
+        }
+        if (epoch !== this.epoch) return
+      }
+      if (view.revision > 0 || migrated) this.dropLegacyDraft()
+      runInAction(() => {
+        const edited = this.payload !== before
+        if (this.loaded && (this.saving || this.revision !== startRevision)) {
+          // A save raced this reload; it carries its own revision check.
+        } else if (edited && view.revision !== this.revision) {
+          this.conflict = view  // edits made while loading meet a different server draft
+        } else if (migrated) {
+          this.replace(migrated.draft); this.past = []; this.future = []
+          this.selectedId = migrated.draft.figures[0]?.id ?? null
+          this.revision = view.revision; this.savedPayload = migrated.saved ? draftPayload(migrated.draft) : ''
+        } else if (!edited && (!this.loaded || view.revision !== this.revision)) {
+          this.adopt(view, this.loaded)
+        }
+        this.loaded = true
+      })
+      if (this.payload !== this.savedPayload) void this.save()
+    } catch (error) {
+      runInAction(() => { if (epoch === this.epoch) this.syncError = this.options.errorText(error) })
+    } finally {
+      runInAction(() => { if (epoch === this.epoch) this.loadingDraft = false })
+    }
+  }
+
+  /** Save the draft when it differs from the last saved one (debounced by the reaction). */
+  async save(keepalive = false): Promise<void> {
+    if (!this.loaded || this.conflict) return
+    if (this.saving) { this.saveAgain = true; return }
+    const body = this.payload
+    if (body === this.savedPayload) return
+    const epoch = this.epoch
+    this.saving = true; this.saveAgain = false
+    try {
+      const value = JSON.parse(body) as { scene: Scene; actions: string[] }
+      const result = await this.options.client.saveSceneDraft({ ...value, base_revision: this.revision }, keepalive)
+      runInAction(() => {
+        if (epoch !== this.epoch) return
+        this.syncError = ''
+        if (result.conflict) { this.conflict = result.draft; return }
+        this.revision = result.draft.revision
+        this.savedPayload = body
+      })
+    } catch (error) {
+      runInAction(() => { if (epoch === this.epoch) { this.syncError = this.options.errorText(error); this.saveAgain = false } })
+    } finally {
+      runInAction(() => { if (epoch === this.epoch) this.saving = false })
+    }
+    if (epoch === this.epoch && this.saveAgain) { this.saveAgain = false; await this.save() }
+  }
+
+  /** Best-effort immediate save that may outlive the page (pagehide, closing, logout). */
+  flush(): void { void this.save(true) }
+
+  /** Conflict choice: replace the local draft with the server one (undoable). */
+  useServerDraft(): void {
+    const view = this.conflict
+    if (!view) return
+    this.conflict = null
+    this.adopt(view, true)
+  }
+
+  /** Conflict choice: keep the local draft and overwrite the server copy. */
+  overwriteServerDraft(): Promise<void> {
+    const view = this.conflict
+    if (!view) return Promise.resolve()
+    this.conflict = null
+    this.revision = view.revision
+    return this.save()
+  }
+
+  dispose(): void { this.persistence?.(); this.persistence = null }
+
+  // History -------------------------------------------------------------------------------
+  /** Record the current draft before a change; repeated edits with the same key coalesce. */
+  checkpoint(key = ''): void {
+    const now = this.options.now?.() ?? Date.now()
+    const coalesce = key !== '' && key === this.lastKey && now - this.lastAt < COALESCE_MS
+    this.lastKey = key; this.lastAt = now
+    if (coalesce) return
+    this.past.push(JSON.stringify(this.draft))
+    if (this.past.length > HISTORY_LIMIT) this.past.splice(0, this.past.length - HISTORY_LIMIT)
+    this.future = []
+  }
+
+  undo(): void {
+    const previous = this.past.pop()
+    if (previous === undefined) return
+    this.future.push(JSON.stringify(this.draft))
+    this.replace(JSON.parse(previous) as SceneDraft)
+  }
+
+  redo(): void {
+    const next = this.future.pop()
+    if (next === undefined) return
+    this.past.push(JSON.stringify(this.draft))
+    this.replace(JSON.parse(next) as SceneDraft)
+  }
+
+  private replace(draft: SceneDraft): void {
+    this.draft = draft
+    this.lastKey = ''; this.gesture = null; this.compiled = null
+    if (!draft.figures.some(figure => figure.id === this.selectedId)) this.selectedId = draft.figures[0]?.id ?? null
+    this.selectedJoint = null
+  }
+
+  /** Generic recorded edit, e.g. `update(d => { d.sampler.steps = 30 }, 'steps')`. */
+  update(recipe: (draft: SceneDraft) => void, key = ''): void {
+    this.checkpoint(key)
+    recipe(this.draft)
+    this.compiled = null
+  }
+
+  updateFigure(id: string, recipe: (figure: DraftFigure) => void, key = ''): void {
+    const figure = this.draft.figures.find(item => item.id === id)
+    if (!figure) return
+    this.checkpoint(key ? `${key}:${id}` : '')
+    recipe(figure)
+    this.compiled = null
+  }
+
+  private setFigure(id: string, next: DraftFigure): void {
+    const index = this.draft.figures.findIndex(item => item.id === id)
+    if (index >= 0) this.draft.figures[index] = next
+    this.compiled = null
+  }
+
+  // Canvas and figures --------------------------------------------------------------------
+  setCanvas(w: number, h: number): void {
+    const from = { w: this.draft.canvas.w, h: this.draft.canvas.h }
+    if (from.w === w && from.h === h) return
+    this.update(draft => {
+      draft.canvas.w = w; draft.canvas.h = h
+      draft.figures = draft.figures.map(figure => refitFigure(figure, from, { w, h }))
+    })
+  }
+
+  select(id: string | null): void { this.selectedId = id; this.selectedJoint = null }
+  selectJoint(index: number | null): void { this.selectedJoint = index }
+
+  addFigure(): void {
+    if (this.draft.figures.length >= MAX_FIGURES) return
+    const figure = newFigure(this.aspect, freeSlot(this.draft.figures))
+    this.update(draft => { draft.figures.push(figure) })
+    this.selectedId = figure.id
+  }
+
+  removeFigure(id: string): void {
+    const index = this.draft.figures.findIndex(figure => figure.id === id)
+    if (index < 0) return
+    this.update(draft => { draft.figures.splice(index, 1) })
+    if (this.selectedId === id) this.selectedId = this.draft.figures[Math.min(index, this.draft.figures.length - 1)]?.id ?? null
+  }
+
+  duplicateFigure(id: string): void {
+    const source = this.draft.figures.find(figure => figure.id === id)
+    if (!source || this.draft.figures.length >= MAX_FIGURES) return
+    const copy = { ...translateFigure(JSON.parse(JSON.stringify(source)) as DraftFigure, 0.08, 0), id: this.newKey() }
+    this.update(draft => { draft.figures.splice(this.draft.figures.indexOf(source) + 1, 0, copy) })
+    this.selectedId = copy.id
+  }
+
+  private newKey(): string { return this.options.newId?.() ?? globalThis.crypto.randomUUID() }
+
+  // Gestures (one undo step per drag) ------------------------------------------------------
+  beginGesture(id: string): void {
+    const figure = this.draft.figures.find(item => item.id === id)
+    if (!figure) return
+    this.checkpoint()
+    this.lastKey = ''
+    this.gesture = { id, base: JSON.parse(JSON.stringify(figure)) as DraftFigure }
+    this.selectedId = id
+  }
+
+  /** Finish a drag; a click that changed nothing leaves no undo step. */
+  endGesture(): void {
+    const gesture = this.gesture
+    this.gesture = null
+    if (!gesture) return
+    const figure = this.draft.figures.find(item => item.id === gesture.id)
+    if (figure && JSON.stringify(figure) === JSON.stringify(gesture.base)) this.past.pop()
+  }
+
+  dragJoint(id: string, joint: number, point: Point): void {
+    const figure = this.draft.figures.find(item => item.id === id)
+    if (!figure) return
+    figure.joints[joint] = [Math.min(1, Math.max(0, point[0])), Math.min(1, Math.max(0, point[1]))]
+    this.selectedJoint = joint
+    this.compiled = null
+  }
+
+  /** Move the whole figure by an offset from where the gesture started. */
+  dragFigure(id: string, dx: number, dy: number): void {
+    if (this.gesture?.id !== id) return
+    this.setFigure(id, translateFigure(this.gesture.base, dx, dy))
+  }
+
+  dragRegion(id: string, handle: RegionHandle, dx: number, dy: number): void {
+    if (this.gesture?.id !== id || !this.gesture.base.region) return
+    this.setFigure(id, { ...this.gesture.base, region: dragRegion(this.gesture.base.region, handle, dx, dy) })
+  }
+
+  // One-shot transforms ---------------------------------------------------------------------
+  private transformSelected(map: (figure: DraftFigure) => DraftFigure): void {
+    const figure = this.selected
+    if (!figure) return
+    this.checkpoint()
+    this.setFigure(figure.id, map(figure))
+  }
+
+  scaleSelected(factor: number): void { this.transformSelected(figure => scaleFigure(figure, factor)) }
+  rotateSelected(degrees: number): void { this.transformSelected(figure => rotateFigure(figure, degrees, this.aspect)) }
+  mirrorSelected(): void { this.transformSelected(figure => mirrorFigure(figure)) }
+
+  toggleJoint(id: string, joint: number): void {
+    const figure = this.draft.figures.find(item => item.id === id)
+    if (!figure) return
+    const next = figure.joints[joint] ? null : restoreJoint(figure.joints, joint, this.aspect)
+    this.updateFigure(id, item => { item.joints[joint] = next })
+  }
+
+  /** Manual regions start from the current automatic box (or the whole canvas). */
+  setRegionManual(id: string, manual: boolean): void {
+    this.updateFigure(id, figure => {
+      figure.region = manual ? { ...(autoRegion(figure.joints) ?? { x: 0, y: 0, w: 1, h: 1 }) } : null
+    })
+  }
+
+  // Assignment ----------------------------------------------------------------------------
+  /** Assign a character (or none). `replacePrompt` decides whether an edited prompt is rewritten. */
+  assignCharacter(id: string, presetId: string | null, replacePrompt: boolean): void {
+    const preset = this.character(presetId)
+    this.updateFigure(id, figure => {
+      const auto = this.isPromptAuto(figure)
+      figure.character_preset = presetId
+      figure.lora_strength = null
+      if (auto || replacePrompt) figure.prompt = composePrompt(preset, figure.action)
+    })
+  }
+
+  // Presets -------------------------------------------------------------------------------
+  private async guarded<T>(action: () => Promise<T>, notice = ''): Promise<T | undefined> {
+    this.acting = true; this.error = ''; this.notice = ''
+    try {
+      const result = await action()
+      runInAction(() => { this.notice = notice })
+      return result
+    } catch (error) {
+      runInAction(() => { this.error = this.options.errorText(error) })
+      return undefined
+    } finally {
+      runInAction(() => { this.acting = false })
+    }
+  }
+
+  clearMessages(): void { this.error = ''; this.notice = '' }
+
+  async loadPresets(): Promise<void> {
+    const [characters, poses] = await Promise.all([this.options.client.characterPresets(), this.options.client.posePresets()])
+    runInAction(() => { this.characters = characters; this.poses = poses })
+  }
+
+  async saveCharacter(input: ComfyCharacterPresetInput, id?: string): Promise<ComfyCharacterPreset | undefined> {
+    const preset = await this.guarded(() => id ? this.options.client.updateCharacterPreset(id, input)
+      : this.options.client.createCharacterPreset(input), '角色预设已保存。')
+    if (preset) runInAction(() => {
+      const index = this.characters.findIndex(item => item.id === preset.id)
+      if (index >= 0) this.characters[index] = preset
+      else this.characters.push(preset)
+    })
+    return preset
+  }
+
+  async deleteCharacter(id: string): Promise<void> {
+    const done = await this.guarded(async () => { await this.options.client.deleteCharacterPreset(id); return true }, '角色预设已删除。')
+    if (!done) return
+    runInAction(() => {
+      this.characters = this.characters.filter(item => item.id !== id)
+      if (this.draft.figures.some(figure => figure.character_preset === id)) {
+        this.update(draft => { for (const figure of draft.figures) if (figure.character_preset === id) { figure.character_preset = null; figure.lora_strength = null } })
+      }
+    })
+  }
+
+  /** The current skeletons as a pose preset body. */
+  poseInput(name: string): ComfyPosePresetInput {
+    const draft = this.draft
+    return {
+      name, aspect_w: draft.canvas.w, aspect_h: draft.canvas.h, line_width: draft.canvas.line_width, base_prompt: draft.base_prompt,
+      figures: draft.figures.map(figure => ({ joints: figure.joints.map(joint => joint ? [joint[0], joint[1]] as Point : null),
+        region: figure.region ? { ...figure.region } : null, action: figure.action })),
+    }
+  }
+
+  async savePose(name: string): Promise<ComfyPosePreset | undefined> {
+    if (!this.draft.figures.length) { this.error = '至少需要一个人物才能保存姿势。'; return undefined }
+    const preset = await this.guarded(() => this.options.client.createPosePreset(this.poseInput(name)), '姿势已保存。')
+    if (preset) runInAction(() => { this.poses.push(preset) })
+    return preset
+  }
+
+  /** Overwrite an own preset with the current skeletons, keeping its name. */
+  async overwritePose(id: string): Promise<void> {
+    const current = this.poses.find(item => item.id === id)
+    if (!current || current.builtin) return
+    await this.replacePose(id, this.poseInput(current.name), '姿势已更新为当前骨架。')
+  }
+
+  async renamePose(id: string, name: string): Promise<void> {
+    const current = this.poses.find(item => item.id === id)
+    if (!current || current.builtin) return
+    const { aspect_w, aspect_h, line_width, base_prompt, figures } = current
+    await this.replacePose(id, { name, aspect_w, aspect_h, line_width, base_prompt, figures }, '已重命名。')
+  }
+
+  private async replacePose(id: string, input: ComfyPosePresetInput, notice: string): Promise<void> {
+    const preset = await this.guarded(() => this.options.client.updatePosePreset(id, input), notice)
+    if (preset) runInAction(() => { this.poses = this.poses.map(item => item.id === id ? preset : item) })
+  }
+
+  async deletePose(id: string): Promise<void> {
+    const done = await this.guarded(async () => { await this.options.client.deletePosePreset(id); return true }, '姿势已删除。')
+    if (done) runInAction(() => { this.poses = this.poses.filter(item => item.id !== id) })
+  }
+
+  loadPose(preset: ComfyPosePreset): void {
+    this.update(draft => { Object.assign(draft, applyPosePreset(draft, preset, this.characters)) })
+    this.selectedId = this.draft.figures[0]?.id ?? null
+    this.selectedJoint = null
+  }
+
+  /** Re-open a frozen run scene in the editor (undoable). */
+  openScene(scene: unknown): void {
+    const draft = normalizeDraft(scene)
+    this.checkpoint()
+    this.replace(draft)
+    this.selectedId = draft.figures[0]?.id ?? null
+  }
+
+  resetDraft(): void {
+    this.checkpoint()
+    this.replace(defaultDraft())
+  }
+
+  // Server actions ------------------------------------------------------------------------
+  async checkWorkflow(): Promise<void> {
+    const result = await this.guarded(() => this.options.client.compileScene(this.scene))
+    if (result) runInAction(() => {
+      this.compiled = result
+      this.notice = result.warnings.length ? '' : `工作流检查通过：${Object.keys(result.graph).length} 个节点，LoRA：${result.loras.join('、') || '无'}。`
+    })
+  }
+
+  poseImage(): Promise<Blob | undefined> {
+    return this.guarded(() => this.options.client.poseImage(this.scene))
+  }
+
+  async run(serverId: string): Promise<ComfyRunDetail | undefined> {
+    if (!serverId || this.acting) return undefined
+    const problems = this.problems
+    if (problems.length) { this.error = problems[0]; return undefined }
+    const body = { id: this.newKey(), server_id: serverId, name: this.runName, scene: this.scene }
+    const run = await this.guarded(() => this.options.client.createSceneRun(body), '已加入队列，可在下方或图库查看进度。')
+    if (run) this.options.onRun?.(run)
+    return run
+  }
+
+  /** Session cleanup: drop server data and the in-memory draft (nothing is kept locally). */
+  reset(): void {
+    this.epoch += 1
+    this.characters = []; this.poses = []; this.compiled = null
+    this.error = ''; this.notice = ''; this.acting = false
+    this.draft = defaultDraft(); this.selectedId = this.draft.figures[0]?.id ?? null; this.selectedJoint = null
+    this.past = []; this.future = []; this.lastKey = ''; this.gesture = null
+    this.loaded = false; this.loadingDraft = false; this.saving = false; this.saveAgain = false
+    this.syncError = ''; this.conflict = null; this.revision = 0; this.savedPayload = ''
+  }
+}

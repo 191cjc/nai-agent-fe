@@ -6,16 +6,18 @@ import {
   type ComfyProvisionJob, type ComfyRequirementResult, type ComfyRun, type ComfyRunDetail, type ComfyServer,
   type ComfyServerInput, type ComfyTemplate, type ComfyTemplateSummary, type SeedMode,
 } from './comfy-api'
+import { SceneStore, type DraftStorage } from './scene-store'
 
-export type ComfyTab = 'compose' | 'gallery' | 'servers' | 'workflows' | 'profiles'
+export type ComfyTab = 'scene' | 'compose' | 'gallery' | 'servers' | 'workflows' | 'profiles'
 const POLL_MS = 2000
 const MAX_CACHED_IMAGES = 200
 const unfinished = (run: { status: string }) => run.status === 'running' || run.status === 'stopping'
+const localDraftStorage = (): DraftStorage | null => { try { return globalThis.localStorage ?? null } catch { return null } }
 
 /** Owns the remote-ComfyUI page. Closing only stops observation; server work continues. */
 export class ComfyStore {
   open = false
-  tab: ComfyTab = 'compose'
+  tab: ComfyTab = 'scene'
   loading = false
   acting = false
   error = ''
@@ -38,6 +40,11 @@ export class ComfyStore {
   count = 1
   seedMode: SeedMode = 'random'
   check: ComfyRequirementResult | null = null
+  // One-line connect
+  connectCommand = ''
+  connectConfirm: { fingerprint: string; server: ComfyServer } | null = null
+  connectServerId = ''
+  readonly scene: SceneStore
   private readonly client: ComfyApi
   private epoch = 0
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -45,8 +52,9 @@ export class ComfyStore {
 
   constructor(api: WorkspaceApi) {
     this.client = new ComfyApi(api)
+    this.scene = new SceneStore({ client: this.client, errorText: comfyErrorText, legacyStorage: localDraftStorage(), onRun: run => this.addRun(run) })
     makeAutoObservable<ComfyStore, 'client' | 'epoch' | 'timer' | 'images'>(this,
-      { client: false, epoch: false, timer: false, images: false }, { autoBind: true })
+      { client: false, epoch: false, timer: false, images: false, scene: false }, { autoBind: true })
   }
 
   get api(): ComfyApi { return this.client }
@@ -57,11 +65,14 @@ export class ComfyStore {
   async show(tab?: ComfyTab): Promise<void> {
     this.open = true
     if (tab) this.tab = tab
+    if (this.tab === 'scene') void this.scene.loadDraft()
     await this.refreshAll()
     this.schedule()
   }
 
   close(): void {
+    // Closing the page (or logging out) saves pending scene edits right away.
+    if (this.open) this.scene.flush()
     this.open = false
     this.epoch += 1
     if (this.timer) clearTimeout(this.timer)
@@ -73,12 +84,17 @@ export class ComfyStore {
     this.keys = []; this.servers = []; this.profiles = []; this.presets = []; this.templates = []
     this.runs = []; this.runsNext = null; this.selectedRun = null; this.provisionJobs = {}
     this.serverId = ''; this.templateId = ''; this.template = null; this.values = {}; this.check = null
+    this.connectCommand = ''; this.connectConfirm = null; this.connectServerId = ''
     this.error = ''; this.notice = ''
+    this.scene.reset()
     for (const url of this.images.values()) URL.revokeObjectURL(url)
     this.images.clear()
   }
 
-  setTab(tab: ComfyTab): void { this.tab = tab; this.error = ''; this.notice = '' }
+  setTab(tab: ComfyTab): void {
+    this.tab = tab; this.error = ''; this.notice = ''; this.scene.clearMessages()
+    if (tab === 'scene' && this.open) void this.scene.loadDraft()
+  }
 
   private schedule(): void {
     if (this.timer) clearTimeout(this.timer)
@@ -131,7 +147,7 @@ export class ComfyStore {
         if (!this.serverId || !servers.some(server => server.id === this.serverId)) this.serverId = servers.find(s => s.status === 'ready')?.id ?? ''
         if (this.templateId && !templates.some(template => template.id === this.templateId)) { this.templateId = ''; this.template = null }
       })
-      await Promise.all([this.loadRuns(0, epoch), ...servers.map(server => this.loadProvision(server.id, epoch))])
+      await Promise.all([this.loadRuns(0, epoch), this.scene.loadPresets(), ...servers.map(server => this.loadProvision(server.id, epoch))])
       if (!this.template && templates[0]) await this.selectTemplate(templates[0].id)
     } catch (error) {
       runInAction(() => { if (epoch === this.epoch) this.error = comfyErrorText(error) })
@@ -172,6 +188,32 @@ export class ComfyStore {
   async probe(id: string): Promise<void> {
     const server = await this.guarded(() => this.client.probe(id), '检测完成。')
     if (server) runInAction(() => this.replaceServer(server))
+  }
+
+  // One-line connect -----------------------------------------------------------------
+  setConnectCommand(value: string): void { this.connectCommand = value; this.connectConfirm = null }
+
+  /** Paste-an-ssh-command connect; a new host key comes back for confirmation first. */
+  async connect(confirm = false): Promise<void> {
+    const command = this.connectCommand.trim()
+    if (!command) return
+    const fingerprint = confirm ? this.connectConfirm?.fingerprint ?? null : null
+    const result = await this.guarded(() => this.client.connect(command, fingerprint))
+    if (!result) return
+    runInAction(() => {
+      this.replaceServer(result.server)
+      this.connectServerId = result.server.id
+      if (result.status === 'needs_confirmation') {
+        this.connectConfirm = result.fingerprint ? { fingerprint: result.fingerprint, server: result.server } : null
+        if (!result.fingerprint) this.error = '未能读取服务器主机密钥，请确认服务器已开机后重试。'
+        return
+      }
+      this.connectConfirm = null
+      if (result.job) this.provisionJobs[result.server.id] = result.job
+      if (result.server.status === 'ready') this.serverId = result.server.id
+      this.notice = `${result.auto_trusted ? '主机密钥与已信任的相同，已自动信任。' : '已连接。'}正在检查并补齐环境、启动 ComfyUI…`
+    })
+    this.schedule()
   }
 
   async stopComfy(id: string): Promise<void> {
@@ -285,9 +327,11 @@ export class ComfyStore {
   setSeedMode(mode: SeedMode): void { this.seedMode = mode }
 
   reuse(run: ComfyRun): void {
+    if (run.source_kind === 'scene' || run.template_id === null) { if ('scene' in run) this.openSceneRun(run as ComfyRunDetail); return }
+    const templateId = run.template_id
     this.tab = 'compose'
     if (run.server_id) this.serverId = run.server_id
-    void this.selectTemplate(run.template_id).then(() => runInAction(() => {
+    void this.selectTemplate(templateId).then(() => runInAction(() => {
       for (const [key, value] of Object.entries(run.values)) if (this.template?.bindings.some(b => b.key === key)) this.values[key] = value
       this.seedMode = run.seed_mode; this.count = run.count
     }))
@@ -304,10 +348,23 @@ export class ComfyStore {
     const body = { id: newId(), server_id: this.serverId, template_id: this.templateId, values: { ...this.values },
       count: this.count, seed_mode: this.seedMode }
     const run = await this.guarded(() => this.client.createRun(body), '已加入队列，可在图库查看进度。')
-    if (run) {
-      runInAction(() => { this.runs = [run, ...this.runs.filter(item => item.id !== run.id)]; this.selectedRun = run })
-      this.schedule()
-    }
+    if (run) this.addRun(run)
+  }
+
+  addRun(run: ComfyRunDetail): void {
+    this.runs = [run, ...this.runs.filter(item => item.id !== run.id)]
+    this.selectedRun = run
+    this.schedule()
+  }
+
+  /** Load a scene run's frozen scene back into the builder. */
+  openSceneRun(run: ComfyRunDetail): void {
+    if (!run.scene) { this.error = '这条记录没有保存场景。'; return }
+    // Tab first: a draft load it starts then sees the opened scene as a local edit.
+    this.setTab('scene')
+    this.scene.openScene(run.scene)
+    if (run.server_id && this.readyServers.some(server => server.id === run.server_id)) this.serverId = run.server_id
+    this.notice = '已在编辑器中打开该场景（可撤销）。'
   }
 
   // Gallery ----------------------------------------------------------------------------

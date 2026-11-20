@@ -1,0 +1,128 @@
+{
+ "shoulder": {
+  "base": "white hair girl below, brown hair girl on top, shoulder carry, sitting on shoulders, carrying, arms up, full body, looking at viewer, smile",
+  "acts": [
+   "standing, carrying, holding another's legs, looking up, smile",
+   "sitting on shoulders, arms up, open mouth, smile, looking at viewer"
+  ],
+  "boxes": [
+   [
+    0.318,
+    0.32,
+    0.363,
+    0.601
+   ],
+   [
+    0.285,
+    0.09,
+    0.431,
+    0.496
+   ]
+  ]
+ },
+ "chair": {
+  "base": "white hair girl sitting in front, brown hair girl standing behind, sitting, chair, standing behind another, hands on another's shoulders, looking at viewer, smile",
+  "acts": [
+   "sitting on chair, hands on own lap, looking at viewer, smile",
+   "standing behind, hands on another's shoulders, looking at viewer, smile"
+  ],
+  "boxes": [
+   [
+    0.272,
+    0.243,
+    0.455,
+    0.694
+   ],
+   [
+    0.272,
+    0,
+    0.455,
+    0.277
+   ]
+  ]
+ },
+ "ledge": {
+  "base": "white hair girl standing below, brown hair girl sitting above, sitting on wall, legs dangling, stone wall, standing, waving, full body, smile",
+  "acts": [
+   "standing, waving, arm up, looking up, smile",
+   "sitting on wall, legs dangling, hands on wall, looking down, smile"
+  ],
+  "boxes": [
+   [
+    0.185,
+    0.366,
+    0.349,
+    0.564
+   ],
+   [
+    0.465,
+    0.045,
+    0.349,
+    0.48
+   ]
+  ]
+ },
+ "lap": {
+  "base": "brown hair girl sitting on lap of white hair girl, sitting on lap, hug from behind, arms around waist, chin on shoulder, sitting, looking at viewer, smile",
+  "acts": [
+   "hugging from behind, arms around waist, chin on another's shoulder, looking at viewer, smile",
+   "sitting on lap, being hugged, hands on own thighs, looking at viewer, smile"
+  ],
+  "boxes": [
+   [
+    0.188,
+    0.132,
+    0.425,
+    0.28
+   ],
+   [
+    0.348,
+    0,
+    0.425,
+    0.629
+   ]
+  ]
+ },
+ "headpat": {
+  "base": "white hair girl standing, brown hair girl kneeling, headpat, seiza, looking up, looking down, full body, smile",
+  "acts": [
+   "standing, headpat, looking down, smile",
+   "seiza, kneeling, being headpatted, looking up, blush, smile"
+  ],
+  "boxes": [
+   [
+    0.238,
+    0.007,
+    0.404,
+    0.706
+   ],
+   [
+    0.378,
+    0.381,
+    0.404,
+    0.599
+   ]
+  ]
+ },
+ "headtohead": {
+  "base": "white hair girl on top upside-down, brown hair girl below, lying, on back, head to head, from above, on bed, smile, looking at viewer",
+  "acts": [
+   "lying, on back, upside-down, from above, hand near own face, smile, looking at viewer",
+   "lying, on back, from above, hand near own face, smile, looking at viewer"
+  ],
+  "boxes": [
+   [
+    0.328,
+    0,
+    0.343,
+    0.533
+   ],
+   [
+    0.328,
+    0.377,
+    0.343,
+    0.548
+   ]
+  ]
+ }
+}

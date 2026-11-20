@@ -124,7 +124,10 @@ def test_profile_validation_presets_and_url_resolution(database: Database) -> No
         login(client, database, "alice")
         presets = client.get("/api/comfy/profile-presets").json()["items"]
         assert [preset["key"] for preset in presets] == [
-            "noobai-eps-1.1", "noobai-eps-vpred", "noobai-multi"]
+            "noobai-eps-1.1", "noobai-eps-vpred", "noobai-multi", "custom-image"]
+        custom = presets[3]["definition"]
+        assert [n["name"] for n in custom["custom_nodes"]] == [
+            "ComfyUI-ppm", "ComfyUI-Impact-Pack"]
         multi = presets[2]["definition"]
         assert [n["name"] for n in multi["custom_nodes"]] == ["ComfyUI-ppm"]
         assert {m["folder"] for m in multi["models"]} == {"checkpoints", "controlnet"}

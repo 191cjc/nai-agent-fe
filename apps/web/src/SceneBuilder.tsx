@@ -1,0 +1,310 @@
+import { useEffect, useState } from 'react'
+import { observer } from 'mobx-react-lite'
+import {
+  Copy, FlipHorizontal2, Image as ImageIcon, Play, Plus, Redo2, RotateCcw, RotateCw, Trash2, Undo2, Users, X, ZoomIn, ZoomOut,
+} from 'lucide-react'
+import type { ComfyStore } from './comfy-store'
+import { ActiveRuns, ProvisionJobView } from './ComfyShared'
+import { CANVAS_PRESETS, JOINT_NAMES, MAX_FIGURES, UPSCALE_METHODS, canvasSize, promptWithAction, type DraftFigure } from './scene-geometry'
+import type { SceneStore } from './scene-store'
+import { CharacterPresetManager, PosePresetDrawer } from './ScenePresets'
+import { SkeletonEditor, figureColor } from './SkeletonEditor'
+
+/** Number input that only commits valid in-range values (optionally only on blur/Enter). */
+function NumberField({ label, value, min, max, step = 1, integer = false, allowEmpty = false, placeholder, commitOnBlur = false, disabled, onChange }: {
+  label: string; value: number | null; min: number; max: number; step?: number; integer?: boolean; allowEmpty?: boolean
+  placeholder?: string; commitOnBlur?: boolean; disabled?: boolean; onChange: (value: number | null) => void
+}) {
+  const [text, setText] = useState<string | null>(null)
+  const shown = text ?? (value === null ? '' : String(value))
+  const parse = (raw: string): number | null | undefined => {
+    if (raw.trim() === '') return allowEmpty ? null : undefined
+    const number = Number(raw)
+    if (!Number.isFinite(number) || number < min || number > max || (integer && !Number.isInteger(number))) return undefined
+    return number
+  }
+  const commit = (raw: string) => { const parsed = parse(raw); if (parsed !== undefined && parsed !== value) onChange(parsed) }
+  return <label className="field"><span>{label}</span>
+    <input type="number" min={min} max={max} step={step} value={shown} placeholder={placeholder} disabled={disabled}
+      aria-invalid={text !== null && parse(text) === undefined ? true : undefined}
+      onFocus={() => setText(shown)}
+      onBlur={event => { if (commitOnBlur) commit(event.target.value); setText(null) }}
+      onKeyDown={event => { if (commitOnBlur && event.key === 'Enter') { event.preventDefault(); commit(event.currentTarget.value) } }}
+      onChange={event => { setText(event.target.value); if (!commitOnBlur) commit(event.target.value) }} /></label>
+}
+
+function Check({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled?: boolean; onChange: (value: boolean) => void }) {
+  return <label className="check-field"><input type="checkbox" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} /><span>{label}</span></label>
+}
+
+const isEditable = (target: EventTarget | null) => target instanceof HTMLElement
+  && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+
+export const SceneTab = observer(({ store }: { store: ComfyStore }) => {
+  const scene = store.scene
+  const [drawer, setDrawer] = useState<'poses' | 'characters' | null>(null)
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || isEditable(event.target)) return
+      const key = event.key.toLowerCase()
+      if (key === 'z' && !event.shiftKey) { event.preventDefault(); scene.undo() }
+      else if ((key === 'z' && event.shiftKey) || key === 'y') { event.preventDefault(); scene.redo() }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [scene])
+  return <div className="scene-builder">
+    <aside className="scene-column scene-left" aria-label="人物">
+      <FiguresPanel scene={scene} />
+      {scene.selected && <FigurePanel key={scene.selected.id} scene={scene} figure={scene.selected} index={scene.selectedIndex} onCharacters={() => setDrawer('characters')} />}
+    </aside>
+    <div className="scene-column scene-centre">
+      {scene.error && <p className="alert" role="alert">{scene.error}</p>}
+      {scene.notice && <p className="comfy-notice" role="status">{scene.notice}</p>}
+      <DraftConflict scene={scene} />
+      <CanvasToolbar scene={scene} drawer={drawer} setDrawer={setDrawer} />
+      {drawer === 'poses' && <PosePresetDrawer scene={scene} onClose={() => setDrawer(null)} />}
+      {drawer === 'characters' && <CharacterPresetManager scene={scene} loras={store.loras.map(item => item.file_name)} onClose={() => setDrawer(null)} />}
+      <SkeletonEditor scene={scene} />
+      <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物；选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>
+      <PosePreview scene={scene} />
+    </div>
+    <aside className="scene-column scene-right" aria-label="服务器与设置">
+      <ConnectBox store={store} />
+      <SceneSettings store={store} scene={scene} />
+    </aside>
+  </div>
+})
+
+// Server draft ----------------------------------------------------------------------------
+const SYNC_TEXT = { loading: '正在加载草稿…', load_error: '草稿加载失败', conflict: '草稿冲突', saving: '保存中…', error: '保存失败', unsaved: '待保存', saved: '已保存' } as const
+
+/** Small saved/saving/error indicator for the server-side draft. */
+const DraftStatus = observer(({ scene }: { scene: SceneStore }) => {
+  const status = scene.syncStatus
+  const failed = status === 'error' || status === 'load_error'
+  return <span className={`scene-draft-status${failed || status === 'conflict' ? ' failed' : ''}`} role="status"
+    title={failed ? scene.syncError : '场景草稿保存在服务器上，其他设备打开时继续编辑'}>
+    {SYNC_TEXT[status]}
+    {failed && <button className="text-action" type="button" onClick={() => void (status === 'error' ? scene.save() : scene.loadDraft())}>重试</button>}
+  </span>
+})
+
+/** A save found a newer server draft (another device or tab): the user decides which wins. */
+const DraftConflict = observer(({ scene }: { scene: SceneStore }) => {
+  const conflict = scene.conflict
+  if (!conflict) return null
+  const when = conflict.updated_at ? new Date(conflict.updated_at * 1000).toLocaleString() : ''
+  return <div className="alert scene-draft-conflict" role="alert">
+    <p>服务器上的场景草稿已在其他设备或标签页中修改{when ? `（${when}）` : ''}。要使用哪一份？</p>
+    <div className="scene-draft-conflict-actions">
+      <button className="secondary" type="button" onClick={scene.useServerDraft}>加载服务器版本（可撤销）</button>
+      <button className="secondary" type="button" onClick={() => void scene.overwriteServerDraft()}>用当前编辑覆盖服务器</button>
+    </div>
+  </div>
+})
+
+// Canvas toolbar --------------------------------------------------------------------------
+const CanvasToolbar = observer(({ scene, drawer, setDrawer }: { scene: SceneStore; drawer: string | null; setDrawer: (value: 'poses' | 'characters' | null) => void }) => {
+  const { w, h } = scene.draft.canvas
+  const preset = CANVAS_PRESETS.find(item => item.w === w && item.h === h)
+  const [custom, setCustom] = useState(false)
+  const showCustom = custom || !preset
+  return <div className="scene-toolbar">
+    <select aria-label="画布尺寸" value={showCustom ? 'custom' : `${w}x${h}`} onChange={event => {
+      if (event.target.value === 'custom') { setCustom(true); return }
+      const [nw, nh] = event.target.value.split('x').map(Number)
+      setCustom(false); scene.setCanvas(nw, nh)
+    }}>{CANVAS_PRESETS.map(item => <option key={item.label} value={`${item.w}x${item.h}`}>{item.label}</option>)}<option value="custom">自定义…</option></select>
+    {showCustom && <div className="scene-custom-size">
+      <NumberField label="宽" value={w} min={256} max={4096} step={8} integer commitOnBlur onChange={value => value !== null && scene.setCanvas(canvasSize(value), h)} />
+      <NumberField label="高" value={h} min={256} max={4096} step={8} integer commitOnBlur onChange={value => value !== null && scene.setCanvas(w, canvasSize(value))} />
+    </div>}
+    <span className="scene-toolbar-gap" />
+    <DraftStatus scene={scene} />
+    <button className="icon-button" type="button" aria-label="撤销" title="撤销 (Ctrl+Z)" disabled={!scene.canUndo} onClick={scene.undo}><Undo2 size={16} aria-hidden="true" /></button>
+    <button className="icon-button" type="button" aria-label="重做" title="重做 (Ctrl+Shift+Z)" disabled={!scene.canRedo} onClick={scene.redo}><Redo2 size={16} aria-hidden="true" /></button>
+    <button className="secondary" type="button" disabled={scene.draft.figures.length >= MAX_FIGURES} onClick={scene.addFigure}><Plus size={14} aria-hidden="true" /> 添加人物</button>
+    <button className={drawer === 'poses' ? 'primary' : 'secondary'} type="button" aria-expanded={drawer === 'poses'} onClick={() => setDrawer(drawer === 'poses' ? null : 'poses')}>姿势预设</button>
+    <button className={drawer === 'characters' ? 'primary' : 'secondary'} type="button" aria-expanded={drawer === 'characters'} onClick={() => setDrawer(drawer === 'characters' ? null : 'characters')}><Users size={14} aria-hidden="true" /> 角色预设</button>
+    {scene.selected && <div className="scene-transform" role="group" aria-label={`调整人物 ${scene.selectedIndex + 1}`}>
+      <span className="subtle">人物 {scene.selectedIndex + 1}</span>
+      <button className="icon-button" type="button" aria-label="缩小" title="缩小 10%" onClick={() => scene.scaleSelected(1 / 1.1)}><ZoomOut size={16} aria-hidden="true" /></button>
+      <button className="icon-button" type="button" aria-label="放大" title="放大 10%" onClick={() => scene.scaleSelected(1.1)}><ZoomIn size={16} aria-hidden="true" /></button>
+      <button className="icon-button" type="button" aria-label="逆时针旋转" title="逆时针 15°" onClick={() => scene.rotateSelected(-15)}><RotateCcw size={16} aria-hidden="true" /></button>
+      <button className="icon-button" type="button" aria-label="顺时针旋转" title="顺时针 15°" onClick={() => scene.rotateSelected(15)}><RotateCw size={16} aria-hidden="true" /></button>
+      <button className="icon-button" type="button" aria-label="水平镜像" title="水平镜像（左右关节互换）" onClick={scene.mirrorSelected}><FlipHorizontal2 size={16} aria-hidden="true" /></button>
+    </div>}
+  </div>
+})
+
+const PosePreview = observer(({ scene }: { scene: SceneStore }) => {
+  const [preview, setPreview] = useState<{ url: string; key: string } | null>(null)
+  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.url) }, [preview])
+  const key = JSON.stringify([scene.draft.canvas, scene.draft.figures.map(figure => figure.joints)])
+  return <div className="scene-pose-preview">
+    <button className="secondary" type="button" disabled={scene.acting} onClick={() => {
+      void scene.poseImage().then(blob => { if (blob) setPreview({ url: URL.createObjectURL(blob), key }) })
+    }}><ImageIcon size={14} aria-hidden="true" /> 预览骨架图</button>
+    {preview && <figure>
+      <figcaption className="subtle">服务器生成的 ControlNet 骨架图（{scene.draft.canvas.w}×{scene.draft.canvas.h}）{preview.key !== key ? ' · 已修改，需重新预览' : ''}
+        <button className="icon-button" type="button" aria-label="关闭骨架图预览" onClick={() => setPreview(null)}><X size={14} aria-hidden="true" /></button></figcaption>
+      <img src={preview.url} alt="ControlNet 骨架图" />
+    </figure>}
+  </div>
+})
+
+// Figures ---------------------------------------------------------------------------------
+const FiguresPanel = observer(({ scene }: { scene: SceneStore }) => <section className="scene-section">
+  <h3>人物（{scene.draft.figures.length}）</h3>
+  {scene.draft.figures.map((figure, index) => <div key={figure.id} className={`scene-figure-row${figure.id === scene.selectedId ? ' selected' : ''}`}>
+    <button type="button" className="scene-figure-select" aria-pressed={figure.id === scene.selectedId} onClick={() => scene.select(figure.id)}>
+      <span className="scene-dot" style={{ background: figureColor(index) }} aria-hidden="true" />
+      <strong>人物 {index + 1}</strong><span>{scene.character(figure.character_preset)?.name ?? (figure.character_preset ? '（预设已删除）' : '无 LoRA')}</span>
+    </button>
+    <button className="icon-button" type="button" aria-label={`复制人物 ${index + 1}`} title="复制" disabled={scene.draft.figures.length >= MAX_FIGURES} onClick={() => scene.duplicateFigure(figure.id)}><Copy size={14} aria-hidden="true" /></button>
+    <button className="icon-button danger" type="button" aria-label={`删除人物 ${index + 1}`} title="删除" onClick={() => scene.removeFigure(figure.id)}><Trash2 size={14} aria-hidden="true" /></button>
+  </div>)}
+  {!scene.draft.figures.length && <p className="subtle">没有人物时按普通文生图作图（不使用骨架）。</p>}
+  {scene.warnings.map(warning => <p key={warning} className="scene-warning">⚠ {warning}</p>)}
+</section>)
+
+const FigurePanel = observer(({ scene, figure, index, onCharacters }: { scene: SceneStore; figure: DraftFigure; index: number; onCharacters: () => void }) => {
+  const preset = scene.character(figure.character_preset)
+  return <section className="scene-section" aria-label={`人物 ${index + 1} 设置`}>
+    <h3><span className="scene-dot" style={{ background: figureColor(index) }} aria-hidden="true" /> 人物 {index + 1}</h3>
+    <label className="field"><span>角色</span><select value={figure.character_preset ?? ''} onChange={event => {
+      const next = event.target.value || null
+      const auto = scene.isPromptAuto(figure)
+      const replace = auto || window.confirm('用所选角色的特征标签替换当前提示词？\n选择“取消”会保留你修改过的提示词，只更换角色。')
+      scene.assignCharacter(figure.id, next, replace)
+    }}>
+      <option value="">无 LoRA</option>
+      {scene.characters.map(item => <option key={item.id} value={item.id}>{item.name}{item.lora_name ? '' : '（无 LoRA）'}</option>)}
+      {figure.character_preset && !preset && <option value={figure.character_preset}>（已删除的预设）</option>}
+    </select></label>
+    <button className="text-action" type="button" onClick={onCharacters}>管理角色预设</button>
+    {preset?.lora_name && <NumberField label={`LoRA 强度（留空＝预设默认 ${preset.strength}）`} value={figure.lora_strength} min={-4} max={4} step={0.05} allowEmpty
+      placeholder={String(preset.strength)} onChange={value => scene.updateFigure(figure.id, item => { item.lora_strength = value }, 'strength')} />}
+    <label className="field"><span>动作（姿势预设带入，会同步到提示词）</span><input value={figure.action} maxLength={2000} onChange={event => {
+      const action = event.target.value
+      scene.updateFigure(figure.id, item => { item.prompt = promptWithAction(item.prompt, preset, item.action, action); item.action = action }, 'action')
+    }} /></label>
+    <label className="field comfy-text-field"><span>提示词（特征 + 动作；触发词自动添加）</span>
+      <textarea rows={5} maxLength={20000} value={figure.prompt} onChange={event => { const value = event.target.value; scene.updateFigure(figure.id, item => { item.prompt = value }, 'prompt') }} /></label>
+    <label className="field comfy-text-field"><span>额外负向（NegPiP 负权重）</span>
+      <textarea rows={2} maxLength={20000} value={figure.extra_negative} onChange={event => { const value = event.target.value; scene.updateFigure(figure.id, item => { item.extra_negative = value }, 'negative') }} /></label>
+    <fieldset className="scene-radio"><legend>区域框</legend>
+      <label><input type="radio" name={`region-${figure.id}`} checked={figure.region === null} onChange={() => scene.setRegionManual(figure.id, false)} /> 自动（随骨架）</label>
+      <label><input type="radio" name={`region-${figure.id}`} checked={figure.region !== null} onChange={() => scene.setRegionManual(figure.id, true)} /> 手动</label>
+    </fieldset>
+    <details className="scene-joints">
+      <summary>关节显示（被遮挡的关节可隐藏）</summary>
+      <div className="scene-joint-grid">{JOINT_NAMES.map((name, jointIndex) => <label key={name} className={`check-field${scene.selectedJoint === jointIndex ? ' active' : ''}`}>
+        <input type="checkbox" checked={figure.joints[jointIndex] !== null} onChange={() => scene.toggleJoint(figure.id, jointIndex)} /><span>{name}</span></label>)}</div>
+    </details>
+  </section>
+})
+
+// Connect and server -----------------------------------------------------------------------
+const ConnectBox = observer(({ store }: { store: ComfyStore }) => {
+  const server = store.servers.find(item => item.id === store.connectServerId)
+  const job = server ? store.provisionJobs[server.id] : null
+  return <section className="scene-section scene-connect" aria-label="连接 GPU 服务器">
+    <h3>连接 GPU 服务器</h3>
+    {!store.keys.length && <p className="subtle">⚠ 还没有导入 SSH 密钥，请先按「服务器」页的说明导入。</p>}
+    <form className="scene-connect-form" onSubmit={event => { event.preventDefault(); void store.connect() }}>
+      <input value={store.connectCommand} maxLength={1000} placeholder="ssh -p 26130 root@i-2.gpushare.com" aria-label="粘贴 ssh 登录命令"
+        onChange={event => store.setConnectCommand(event.target.value)} />
+      <button className="secondary" type="submit" disabled={store.acting || !store.connectCommand.trim()}>连接</button>
+    </form>
+    {store.connectConfirm && <div className="comfy-hostkey">
+      <p>首次连接 {store.connectConfirm.server.host}:{store.connectConfirm.server.port}，请核对主机密钥指纹：<code>{store.connectConfirm.fingerprint}</code></p>
+      <button className="primary" type="button" disabled={store.acting} onClick={() => void store.connect(true)}>信任并连接</button>
+    </div>}
+    {server && <p className="subtle">{server.name} · {server.probe?.comfyui_ready ? 'ComfyUI 就绪' : job?.status === 'running' ? '正在准备…' : server.status === 'ready' ? 'ComfyUI 未就绪' : '待确认主机密钥'}</p>}
+    {server && job && <details className="scene-job" open={job.status !== 'succeeded'}><summary>准备进度</summary><ProvisionJobView store={store} serverId={server.id} job={job} /></details>}
+    <label className="field"><span>作图服务器</span><select value={store.serverId} onChange={event => store.setServer(event.target.value)}>
+      <option value="">选择服务器</option>{store.readyServers.map(item => <option key={item.id} value={item.id}>{item.name}{item.probe?.comfyui_ready ? ' · 就绪' : ''}</option>)}</select></label>
+  </section>
+})
+
+// Settings and run -------------------------------------------------------------------------
+const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: SceneStore }) => {
+  const d = scene.draft
+  const set = scene.update
+  const repaint = d.repaint
+  return <>
+    <section className="scene-section" aria-label="画风与提示词">
+      <h3>画风与提示词</h3>
+      <div className="scene-grid2">
+        <label className="field"><span>画风 LoRA（留空＝不用）</span><input list="scene-style-loras" value={d.style.lora ?? ''} maxLength={160}
+          onChange={event => { const value = event.target.value.trim() || null; set(draft => { draft.style.lora = value }, 'style-lora') }} /></label>
+        <NumberField label="画风强度" value={d.style.strength} min={-4} max={4} step={0.05} onChange={value => set(draft => { draft.style.strength = value ?? 1 }, 'style-strength')} />
+      </div>
+      <datalist id="scene-style-loras">{store.loras.map(item => <option key={item.sha256} value={item.file_name} />)}</datalist>
+      <label className="field"><span>画风触发词</span><input value={d.style.trigger} maxLength={200} onChange={event => { const value = event.target.value; set(draft => { draft.style.trigger = value }, 'trigger') }} /></label>
+      <label className="field comfy-text-field"><span>场景提示词（人数、背景等；可用 {'{positions}'} 指定位置提示插入处）</span>
+        <textarea rows={3} maxLength={20000} value={d.base_prompt} placeholder="2girls, simple background" onChange={event => { const value = event.target.value; set(draft => { draft.base_prompt = value }, 'base') }} /></label>
+      <label className="field comfy-text-field"><span>负向提示词</span>
+        <textarea rows={3} maxLength={20000} value={d.negative} onChange={event => { const value = event.target.value; set(draft => { draft.negative = value }, 'negative') }} /></label>
+      <Check label="自动位置提示（如 white hair girl on left）" checked={d.position_hints} onChange={value => set(draft => { draft.position_hints = value })} />
+      <Check label="交叉负向（其他人物的特征标签作为本人物的负权重）" checked={d.cross_negatives} onChange={value => set(draft => { draft.cross_negatives = value })} />
+    </section>
+    <details className="scene-section">
+      <summary>ControlNet 与采样</summary>
+      <div className="scene-grid2">
+        <NumberField label="骨架强度" value={d.controlnet.strength} min={0} max={2} step={0.05} onChange={value => set(draft => { draft.controlnet.strength = value ?? 0.6 }, 'cn-strength')} />
+        <NumberField label="骨架作用结束" value={d.controlnet.end} min={d.controlnet.start} max={1} step={0.05} onChange={value => set(draft => { draft.controlnet.end = value ?? 0.6 }, 'cn-end')} />
+        <NumberField label="步数" value={d.sampler.steps} min={1} max={150} integer onChange={value => set(draft => { draft.sampler.steps = value ?? 28 }, 'steps')} />
+        <NumberField label="CFG" value={d.sampler.cfg} min={0} max={30} step={0.5} onChange={value => set(draft => { draft.sampler.cfg = value ?? 5 }, 'cfg')} />
+        <label className="field"><span>采样器</span><input value={d.sampler.name} maxLength={64} onChange={event => { const value = event.target.value.trim(); set(draft => { draft.sampler.name = value }, 'sampler') }} /></label>
+        <label className="field"><span>调度器</span><input value={d.sampler.scheduler} maxLength={64} onChange={event => { const value = event.target.value.trim(); set(draft => { draft.sampler.scheduler = value }, 'scheduler') }} /></label>
+      </div>
+      <label className="field"><span>底模</span><input value={d.sampler.checkpoint} maxLength={200} onChange={event => { const value = event.target.value.trim(); set(draft => { draft.sampler.checkpoint = value }, 'checkpoint') }} /></label>
+    </details>
+    <section className="scene-section" aria-label="修复">
+      <h3>修复</h3>
+      <label className="field"><span>修复方式</span><select value={repaint.mode} onChange={event => { const value = event.target.value as typeof repaint.mode; set(draft => { draft.repaint.mode = value }) }}>
+        <option value="t4">T4 画风重绘（放大 + 仅画风多遍）</option><option value="regional">区域重绘（保留减弱的角色 LoRA）</option><option value="off">关闭</option></select></label>
+      {repaint.mode !== 'off' && <>
+        <div className="scene-grid2">
+          <NumberField label="放大倍数" value={repaint.scale} min={1} max={2} step={0.05} onChange={value => set(draft => { draft.repaint.scale = value ?? 1.5 }, 'scale')} />
+          <NumberField label="每遍步数" value={repaint.steps} min={1} max={150} integer onChange={value => set(draft => { draft.repaint.steps = value ?? 20 }, 'repaint-steps')} />
+          <label className="field"><span>放大算法</span><select value={repaint.upscale_method} onChange={event => { const value = event.target.value as typeof repaint.upscale_method; set(draft => { draft.repaint.upscale_method = value }) }}>
+            {UPSCALE_METHODS.map(method => <option key={method}>{method}</option>)}</select></label>
+          {repaint.mode === 'regional' && <NumberField label="角色 LoRA 保留比例" value={repaint.regional_lora_scale} min={0} max={1} step={0.05}
+            onChange={value => set(draft => { draft.repaint.regional_lora_scale = value ?? 0.5 }, 'regional-scale')} />}
+        </div>
+        <div className="scene-passes" role="group" aria-label="重绘遍数（重绘幅度）">
+          <span className="subtle">重绘遍数 · 幅度</span>
+          {repaint.passes.map((denoise, passIndex) => <div key={passIndex} className="scene-pass">
+            <NumberField label={`第 ${passIndex + 1} 遍`} value={denoise} min={0.01} max={1} step={0.05} onChange={value => set(draft => { draft.repaint.passes[passIndex] = value ?? 0.3 }, `pass-${passIndex}`)} />
+            <button className="icon-button" type="button" aria-label={`移除第 ${passIndex + 1} 遍`} disabled={repaint.passes.length <= 1} onClick={() => set(draft => { draft.repaint.passes.splice(passIndex, 1) })}><X size={14} aria-hidden="true" /></button>
+          </div>)}
+          <button className="text-action" type="button" disabled={repaint.passes.length >= 6} onClick={() => set(draft => { draft.repaint.passes.push(draft.repaint.passes.at(-1) ?? 0.3) })}><Plus size={14} aria-hidden="true" /> 添加一遍</button>
+        </div>
+        <Check label="同时保存第一遍（未重绘）图片" checked={d.keep_first_pass} onChange={value => set(draft => { draft.keep_first_pass = value })} />
+      </>}
+    </section>
+    <section className="scene-section" aria-label="作图">
+      <h3>作图</h3>
+      <div className="scene-grid2">
+        <label className="field"><span>种子方式</span><select value={d.seeds.mode} onChange={event => { const value = event.target.value as typeof d.seeds.mode; set(draft => { draft.seeds.mode = value }) }}>
+          <option value="random">每张随机</option><option value="increment">从基准递增</option><option value="fixed">固定</option></select></label>
+        {d.seeds.mode !== 'random' && <NumberField label="种子" value={d.seeds.value} min={0} max={Number.MAX_SAFE_INTEGER} integer allowEmpty placeholder="随机生成"
+          onChange={value => set(draft => { draft.seeds.value = value }, 'seed')} />}
+        <NumberField label="张数" value={d.count} min={1} max={500} integer onChange={value => set(draft => { draft.count = value ?? 1 }, 'count')} />
+      </div>
+      {[...scene.problems, ...scene.warnings].map(text => <p key={text} className="scene-warning">⚠ {text}</p>)}
+      {scene.compiled?.warnings.map(text => <p key={`compiled-${text}`} className="scene-warning">⚠ {text}</p>)}
+      <div className="comfy-actions">
+        <button className="secondary" type="button" disabled={scene.acting} onClick={() => void scene.checkWorkflow()}>检查工作流</button>
+        <button className="primary" type="button" disabled={scene.acting || store.acting || !store.serverId} onClick={() => void scene.run(store.serverId)}><Play size={15} aria-hidden="true" /> 开始作图</button>
+        <button className="text-action danger" type="button" onClick={() => { if (window.confirm('清空场景，恢复全部默认设置？（可撤销）')) scene.resetDraft() }}>恢复默认</button>
+      </div>
+      {!store.serverId && <p className="subtle">先连接或选择一台就绪的服务器。</p>}
+      <ActiveRuns store={store} />
+    </section>
+  </>
+})
