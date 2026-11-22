@@ -266,8 +266,8 @@ def test_scene_run_uploads_pose_seeds_first_pass_and_freezes_scene(
         assert form == {"overwrite": "true", "type": "input"}
         prompts = [prompt for _id, prompt in comfy.submitted]
         assert [p["3"]["inputs"]["seed"] for p in prompts] == [41, 42]
-        assert all([p[k]["inputs"]["seed"] for k in ("88", "89", "90")] == [1, 2, 3]
-                   for p in prompts)
+        assert [[p[k]["inputs"]["seed"] for k in ("88", "89", "90")] for p in prompts] == \
+            [[42, 43, 44], [43, 44, 45]]
         assert all(p["141"]["inputs"]["image"] == name for p in prompts)
         assert prompts[0]["1101"]["inputs"]["text"].startswith("aoqiheilong, ")
         for item in run["items"]:

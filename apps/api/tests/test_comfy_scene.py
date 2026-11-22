@@ -28,6 +28,7 @@ from novelai_api.comfy.scene import (
     compile_scene,
     figure_negatives,
     render_pose,
+    repaint_seed,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "comfy_scene"
@@ -94,14 +95,24 @@ def scene_from_pose(key: str, characters: list[str | None], **overrides) -> Comf
     return ComfyScene.model_validate(body)
 
 
-def fixture(name: str) -> dict:
-    return json.loads((FIXTURES / name).read_text())
+def fixture(name: str, seed: int | None = None) -> dict:
+    """A verified graph; with ``seed``, its repaint passes (verified with the old fixed
+    seeds 1, 2, 3) take the per-image seeds the compiler now derives from ``seed``."""
+    graph = json.loads((FIXTURES / name).read_text())
+    if seed is not None:
+        # Repaint passes are the partial-denoise samplers, numbered by their old seed.
+        for node in graph.values():
+            if node["class_type"] == "KSampler" and node["inputs"]["denoise"] < 1:
+                number = node["inputs"]["seed"] - 1
+                assert 0 <= number < 6
+                node["inputs"]["seed"] = repaint_seed(seed, number)
+    return graph
 
 
 def test_duo_t4_matches_verified_graph() -> None:
     scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG])
     compiled = compile_scene(scene, PRESETS, SEED)
-    expected = fixture("verified_duo_t4.json")
+    expected = fixture("verified_duo_t4.json", SEED)
     assert canonical(compiled.graph) == canonical(expected)
     texts = {n["inputs"]["text"] for n in compiled.graph.values() if "text" in n["inputs"]}
     assert texts == {n["inputs"]["text"] for n in expected.values() if "text" in n["inputs"]}
@@ -118,7 +129,8 @@ def test_duo_regional_repaint_matches_verified_graph() -> None:
     compiled = compile_scene(scene, PRESETS, SEED)
     # The verified job also carried the unused T4 prompt nodes 61/62; ComfyUI only runs
     # nodes reachable from outputs, which is what the canonical form compares.
-    assert canonical(compiled.graph) == canonical(fixture("verified_duo_regional_repaint.json"))
+    expected = fixture("verified_duo_regional_repaint.json", SEED)
+    assert canonical(compiled.graph) == canonical(expected)
     loras = [n["inputs"]["strength_model"] for n in compiled.graph.values()
              if n["class_type"] == "LoraLoaderModelOnly"]
     assert sorted(loras) == [0.35, 0.35, 0.7, 0.7]
@@ -126,7 +138,7 @@ def test_duo_regional_repaint_matches_verified_graph() -> None:
 
 def test_trio_t4_matches_verified_graph() -> None:
     scene = scene_from_pose("close-trio", [HEILONG, MIYA, BAILONG])
-    expected = fixture("verified_trio_t4.json")
+    expected = fixture("verified_trio_t4.json", SEED)
     # Known slip in the verified job: its repaint negative still said "3girls" while the
     # first pass said "4girls". The compiler uses one scene negative for both.
     assert expected["62"]["inputs"]["text"] == expected["7"]["inputs"]["text"].replace(
@@ -138,7 +150,7 @@ def test_trio_t4_matches_verified_graph() -> None:
 
 
 def test_single_figure_is_comparable_to_verified_single_t4() -> None:
-    expected = fixture("verified_single_t4.json")
+    expected = fixture("verified_single_t4.json", 1083086788469425)
     miya = CharacterPreset(id=MIYA, name="Miya", lora_name="aoqimiya_v2.safetensors",
                            trigger="aoqimiya", strength=1.0, positive="", negative="")
     pose = POSES["single-stand"]
@@ -341,3 +353,24 @@ def test_auto_region_pads_body_joints_and_clamps() -> None:
     assert region.y + region.h == pytest.approx(min(1.0, max(j[1] for j in (
         joints[k] for k in (0, 1, 2, 5, 8, 9, 11, 12, 14, 15, 16, 17))) + 0.08), abs=1e-3)
     assert auto_region([None] * 18) is None
+
+
+def test_repaint_seeds_follow_the_image_seed() -> None:
+    from novelai_api.comfy.scene import reseed_repaint
+
+    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG])
+    one = compile_scene(scene, PRESETS, 100).graph
+    two = compile_scene(scene, PRESETS, 200).graph
+    assert [one[k]["inputs"]["seed"] for k in ("88", "89", "90")] == [101, 102, 103]
+    assert [two[k]["inputs"]["seed"] for k in ("88", "89", "90")] == [201, 202, 203]
+    reseed_repaint(one, 2**64 - 1)  # wraps inside ComfyUI's seed range
+    assert [one[k]["inputs"]["seed"] for k in ("88", "89", "90")] == [0, 1, 2]
+
+
+def test_weighted_feature_tags_are_negated_not_kept() -> None:
+    from novelai_api.comfy.scene import _negative_tag
+
+    assert _negative_tag("(center part:1.4)") == "(center part:-1.0)"
+    assert _negative_tag("(blunt bangs:-0.5)") == "(blunt bangs:-0.5)"
+    assert _negative_tag("(forehead)") == "(forehead:-1.0)"
+    assert _negative_tag("forehead") == "(forehead:-1.0)"

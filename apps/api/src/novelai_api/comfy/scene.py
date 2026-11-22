@@ -337,10 +337,19 @@ def _join(*parts: str) -> str:
     return ", ".join(part for part in (p.strip() for p in parts) if part)
 
 
+_WEIGHTED = re.compile(r"^\((.+):\s*([+-]?\d+(?:\.\d+)?)\s*\)$", re.S)
+
+
 def _negative_tag(tag: str) -> str:
     tag = tag.strip()
+    weighted = _WEIGHTED.match(tag)
+    if weighted:
+        if float(weighted.group(2)) < 0:
+            return tag  # already a negative weight chosen by the author
+        # A positively weighted feature (e.g. "(center part:1.4)") must be negated, not kept.
+        return f"({weighted.group(1).strip()}:-1.0)"
     if tag.startswith("(") and tag.endswith(")"):
-        return tag  # already weighted by the author
+        return f"({tag[1:-1].strip()}:-1.0)"  # bare emphasis "(tag)"
     return f"({tag}:-1.0)"
 
 
@@ -558,6 +567,20 @@ def _mask(graph: _Graph, node_id: str, latent: list, region: ComfySceneRegion | 
                      value=_round(value), outer_value=0.0)
 
 
+def repaint_seed(seed: int, number: int) -> int:
+    """Seed of repaint pass ``number``: derived from the image seed so images differ."""
+    return (seed + number + 1) % (SEED_MAX + 1)
+
+
+def reseed_repaint(graph: dict[str, Any], seed: int) -> None:
+    """Re-derive the repaint pass seeds of a compiled graph for one item's seed."""
+    for number in range(6):
+        node = graph.get(str(REPAINT_SAMPLER_BASE + number))
+        if node is None or node.get("class_type") != "KSampler":
+            break
+        node["inputs"]["seed"] = repaint_seed(seed, number)
+
+
 def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
                   seed: int = 0) -> CompiledScene:
     graph = _Graph()
@@ -692,7 +715,8 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
                 r_model = graph.add(R_COUPLE, "AttentionCouplePPM", **couple)
         samples = upscaled
         for number, denoise in enumerate(scene.repaint.passes):
-            samples = _sampler(graph, str(REPAINT_SAMPLER_BASE + number), scene, seed=number + 1,
+            samples = _sampler(graph, str(REPAINT_SAMPLER_BASE + number), scene,
+                               seed=repaint_seed(seed, number),
                                steps=scene.repaint.steps, denoise=denoise, model=r_model,
                                positive=r_positive, negative=r_negative, latent=samples)
         final_samples = samples

@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..db import Database
 from .images import FORMATS, ComfyImageStore, InvalidImage, StorageUnavailable, inspect_image
-from .scene import ComfyScene, SceneError, compile_scene, render_pose
+from .scene import ComfyScene, SceneError, compile_scene, render_pose, reseed_repaint
 from .servers import ComfyFailure, ServerStore, remote_failure
 from .ssh import RemoteConnector, RemoteError
 from .templates import (
@@ -806,8 +806,11 @@ class RunService:
             item_values = dict(values)
             if seed_key is not None and item["seed"] is not None:
                 item_values[seed_key] = int(item["seed"])
-            await self._process(session, run, item, render(workflow, bindings, item_values),
-                                fresh)
+            rendered = render(workflow, bindings, item_values)
+            if run["source_kind"] == "scene" and item["seed"] is not None:
+                # One seed binding only covers the first sampler; repaint passes follow it.
+                reseed_repaint(rendered, int(item["seed"]))
+            await self._process(session, run, item, rendered, fresh)
 
     async def _process(self, session, run, item, rendered: dict[str, Any], fresh: bool) -> None:
         run_id, ordinal, prompt_id = run["id"], item["ordinal"], item["prompt_id"]
