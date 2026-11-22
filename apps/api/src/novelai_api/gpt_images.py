@@ -147,7 +147,11 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
 
 
 class GptImageProvider:
-    """One multipart /images/edits call per group; never retried after sending."""
+    """One multipart /images/edits call per group; never retried after sending.
+
+    No ``response_format`` field: gpt-image models always return base64, and the relay
+    answers 500 "Upstream gateway error" when it is sent (verified 2026-11-22).
+    """
 
     def __init__(
         self, base_url: str, api_key: str, model: str, *,
@@ -179,7 +183,6 @@ class GptImageProvider:
                                           else gpt_prompt(parameters)),
             "size": f"{parameters.width}x{parameters.height}",
             "n": str(parameters.sample_count),
-            "response_format": "b64_json",
             **({"quality": preparation.quality} if preparation else
                {"quality": reference.gpt_quality} if reference.gpt_quality else {}),
         }

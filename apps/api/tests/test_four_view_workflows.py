@@ -298,7 +298,7 @@ def test_four_view_multipart_preserves_six_attachment_order_and_structure(view, 
         assert body.count(b'name="image[]"') == 6
         assert [body.index(image) for image in data] == sorted(body.index(image) for image in data)
         assert b'name="quality"\r\n\r\nhigh\r\n' in body
-        assert b'name="response_format"\r\n\r\nb64_json\r\n' in body
+        assert b'name="response_format"' not in body
         assert f"anatomical {side} side".encode() in body and facing.encode() in body
         for clause in ("Never mirror, swap sides, duplicate or relocate", "Respect occlusion",
                        "front-facing ornament", "front/back hem lengths", "side-only panels",

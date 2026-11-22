@@ -33,7 +33,7 @@ function providerDefaults(mode: CharacterMode, model?: string | null): WorkflowP
   const editor_entries = defaultCharacterEntries(mode)
   const parameters: GenerationRequest = {
     prompt_comments: true, positive_prompt: '', style_prompt: styles[0], character_prompts: [], auto_character_position: false,
-    negative_prompt: mode === 'gpt' ? '' : DEFAULT_NOVELAI_NEGATIVE_PROMPT, model: mode === 'gpt' ? model || 'gpt-image-2.5-flare' : PRECISE_MODELS[0],
+    negative_prompt: mode === 'gpt' ? '' : DEFAULT_NOVELAI_NEGATIVE_PROMPT, model: mode === 'gpt' ? model || 'gpt-image-2.6-sunburst' : PRECISE_MODELS[0],
     width: mode === 'gpt' ? 1024 : 832, height: mode === 'gpt' ? 1536 : 1216,
     steps: mode === 'gpt' ? 1 : 28, cfg_scale: mode === 'gpt' ? 0 : 5,
     sampler: mode === 'gpt' ? 'gpt-image' : 'k_euler_ancestral', seed: null, sample_count: 1, quality: mode !== 'gpt',

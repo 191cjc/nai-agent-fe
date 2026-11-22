@@ -149,11 +149,10 @@ def test_edits_requests_recorded_base64_instead_of_relay_default_url(preparation
         calls.append((request.method, str(request.url)))
         assert calls == [("POST", "https://relay.example/v1/images/edits")]
         assert len(recorded) == 1  # The complete request is recorded before sending it.
-        payload = {"data": [{"url": "https://download.example/synthetic.png"}]}
-        if b'name="response_format"\r\n\r\nb64_json\r\n' in request.read():
-            assert recorded[0]["response_format"] == "b64_json"
-            payload = {"data": [{"b64_json": base64.b64encode(png()).decode()}]}
-        return httpx.Response(200, json=payload)
+        # The relay rejects response_format (HTTP 500); gpt-image always returns base64.
+        assert b'name="response_format"' not in request.read()
+        assert "response_format" not in recorded[0]
+        return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(png()).decode()}]})
 
     provider = GptImageProvider(
         "https://relay.example/v1", "synthetic-key", "synthetic-model",
@@ -293,7 +292,7 @@ def test_settings_default_gpt_endpoint_to_relay_and_hide_key(tmp_path) -> None:
     settings = Settings(tmp_path / "x.sqlite3", "https://o.example",
                         codex_base_url="https://relay.example/v1", gpt_image_api_key="k-secret")
     assert settings.gpt_image_endpoint == "https://relay.example/v1"
-    assert settings.gpt_image_model == "gpt-image-2.5-flare"
+    assert settings.gpt_image_model == "gpt-image-2.6-sunburst"
     assert "k-secret" not in repr(settings)
     with pytest.raises(ValueError):
         Settings(tmp_path / "x.sqlite3", "https://o.example", gpt_image_base_url="http://plain")
