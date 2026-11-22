@@ -72,6 +72,53 @@ export const JOINT_NAMES = ['鼻', '颈', '右肩', '右肘', '右腕', '左肩'
 /** Left/right joint pairs swapped by a horizontal mirror so the figure keeps facing the viewer. */
 export const MIRROR_PAIRS: readonly (readonly [number, number])[] = [[2, 5], [3, 6], [4, 7], [8, 11], [9, 12], [10, 13], [14, 15], [16, 17]]
 
+/** Joints carried along when a joint is dragged in linked mode (COCO-18 indices). */
+export const JOINT_CHILDREN: Readonly<Record<number, readonly number[]>> = {
+  0: [14, 15, 16, 17], 1: [0, 14, 15, 16, 17],
+  2: [3, 4], 3: [4], 5: [6, 7], 6: [7],
+  8: [9, 10], 9: [10], 11: [12, 13], 12: [13],
+}
+/** Pivot for rotate-dragging a joint: the joint it hangs from (null = cannot rotate, it just moves). */
+export const JOINT_PARENT: readonly (number | null)[] = [1, null, 1, 2, 3, 1, 5, 6, 1, 8, 9, 1, 11, 12, 0, 0, 0, 0]
+export const FACE_JOINTS = [0, 14, 15, 16, 17] as const
+export type JointDragMode = 'single' | 'linked' | 'rotate'
+
+const unit = (value: number) => Math.min(1, Math.max(0, value))
+
+/**
+ * Joints after dragging `joint` to `point`, starting from the gesture's `base` pose.
+ * single: only that joint; linked: its children follow by the same offset (head with the
+ * neck, face with the nose, forearm with the elbow...); rotate: the joint and its children
+ * swing around the parent joint keeping their lengths (aspect = w / h, pixel-space angles).
+ */
+export function dragJointPose(base: Joint[], joint: number, point: Point, mode: JointDragMode, aspect: number): Joint[] {
+  const joints = base.map(item => item ? [item[0], item[1]] as Point : null)
+  const start = base[joint]
+  const target: Point = [unit(point[0]), unit(point[1])]
+  if (!start || mode === 'single') { joints[joint] = target; return joints }
+  const moved = [joint, ...(JOINT_CHILDREN[joint] ?? [])]
+  const pivot = mode === 'rotate' ? (JOINT_PARENT[joint] ?? null) : null
+  const anchor = pivot === null ? null : base[pivot]
+  if (!anchor) {
+    const dx = target[0] - start[0], dy = target[1] - start[1]
+    for (const index of moved) {
+      const item = base[index]
+      if (item) joints[index] = [unit(item[0] + dx), unit(item[1] + dy)]
+    }
+    return joints
+  }
+  const angle = (p: Point) => Math.atan2(p[1] - anchor[1], (p[0] - anchor[0]) * aspect)
+  const delta = angle(target) - angle(start)
+  const cos = Math.cos(delta), sin = Math.sin(delta)
+  for (const index of moved) {
+    const item = base[index]
+    if (!item) continue
+    const px = (item[0] - anchor[0]) * aspect, py = item[1] - anchor[1]
+    joints[index] = [unit(anchor[0] + (px * cos - py * sin) / aspect), unit(anchor[1] + px * sin + py * cos)]
+  }
+  return joints
+}
+
 export const CANVAS_PRESETS: readonly { w: number; h: number; label: string }[] = [
   { w: 1216, h: 832, label: '1216×832 横' }, { w: 832, h: 1216, label: '832×1216 竖' },
   { w: 1024, h: 1024, label: '1024×1024 方' }, { w: 1536, h: 768, label: '1536×768 宽' },
@@ -301,8 +348,8 @@ export function toScene(draft: SceneDraft): Scene {
   return {
     ...copy,
     seeds: { mode: copy.seeds.mode, value: copy.seeds.mode === 'random' ? null : copy.seeds.value },
-    figures: copy.figures.map(({ joints, region, character_preset, lora_strength, prompt, extra_negative }) =>
-      ({ joints, region, character_preset, lora_strength, prompt, extra_negative })),
+    figures: copy.figures.map(({ joints, region, character_preset, lora_strength, prompt, action, extra_negative }) =>
+      ({ joints, region, character_preset, lora_strength, prompt: joinPrompt(prompt, action), extra_negative })),
   }
 }
 
@@ -353,7 +400,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
       region: normalizeRegion(figure.region),
       character_preset: typeof figure.character_preset === 'string' && figure.character_preset ? figure.character_preset : null,
       lora_strength: nullableNum(figure.lora_strength, -4, 4),
-      prompt: str(figure.prompt, ''), extra_negative: str(figure.extra_negative, ''),
+      prompt: stripAction(str(figure.prompt, ''), str(figure.action, '', 2000)), extra_negative: str(figure.extra_negative, ''),
     }
   }) : base.figures
   const seedValue = nullableNum(seeds.value, 0, Number.MAX_SAFE_INTEGER)
@@ -385,9 +432,24 @@ export function normalizeDraft(value: unknown): SceneDraft {
 // Prompts and pose presets -------------------------------------------------------------------
 export interface CharacterLike { id: string; positive: string }
 
-/** Default figure prompt: `1girl, <features>, <action>`. */
-export function composePrompt(preset: Pick<CharacterLike, 'positive'> | null | undefined, action: string): string {
-  return ['1girl', preset?.positive ?? '', action].map(part => part.trim().replace(/^,+|,+$/g, '').trim()).filter(Boolean).join(', ')
+const tagText = (part: string) => part.trim().replace(/^,+|,+$/g, '').trim()
+
+/** Default character-features text for a figure: `1girl, <preset features>` (appearance only). */
+export function featurePrompt(preset: Pick<CharacterLike, 'positive'> | null | undefined): string {
+  return ['1girl', preset?.positive ?? ''].map(tagText).filter(Boolean).join(', ')
+}
+
+/** Final figure prompt sent to the server: features, then the action (empty features = `1girl`). */
+export function joinPrompt(features: string, action: string): string {
+  return [tagText(features) || '1girl', tagText(action)].filter(Boolean).join(', ')
+}
+
+/** Features part of a stored prompt that was composed as `features, action` (older drafts too). */
+export function stripAction(prompt: string, action: string): string {
+  const old = action.trim()
+  const at = old ? prompt.lastIndexOf(old) : -1
+  if (at < 0) return prompt
+  return `${prompt.slice(0, at)}${prompt.slice(at + old.length)}`.replace(/,\s*,/g, ',').replace(/^\s*,|,\s*$/g, '').trim()
 }
 
 export interface PoseFigureLike { joints: Joint[]; region: Region | null; action: string }
@@ -402,18 +464,6 @@ export function canvasForAspect(aspectW: number, aspectH: number): { w: number; 
   return { w: canvasSize(Math.sqrt(area * ratio)), h: canvasSize(Math.sqrt(area / ratio)) }
 }
 
-/** Prompt after an action change: recompose untouched prompts, else swap/append the action text. */
-export function promptWithAction(prompt: string, preset: Pick<CharacterLike, 'positive'> | null | undefined, oldAction: string, newAction: string): string {
-  if (!prompt.trim() || prompt === composePrompt(preset, oldAction)) return composePrompt(preset, newAction)
-  const old = oldAction.trim()
-  const at = old ? prompt.lastIndexOf(old) : -1
-  if (at >= 0) {
-    const next = `${prompt.slice(0, at)}${newAction.trim()}${prompt.slice(at + old.length)}`
-    return newAction.trim() ? next : next.replace(/,\s*,/g, ',').replace(/,\s*$/, '').trim()
-  }
-  if (!newAction.trim() || prompt.includes(newAction.trim())) return prompt
-  return `${prompt.trim().replace(/,+$/, '')}, ${newAction.trim()}`
-}
 
 /**
  * Replace skeletons and canvas with a pose preset. Character assignment, LoRA strength and
@@ -429,7 +479,7 @@ export function applyPosePreset(draft: SceneDraft, preset: PosePresetLike, chara
       id: previous?.id ?? uid(), action,
       joints: normalizeJoints(pose.joints, canvas.w / canvas.h), region: pose.region ? { ...pose.region } : null,
       character_preset: previous?.character_preset ?? null, lora_strength: previous?.lora_strength ?? null,
-      prompt: promptWithAction(previous?.prompt ?? '', character, previous?.action ?? '', action),
+      prompt: previous?.prompt ?? featurePrompt(character),
       extra_negative: previous?.extra_negative ?? '',
     }
   })
@@ -437,4 +487,37 @@ export function applyPosePreset(draft: SceneDraft, preset: PosePresetLike, chara
     ...draft, canvas: { w: canvas.w, h: canvas.h, line_width: preset.line_width ?? null },
     base_prompt: preset.base_prompt.trim() ? preset.base_prompt : draft.base_prompt, figures,
   }
+}
+
+// Character presets hold appearance only; pose/framing/camera/background tags belong to the
+// figure's action. Exact tags plus narrow patterns so features such as "leg ribbon",
+// "arm strap" or "hair between eyes" are never matched.
+const ACTION_TAGS = new Set([
+  'full body', 'upper body', 'lower body', 'cowboy shot', 'portrait', 'close-up', 'face focus', 'feet out of frame',
+  'head out of frame', 'hands and feet in frame', 'standing', 'sitting', 'lying', 'kneeling', 'squatting', 'crouching',
+  'walking', 'running', 'jumping', 'dancing', 'seiza', 'wariza', 'all fours', 'on back', 'on stomach', 'on side',
+  'leaning forward', 'leaning back', 'contrapposto', 'stretching', 'waving', 'peace sign', 'v', 'salute', 'pointing',
+  'crossed legs', 'knees up', 'spread legs', 'feet together', 'feet apart', 'one knee bent', 'weight on one leg',
+  'looking at viewer', 'looking away', 'looking back', 'looking up', 'looking down', 'looking ahead', 'looking to the side',
+  'front view', 'from side', 'from behind', 'from above', 'from below', 'from front', 'three-quarter view', 'profile',
+  'side view', 'back view', 'dutch angle', 'pov', 'head tilt', 'turning around', 'simple background', 'white background',
+  'grey background', 'gray background', 'black background', 'transparent background', 'outdoors', 'indoors', 'solo',
+])
+const ACTION_PATTERNS = [
+  /^arms? (up|down|raised|crossed|behind (back|head)|at sides?|outstretched|spread|on |around |over |under )/,
+  /^legs? (up|apart|together|crossed|raised|lifted|spread)$/,
+  /^hands? (on|in|behind|together|up|down|raised|between|over|under|to) /, /^hands? (up|together|raised)$/,
+  /^(holding|carrying|hugging|reaching|own hands) /, /^on (a )?(chair|floor|bed|couch|bench|ground|stairs|grass|sofa)$/,
+]
+const tagKey = (tag: string) => tag.trim().toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ')
+export const isActionTag = (tag: string) => {
+  const key = tagKey(tag).replace(/^\(+|\)+$/g, '').replace(/:[-\d.]+$/, '')
+  return ACTION_TAGS.has(key) || ACTION_PATTERNS.some(pattern => pattern.test(key))
+}
+
+/** Split preset feature text into appearance tags and the pose/framing tags found in it. */
+export function splitActionTags(text: string): { features: string; actions: string[] } {
+  const tags = text.split(',').map(tag => tag.trim()).filter(Boolean)
+  const actions = tags.filter(isActionTag)
+  return { features: tags.filter(tag => !isActionTag(tag)).join(', '), actions }
 }

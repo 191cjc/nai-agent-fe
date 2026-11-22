@@ -1,14 +1,13 @@
 import { makeAutoObservable, runInAction } from 'mobx'
 import type { WorkspaceApi } from './api'
 import {
-  ComfyApi, comfyErrorText, newId,
-  type BindingValue, type ComfyBinding, type ComfyKey, type ComfyLora, type ComfyPreset, type ComfyProfile, type ComfyProfileDefinition,
-  type ComfyProvisionJob, type ComfyRequirementResult, type ComfyRun, type ComfyRunDetail, type ComfyServer,
-  type ComfyServerInput, type ComfyTemplate, type ComfyTemplateSummary, type SeedMode,
+  ComfyApi, comfyErrorText,
+  type ComfyKey, type ComfyLora, type ComfyPreset, type ComfyProfile, type ComfyProfileDefinition,
+  type ComfyProvisionJob, type ComfyRun, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
 } from './comfy-api'
 import { SceneStore, type DraftStorage } from './scene-store'
 
-export type ComfyTab = 'scene' | 'compose' | 'gallery' | 'servers' | 'workflows' | 'profiles'
+export type ComfyTab = 'scene' | 'gallery' | 'servers' | 'profiles'
 const POLL_MS = 2000
 const MAX_CACHED_IMAGES = 200
 const unfinished = (run: { status: string }) => run.status === 'running' || run.status === 'stopping'
@@ -27,19 +26,12 @@ export class ComfyStore {
   profiles: ComfyProfile[] = []
   presets: ComfyPreset[] = []
   loras: ComfyLora[] = []
-  templates: ComfyTemplateSummary[] = []
   runs: ComfyRun[] = []
   runsNext: number | null = null
   selectedRun: ComfyRunDetail | null = null
   provisionJobs: Record<string, ComfyProvisionJob | null> = {}
-  // Compose draft
+  // Server used by the scene builder
   serverId = ''
-  templateId = ''
-  template: ComfyTemplate | null = null
-  values: Record<string, BindingValue> = {}
-  count = 1
-  seedMode: SeedMode = 'random'
-  check: ComfyRequirementResult | null = null
   // One-line connect
   connectCommand = ''
   connectConfirm: { fingerprint: string; server: ComfyServer } | null = null
@@ -81,9 +73,9 @@ export class ComfyStore {
 
   reset(): void {
     this.close()
-    this.keys = []; this.servers = []; this.profiles = []; this.presets = []; this.templates = []
+    this.keys = []; this.servers = []; this.profiles = []; this.presets = []
     this.runs = []; this.runsNext = null; this.selectedRun = null; this.provisionJobs = {}
-    this.serverId = ''; this.templateId = ''; this.template = null; this.values = {}; this.check = null
+    this.serverId = ''
     this.connectCommand = ''; this.connectConfirm = null; this.connectServerId = ''
     this.error = ''; this.notice = ''
     this.scene.reset()
@@ -138,17 +130,14 @@ export class ComfyStore {
     const epoch = this.epoch
     this.loading = true; this.error = ''
     try {
-      const [keys, servers, profiles, presets, templates, loras] = await Promise.all([
-        this.client.keys(), this.client.servers(), this.client.profiles(), this.client.presets(), this.client.templates(),
-        this.client.loras()])
+      const [keys, servers, profiles, presets, loras] = await Promise.all([
+        this.client.keys(), this.client.servers(), this.client.profiles(), this.client.presets(), this.client.loras()])
       if (epoch !== this.epoch) return
       runInAction(() => {
-        this.loras = loras; this.keys = keys; this.servers = servers; this.profiles = profiles; this.presets = presets; this.templates = templates
+        this.loras = loras; this.keys = keys; this.servers = servers; this.profiles = profiles; this.presets = presets
         if (!this.serverId || !servers.some(server => server.id === this.serverId)) this.serverId = servers.find(s => s.status === 'ready')?.id ?? ''
-        if (this.templateId && !templates.some(template => template.id === this.templateId)) { this.templateId = ''; this.template = null }
       })
       await Promise.all([this.loadRuns(0, epoch), this.scene.loadPresets(), ...servers.map(server => this.loadProvision(server.id, epoch))])
-      if (!this.template && templates[0]) await this.selectTemplate(templates[0].id)
     } catch (error) {
       runInAction(() => { if (epoch === this.epoch) this.error = comfyErrorText(error) })
     } finally {
@@ -267,89 +256,7 @@ export class ComfyStore {
     if (done) runInAction(() => { this.loras = this.loras.filter(item => item.sha256 !== sha) })
   }
 
-  // Templates --------------------------------------------------------------------------
-  async createTemplate(name: string, workflow: unknown, bindings: ComfyBinding[] | null): Promise<ComfyTemplate | undefined> {
-    const template = await this.guarded(() => this.client.createTemplate(name, workflow, bindings), '工作流已保存。')
-    if (template) {
-      runInAction(() => { this.templates = [this.summary(template), ...this.templates] })
-      await this.selectTemplate(template.id)
-    }
-    return template
-  }
-
-  async updateTemplate(id: string, name: string, bindings: ComfyBinding[] | null, workflow?: unknown): Promise<ComfyTemplate | undefined> {
-    const template = await this.guarded(() => this.client.updateTemplate(id, name, bindings, workflow), '工作流已保存为新版本。')
-    if (template) runInAction(() => {
-      this.templates = [this.summary(template), ...this.templates.filter(item => item.id !== id)]
-      if (this.templateId === id) this.applyTemplate(template)
-    })
-    return template
-  }
-
-  async deleteTemplate(id: string): Promise<void> {
-    const done = await this.guarded(async () => { await this.client.deleteTemplate(id); return true }, '工作流已删除（已完成的作图记录保留）。')
-    if (done) runInAction(() => {
-      this.templates = this.templates.filter(template => template.id !== id)
-      if (this.templateId === id) { this.templateId = ''; this.template = null; this.values = {} }
-    })
-  }
-
-  private summary(template: ComfyTemplate): ComfyTemplateSummary {
-    return { id: template.id, name: template.name, current_revision: template.current_revision,
-      binding_count: template.bindings.length, created_at: template.created_at, updated_at: template.updated_at }
-  }
-
-  // Compose ----------------------------------------------------------------------------
-  setServer(id: string): void { this.serverId = id; this.check = null }
-
-  async selectTemplate(id: string): Promise<void> {
-    const epoch = this.epoch
-    this.templateId = id; this.check = null
-    if (!id) { this.template = null; this.values = {}; return }
-    try {
-      const template = await this.client.template(id)
-      if (epoch === this.epoch && this.templateId === id) runInAction(() => this.applyTemplate(template))
-    } catch (error) {
-      runInAction(() => { if (epoch === this.epoch) this.error = comfyErrorText(error) })
-    }
-  }
-
-  private applyTemplate(template: ComfyTemplate): void {
-    const previous = this.values
-    this.template = template
-    this.values = Object.fromEntries(template.bindings.map(binding => [binding.key,
-      binding.key in previous && typeof previous[binding.key] === typeof binding.default ? previous[binding.key] : binding.default]))
-  }
-
-  setValue(key: string, value: BindingValue): void { this.values[key] = value; this.check = null }
-  resetValues(): void { if (this.template) { this.values = {}; this.applyTemplate(this.template) } }
-  setCount(value: number): void { this.count = Math.max(1, Math.min(500, Math.round(value) || 1)) }
-  setSeedMode(mode: SeedMode): void { this.seedMode = mode }
-
-  reuse(run: ComfyRun): void {
-    if (run.source_kind === 'scene' || run.template_id === null) { if ('scene' in run) this.openSceneRun(run as ComfyRunDetail); return }
-    const templateId = run.template_id
-    this.tab = 'compose'
-    if (run.server_id) this.serverId = run.server_id
-    void this.selectTemplate(templateId).then(() => runInAction(() => {
-      for (const [key, value] of Object.entries(run.values)) if (this.template?.bindings.some(b => b.key === key)) this.values[key] = value
-      this.seedMode = run.seed_mode; this.count = run.count
-    }))
-  }
-
-  async checkRequirements(): Promise<void> {
-    if (!this.serverId || !this.templateId) return
-    const result = await this.guarded(() => this.client.check(this.serverId, this.templateId, this.values))
-    if (result) runInAction(() => { this.check = result })
-  }
-
-  async submit(): Promise<void> {
-    if (!this.serverId || !this.templateId || this.acting) return
-    const body = { id: newId(), server_id: this.serverId, template_id: this.templateId, values: { ...this.values },
-      count: this.count, seed_mode: this.seedMode }
-    const run = await this.guarded(() => this.client.createRun(body), '已加入队列，可在图库查看进度。')
-    if (run) this.addRun(run)
-  }
+  setServer(id: string): void { this.serverId = id }
 
   addRun(run: ComfyRunDetail): void {
     this.runs = [run, ...this.runs.filter(item => item.id !== run.id)]

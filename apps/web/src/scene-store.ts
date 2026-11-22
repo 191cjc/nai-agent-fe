@@ -4,7 +4,7 @@ import type {
   ComfySceneCompileResult, ComfySceneDraft,
 } from './comfy-api'
 import {
-  MAX_FIGURES, applyPosePreset, autoRegion, composePrompt, defaultDraft, dragRegion, freeSlot, mirrorFigure, newFigure,
+  MAX_FIGURES, applyPosePreset, dragJointPose, splitActionTags, type JointDragMode, autoRegion, defaultDraft, featurePrompt, dragRegion, freeSlot, mirrorFigure, newFigure,
   normalizeDraft, refitFigure, restoreJoint, rotateFigure, scaleFigure, toScene, translateFigure,
   type DraftFigure, type Point, type Scene, type SceneDraft,
 } from './scene-geometry.ts'
@@ -52,6 +52,8 @@ export class SceneStore {
   draft: SceneDraft
   selectedId: string | null = null
   selectedJoint: number | null = null
+  /** Dragging a joint also moves its children (face with the nose, hand with the elbow...). */
+  linkJoints = true
   characters: ComfyCharacterPreset[] = []
   poses: ComfyPosePreset[] = []
   acting = false
@@ -141,7 +143,7 @@ export class SceneStore {
   }
 
   isPromptAuto(figure: DraftFigure): boolean {
-    return !figure.prompt.trim() || figure.prompt === composePrompt(this.character(figure.character_preset), figure.action)
+    return !figure.prompt.trim() || figure.prompt === featurePrompt(this.character(figure.character_preset))
   }
 
   // Server draft ----------------------------------------------------------------------------
@@ -393,13 +395,17 @@ export class SceneStore {
     if (figure && JSON.stringify(figure) === JSON.stringify(gesture.base)) this.past.pop()
   }
 
-  dragJoint(id: string, joint: number, point: Point): void {
+  /** Move a joint during a gesture; linked/rotate modes carry its child joints (see dragJointPose). */
+  dragJoint(id: string, joint: number, point: Point, mode: JointDragMode = 'single'): void {
     const figure = this.draft.figures.find(item => item.id === id)
     if (!figure) return
-    figure.joints[joint] = [Math.min(1, Math.max(0, point[0])), Math.min(1, Math.max(0, point[1]))]
+    const base = this.gesture?.id === id ? this.gesture.base.joints : figure.joints
+    figure.joints = dragJointPose(base, joint, point, mode, this.aspect)
     this.selectedJoint = joint
     this.compiled = null
   }
+
+  setLinkJoints(value: boolean): void { this.linkJoints = value }
 
   /** Move the whole figure by an offset from where the gesture started. */
   dragFigure(id: string, dx: number, dy: number): void {
@@ -446,7 +452,7 @@ export class SceneStore {
       const auto = this.isPromptAuto(figure)
       figure.character_preset = presetId
       figure.lora_strength = null
-      if (auto || replacePrompt) figure.prompt = composePrompt(preset, figure.action)
+      if (auto || replacePrompt) figure.prompt = featurePrompt(preset)
     })
   }
 
@@ -481,6 +487,24 @@ export class SceneStore {
       else this.characters.push(preset)
     })
     return preset
+  }
+
+  /** Presets whose feature tags contain pose/framing words (those belong to the figure action). */
+  get charactersWithActions(): ComfyCharacterPreset[] {
+    return this.characters.filter(preset => splitActionTags(preset.positive).actions.length > 0)
+  }
+
+  /** Remove pose/framing tags from every preset's feature tags; returns how many presets changed. */
+  async cleanCharacterActions(): Promise<number> {
+    let changed = 0
+    for (const preset of this.charactersWithActions) {
+      const { name, lora_name, trigger, strength, negative } = preset
+      const saved = await this.saveCharacter({ name, lora_name, trigger, strength, negative, positive: splitActionTags(preset.positive).features }, preset.id)
+      if (!saved) break
+      changed += 1
+    }
+    runInAction(() => { if (changed) this.notice = `已清理 ${changed} 个角色预设中的动作词。` })
+    return changed
   }
 
   async deleteCharacter(id: string): Promise<void> {

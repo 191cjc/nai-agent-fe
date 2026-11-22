@@ -3,8 +3,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
-  JOINTS, LIMBS, applyPosePreset, autoRegion, canvasForAspect, composePrompt, defaultDraft, freeSlot, dragRegion, figureCenter,
-  limbColor, limbPolygon, lineWidthPx, mirrorFigure, normalizeDraft, promptWithAction, pyRound, refitFigure, restoreJoint,
+  JOINTS, LIMBS, applyPosePreset, dragJointPose, splitActionTags, autoRegion, canvasForAspect, defaultDraft, featurePrompt, joinPrompt, stripAction, freeSlot, dragRegion, figureCenter,
+  limbColor, limbPolygon, lineWidthPx, mirrorFigure, normalizeDraft, pyRound, refitFigure, restoreJoint,
   rotateFigure, scaleFigure, standingJoints, toScene, translateFigure, type Joint, type Point, type Region, type SceneDraft,
 } from './scene-geometry.ts'
 
@@ -134,22 +134,31 @@ test('restored joints sit near the neck at the figure scale', () => {
   closePoint(restoreJoint(joints, 4, 1), expected, 1e-9)
 })
 
-test('prompts compose from preset features and swap pose actions', () => {
+test('character features and action are kept apart and joined only for the server', () => {
   const preset = { positive: 'white hair, yellow eyes' }
-  assert.equal(composePrompt(preset, 'waving'), '1girl, white hair, yellow eyes, waving')
-  assert.equal(composePrompt(null, ''), '1girl')
-  assert.equal(promptWithAction('', preset, '', 'sitting'), '1girl, white hair, yellow eyes, sitting')
-  assert.equal(promptWithAction('1girl, white hair, yellow eyes, waving', preset, 'waving', 'hugging'), '1girl, white hair, yellow eyes, hugging')
-  assert.equal(promptWithAction('custom, waving, smile', preset, 'waving', 'hugging'), 'custom, hugging, smile')
-  assert.equal(promptWithAction('custom tags', preset, '', 'hugging'), 'custom tags, hugging')
-  assert.equal(promptWithAction('custom, waving', preset, 'waving', ''), 'custom')
+  assert.equal(featurePrompt(preset), '1girl, white hair, yellow eyes')
+  assert.equal(featurePrompt(null), '1girl')
+  assert.equal(joinPrompt('1girl, white hair', 'full body, standing'), '1girl, white hair, full body, standing')
+  assert.equal(joinPrompt('', 'sitting'), '1girl, sitting')
+  assert.equal(joinPrompt(' 1girl, white hair, ', ''), '1girl, white hair')
+  assert.equal(stripAction('1girl, white hair, full body, standing', 'full body, standing'), '1girl, white hair')
+  assert.equal(stripAction('custom, waving, smile', 'waving'), 'custom, smile')
+  assert.equal(stripAction('custom tags', ''), 'custom tags')
+  // Server drafts store the joined prompt; loading splits the action back out.
+  const draft = defaultDraft()
+  draft.figures[0].prompt = '1girl, white hair'; draft.figures[0].action = 'full body, standing'
+  const scene = toScene(draft)
+  assert.equal(scene.figures[0].prompt, '1girl, white hair, full body, standing')
+  const back = normalizeDraft({ ...scene, figures: scene.figures.map(figure => ({ ...figure, action: 'full body, standing' })) })
+  assert.equal(back.figures[0].prompt, '1girl, white hair')
+  assert.equal(back.figures[0].action, 'full body, standing')
 })
 
 test('pose preset load maps characters by index and replaces canvas/figures', () => {
   const draft = defaultDraft()
   draft.figures[0].character_preset = 'heilong'
   draft.figures[0].lora_strength = 0.8
-  draft.figures[0].prompt = composePrompt({ positive: 'white hair' }, '')
+  draft.figures[0].prompt = featurePrompt({ positive: 'white hair' })
   draft.figures[0].extra_negative = 'hat'
   const pose = {
     aspect_w: 832, aspect_h: 1216, line_width: 0.0057, base_prompt: '2girls, park',
@@ -166,9 +175,11 @@ test('pose preset load maps characters by index and replaces canvas/figures', ()
   assert.equal(loaded.figures[0].character_preset, 'heilong')
   assert.equal(loaded.figures[0].lora_strength, 0.8)
   assert.equal(loaded.figures[0].extra_negative, 'hat')
-  assert.equal(loaded.figures[0].prompt, '1girl, white hair, waving')
+  assert.equal(loaded.figures[0].prompt, '1girl, white hair')
+  assert.equal(loaded.figures[0].action, 'waving')
   assert.equal(loaded.figures[1].character_preset, null)
-  assert.equal(loaded.figures[1].prompt, '1girl, hands on hips')
+  assert.equal(loaded.figures[1].prompt, '1girl')
+  assert.equal(loaded.figures[1].action, 'hands on hips')
   assert.deepEqual(loaded.figures[1].region, { x: 0.5, y: 0, w: 0.5, h: 1 })
   // An empty preset base prompt keeps the user's own.
   assert.equal(applyPosePreset({ ...draft, base_prompt: 'mine' }, { ...pose, base_prompt: ' ' }, []).base_prompt, 'mine')
@@ -205,4 +216,51 @@ test('new figures go to the free side of the canvas', () => {
   assert.equal(freeSlot([]), 0.5)
   assert.equal(freeSlot([{ joints: standingJoints(1, 0.5) }]), 0.2)
   assert.equal(freeSlot([{ joints: standingJoints(1, 0.3) }]), 0.8)
+})
+
+test('linked joint drag carries the face with the nose and the head with the neck', () => {
+  const base = standingJoints(1)
+  const [nx, ny] = base[0] as Point
+  const moved = dragJointPose(base, 0, [nx + 0.05, ny - 0.02], 'linked', 1)
+  for (const index of [0, 14, 15, 16, 17]) closePoint(moved[index], [base[index]![0] + 0.05, base[index]![1] - 0.02])
+  for (const index of [1, 2, 3, 4, 8]) closePoint(moved[index], base[index])
+  const neck = dragJointPose(base, 1, [base[1]![0] + 0.03, base[1]![1]], 'linked', 1)
+  for (const index of [0, 1, 14, 15, 16, 17]) close(neck[index]![0], base[index]![0] + 0.03)
+  closePoint(neck[2], base[2])
+  const single = dragJointPose(base, 0, [nx + 0.05, ny], 'single', 1)
+  closePoint(single[14], base[14]); close(single[0]![0], nx + 0.05)
+})
+
+test('linked drag moves the forearm with the elbow and skips hidden joints', () => {
+  const base: Joint[] = standingJoints(1); base[4] = null
+  const moved = dragJointPose(base, 3, [base[3]![0] - 0.04, base[3]![1] + 0.01], 'linked', 1)
+  assert.equal(moved[4], null)
+  closePoint(moved[2], base[2])
+  closePoint(moved[3], [base[3]![0] - 0.04, base[3]![1] + 0.01])
+})
+
+test('rotate drag swings a joint and its children around the parent keeping lengths', () => {
+  const aspect = 1216 / 832
+  const base = standingJoints(aspect)
+  const length = (a: Joint, b: Joint) => Math.hypot((a![0] - b![0]) * aspect, a![1] - b![1])
+  const shoulder = base[2]!, elbow = base[3]!
+  const target: Point = [shoulder[0] - (elbow[1] - shoulder[1]) / aspect, shoulder[1]]  // arm straight out sideways
+  const moved = dragJointPose(base, 3, target, 'rotate', aspect)
+  closePoint(moved[2], base[2])
+  close(length(moved[3], moved[2]), length(base[3], base[2]), 1e-9)
+  close(length(moved[4], moved[3]), length(base[4], base[3]), 1e-9)
+  close(moved[3]![1], shoulder[1], 1e-9)
+  // The neck has no parent: rotate falls back to a linked move.
+  const neck = dragJointPose(base, 1, [base[1]![0] + 0.02, base[1]![1]], 'rotate', aspect)
+  close(neck[0]![0], base[0]![0] + 0.02)
+})
+
+test('preset feature tags: pose and framing words are split out, appearance is kept', () => {
+  const text = 'white hair, very long hair, full body, standing, leg ribbon, arm strap, hair between eyes, single thighhigh, '
+    + 'looking at viewer, (cowboy shot:1.2), hands on own hips, arms crossed, simple background, side braids, hand fan, from_side, on chair'
+  const { features, actions } = splitActionTags(text)
+  assert.equal(features, 'white hair, very long hair, leg ribbon, arm strap, hair between eyes, single thighhigh, side braids, hand fan')
+  assert.deepEqual(actions, ['full body', 'standing', 'looking at viewer', '(cowboy shot:1.2)', 'hands on own hips', 'arms crossed',
+    'simple background', 'from_side', 'on chair'])
+  assert.deepEqual(splitActionTags('blonde hair, green eyes').actions, [])
 })

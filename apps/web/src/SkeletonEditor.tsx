@@ -70,7 +70,11 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
     if (!current) return
     const point = toCanvas(event)
     if (!point) return
-    if (current.kind === 'joint') scene.dragJoint(current.id, current.joint, point)
+    if (current.kind === 'joint') {
+      // Alt: this joint only; Shift: swing around its parent joint; otherwise the linked setting.
+      const mode = event.altKey ? 'single' : event.shiftKey ? 'rotate' : scene.linkJoints ? 'linked' : 'single'
+      scene.dragJoint(current.id, current.joint, point, mode)
+    }
     else if (current.kind === 'figure') scene.dragFigure(current.id, point[0] - current.start[0], point[1] - current.start[1])
     else scene.dragRegion(current.id, current.handle, point[0] - current.start[0], point[1] - current.start[1])
   }

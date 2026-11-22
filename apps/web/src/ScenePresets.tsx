@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { observer } from 'mobx-react-lite'
 import { Plus, Save, Trash2, X } from 'lucide-react'
 import type { ComfyCharacterPreset, ComfyCharacterPresetInput } from './comfy-api'
-import { canvasForAspect } from './scene-geometry'
+import { canvasForAspect, splitActionTags } from './scene-geometry'
 import type { SceneStore } from './scene-store'
 import { SkeletonPreview } from './SkeletonEditor'
 
@@ -53,6 +53,7 @@ function CharacterForm({ scene, loras, preset, onDone }: { scene: SceneStore; lo
     : EMPTY_CHARACTER)
   const set = <K extends keyof ComfyCharacterPresetInput>(key: K, value: ComfyCharacterPresetInput[K]) => setInput(current => ({ ...current, [key]: value }))
   const missing = input.lora_name && loras.length > 0 && !loras.includes(input.lora_name)
+  const found = splitActionTags(input.positive)
   return <form className="scene-character-form" onSubmit={event => {
     event.preventDefault()
     void scene.saveCharacter({ ...input, name: input.name.trim() }, preset?.id).then(saved => { if (saved) onDone() })
@@ -67,8 +68,10 @@ function CharacterForm({ scene, loras, preset, onDone }: { scene: SceneStore; lo
     </div>
     <datalist id="scene-lora-names">{loras.map(name => <option key={name} value={name} />)}</datalist>
     {missing && <p className="subtle">⚠ 这个文件不在本机 LoRA 库中；只有 GPU 服务器上已有该文件时才能使用。</p>}
-    <label className="field comfy-text-field"><span>特征标签（选择角色时写入人物提示词）</span>
+    <label className="field comfy-text-field"><span>特征标签（只写外观：发型发色、眼睛、服装、体型等；动作和构图写在人物的「动作」里）</span>
       <textarea rows={3} maxLength={20000} value={input.positive} onChange={event => set('positive', event.target.value)} /></label>
+    {found.actions.length > 0 && <p className="alert">这些是动作或构图词，不属于角色特征：{found.actions.join(', ')}
+      <button className="text-action" type="button" onClick={() => set('positive', found.features)}>移除这些词</button></p>}
     <label className="field comfy-text-field"><span>负向标签（总是作为该人物的 NegPiP 负权重）</span>
       <textarea rows={2} maxLength={20000} value={input.negative} onChange={event => set('negative', event.target.value)} /></label>
     <div className="comfy-actions">
@@ -85,12 +88,14 @@ export const CharacterPresetManager = observer(({ scene, loras, onClose }: { sce
     <div className="comfy-card-head"><strong>角色预设</strong><span className="subtle">触发词只在使用 LoRA 时自动加入；人物提示词里不必再写。</span>
       <button className="secondary" type="button" onClick={() => setEditing({ preset: null })}><Plus size={14} aria-hidden="true" /> 新建</button>
       <button className="icon-button" type="button" aria-label="关闭角色预设" onClick={onClose}><X size={16} aria-hidden="true" /></button></div>
+    {scene.charactersWithActions.length > 0 && <p className="alert">{scene.charactersWithActions.map(item => `「${item.name}」`).join('')} 的特征标签里混有动作或构图词（如 full body、standing）。
+      <button className="text-action" type="button" disabled={scene.acting} onClick={() => void scene.cleanCharacterActions()}>一键移除</button></p>}
     {editing && !editing.preset && <CharacterForm scene={scene} loras={loras} preset={null} onDone={() => setEditing(null)} />}
     <table className="comfy-table"><thead><tr><th>名称</th><th>LoRA</th><th>触发词</th><th>强度</th><th>特征</th><th /></tr></thead><tbody>
       {scene.characters.map(preset => editing?.preset?.id === preset.id
         ? <tr key={preset.id}><td colSpan={6}><CharacterForm scene={scene} loras={loras} preset={preset} onDone={() => setEditing(null)} /></td></tr>
         : <tr key={preset.id}><td>{preset.name}</td><td>{preset.lora_name ?? '无'}</td><td>{preset.trigger || '—'}</td><td>{preset.strength}</td>
-          <td className="scene-ellipsis" title={preset.positive}>{preset.positive}</td>
+          <td className="scene-ellipsis" title={preset.positive}>{splitActionTags(preset.positive).actions.length > 0 && <span className="alert-inline">⚠ 含动作词 </span>}{preset.positive}</td>
           <td className="scene-row-actions"><button className="text-action" type="button" onClick={() => setEditing({ preset })}>编辑</button>
             <button className="icon-button danger" type="button" aria-label={`删除 ${preset.name}`} disabled={scene.acting}
               onClick={() => { if (window.confirm(`删除角色预设「${preset.name}」？使用它的人物会改为无 LoRA。`)) void scene.deleteCharacter(preset.id) }}><Trash2 size={14} aria-hidden="true" /></button></td></tr>)}

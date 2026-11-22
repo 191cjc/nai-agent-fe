@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { observer } from 'mobx-react-lite'
 import {
-  Copy, FlipHorizontal2, Image as ImageIcon, Play, Plus, Redo2, RotateCcw, RotateCw, Trash2, Undo2, Users, X, ZoomIn, ZoomOut,
+  Copy, FlipHorizontal2, Image as ImageIcon, Link2, Play, Plus, Redo2, RotateCcw, RotateCw, Trash2, Undo2, Users, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import type { ComfyStore } from './comfy-store'
 import { ActiveRuns, ProvisionJobView } from './ComfyShared'
-import { CANVAS_PRESETS, JOINT_NAMES, MAX_FIGURES, UPSCALE_METHODS, canvasSize, promptWithAction, type DraftFigure } from './scene-geometry'
+import { CANVAS_PRESETS, JOINT_NAMES, MAX_FIGURES, UPSCALE_METHODS, canvasSize, joinPrompt, splitActionTags, type DraftFigure } from './scene-geometry'
 import type { SceneStore } from './scene-store'
 import { CharacterPresetManager, PosePresetDrawer } from './ScenePresets'
 import { SkeletonEditor, figureColor } from './SkeletonEditor'
@@ -66,7 +66,7 @@ export const SceneTab = observer(({ store }: { store: ComfyStore }) => {
       {drawer === 'poses' && <PosePresetDrawer scene={scene} onClose={() => setDrawer(null)} />}
       {drawer === 'characters' && <CharacterPresetManager scene={scene} loras={store.loras.map(item => item.file_name)} onClose={() => setDrawer(null)} />}
       <SkeletonEditor scene={scene} />
-      <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物；选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>
+      <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物。「关节联动」开启时拖鼻子会带着双眼双耳一起移动，拖脖子带动整个头，拖肩/肘带动手臂，拖髋/膝带动腿；按住 Alt 只动单个关节，按住 Shift 绕上级关节转动（如歪头、抬手）。选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>
       <PosePreview scene={scene} />
     </div>
     <aside className="scene-column scene-right" aria-label="服务器与设置">
@@ -125,6 +125,9 @@ const CanvasToolbar = observer(({ scene, drawer, setDrawer }: { scene: SceneStor
     <button className="icon-button" type="button" aria-label="撤销" title="撤销 (Ctrl+Z)" disabled={!scene.canUndo} onClick={scene.undo}><Undo2 size={16} aria-hidden="true" /></button>
     <button className="icon-button" type="button" aria-label="重做" title="重做 (Ctrl+Shift+Z)" disabled={!scene.canRedo} onClick={scene.redo}><Redo2 size={16} aria-hidden="true" /></button>
     <button className="secondary" type="button" disabled={scene.draft.figures.length >= MAX_FIGURES} onClick={scene.addFigure}><Plus size={14} aria-hidden="true" /> 添加人物</button>
+    <button className={scene.linkJoints ? 'primary' : 'secondary'} type="button" aria-pressed={scene.linkJoints}
+      title="开启后拖动关节会带动下级关节：拖鼻子移动整个脸，拖脖子移动整个头，拖肘带动手腕。按住 Alt 只动单个关节，按住 Shift 绕上级关节转动"
+      onClick={() => scene.setLinkJoints(!scene.linkJoints)}><Link2 size={14} aria-hidden="true" /> 关节联动</button>
     <button className={drawer === 'poses' ? 'primary' : 'secondary'} type="button" aria-expanded={drawer === 'poses'} onClick={() => setDrawer(drawer === 'poses' ? null : 'poses')}>姿势预设</button>
     <button className={drawer === 'characters' ? 'primary' : 'secondary'} type="button" aria-expanded={drawer === 'characters'} onClick={() => setDrawer(drawer === 'characters' ? null : 'characters')}><Users size={14} aria-hidden="true" /> 角色预设</button>
     {scene.selected && <div className="scene-transform" role="group" aria-label={`调整人物 ${scene.selectedIndex + 1}`}>
@@ -171,12 +174,13 @@ const FiguresPanel = observer(({ scene }: { scene: SceneStore }) => <section cla
 
 const FigurePanel = observer(({ scene, figure, index, onCharacters }: { scene: SceneStore; figure: DraftFigure; index: number; onCharacters: () => void }) => {
   const preset = scene.character(figure.character_preset)
+  const stray = splitActionTags(figure.prompt)
   return <section className="scene-section" aria-label={`人物 ${index + 1} 设置`}>
     <h3><span className="scene-dot" style={{ background: figureColor(index) }} aria-hidden="true" /> 人物 {index + 1}</h3>
     <label className="field"><span>角色</span><select value={figure.character_preset ?? ''} onChange={event => {
       const next = event.target.value || null
       const auto = scene.isPromptAuto(figure)
-      const replace = auto || window.confirm('用所选角色的特征标签替换当前提示词？\n选择“取消”会保留你修改过的提示词，只更换角色。')
+      const replace = auto || window.confirm('用所选角色的特征标签替换当前的角色特征？\n选择“取消”会保留你修改过的特征，只更换角色。')
       scene.assignCharacter(figure.id, next, replace)
     }}>
       <option value="">无 LoRA</option>
@@ -186,12 +190,16 @@ const FigurePanel = observer(({ scene, figure, index, onCharacters }: { scene: S
     <button className="text-action" type="button" onClick={onCharacters}>管理角色预设</button>
     {preset?.lora_name && <NumberField label={`LoRA 强度（留空＝预设默认 ${preset.strength}）`} value={figure.lora_strength} min={-4} max={4} step={0.05} allowEmpty
       placeholder={String(preset.strength)} onChange={value => scene.updateFigure(figure.id, item => { item.lora_strength = value }, 'strength')} />}
-    <label className="field"><span>动作（姿势预设带入，会同步到提示词）</span><input value={figure.action} maxLength={2000} onChange={event => {
-      const action = event.target.value
-      scene.updateFigure(figure.id, item => { item.prompt = promptWithAction(item.prompt, preset, item.action, action); item.action = action }, 'action')
-    }} /></label>
-    <label className="field comfy-text-field"><span>提示词（特征 + 动作；触发词自动添加）</span>
-      <textarea rows={5} maxLength={20000} value={figure.prompt} onChange={event => { const value = event.target.value; scene.updateFigure(figure.id, item => { item.prompt = value }, 'prompt') }} /></label>
+    <label className="field comfy-text-field"><span>角色特征（选择角色时自动填入；只写外观）</span>
+      <textarea rows={4} maxLength={20000} value={figure.prompt} placeholder="留空＝1girl" onChange={event => { const value = event.target.value; scene.updateFigure(figure.id, item => { item.prompt = value }, 'prompt') }} /></label>
+    {stray.actions.length > 0 && <p className="scene-warning">⚠ 特征里有动作/构图词：{stray.actions.join(', ')}
+      <button className="text-action" type="button" onClick={() => scene.updateFigure(figure.id, item => {
+        item.prompt = stray.features
+        item.action = [item.action.trim(), ...stray.actions].filter(Boolean).join(', ')
+      }, 'prompt')}>移到动作</button></p>}
+    <label className="field comfy-text-field"><span>动作 / 构图（姿势预设带入）</span>
+      <textarea rows={2} maxLength={2000} value={figure.action} placeholder="例：full body, standing, waving" onChange={event => { const value = event.target.value; scene.updateFigure(figure.id, item => { item.action = value }, 'action') }} /></label>
+    <p className="subtle scene-final-prompt">最终提示词（触发词自动添加）：{joinPrompt(figure.prompt, figure.action)}</p>
     <label className="field comfy-text-field"><span>额外负向（NegPiP 负权重）</span>
       <textarea rows={2} maxLength={20000} value={figure.extra_negative} onChange={event => { const value = event.target.value; scene.updateFigure(figure.id, item => { item.extra_negative = value }, 'negative') }} /></label>
     <fieldset className="scene-radio"><legend>区域框</legend>

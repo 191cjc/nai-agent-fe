@@ -1,20 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
-import { Download, Play, Plus, RefreshCw, Server, Square, Trash2, Upload, X } from 'lucide-react'
+import { Download, Plus, RefreshCw, Server, Square, Trash2, X } from 'lucide-react'
 import {
-  MODEL_FOLDERS, comfyErrorText, failureText,
-  type ComfyBinding, type ComfyBoundValue, type ComfyCustomNode, type ComfyImage, type ComfyModelFile, type ComfyProfile,
+  MODEL_FOLDERS, failureText,
+  type ComfyCustomNode, type ComfyImage, type ComfyModelFile, type ComfyProfile,
   type ComfyProfileDefinition, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
-  type ComfyTemplate, type ComfyWorkflow, type BindingValue,
 } from './comfy-api'
 import type { ComfyStore, ComfyTab } from './comfy-store'
-import { ActiveRuns, ProvisionJobView, RUN_STATUS, RunLine, time } from './ComfyShared'
+import { ProvisionJobView, RUN_STATUS, RunLine, time } from './ComfyShared'
 import { SceneTab } from './SceneBuilder'
 import { normalizeDraft } from './scene-geometry'
 import { SkeletonPreview } from './SkeletonEditor'
 
-const TABS: [ComfyTab, string][] = [['scene', '场景'], ['compose', '模板作图'], ['gallery', '图库'], ['servers', '服务器'], ['workflows', '工作流'], ['profiles', '环境配置']]
+const TABS: [ComfyTab, string][] = [['scene', '场景'], ['gallery', '图库'], ['servers', '服务器'], ['profiles', '环境配置']]
 const ITEM_STATUS: Record<string, string> = { submitting: '提交中', running: '执行中', succeeded: '成功', failed: '失败', outcome_unknown: '结果未知', stopped: '已停止' }
 const gib = (bytes: number | null) => bytes === null ? '—' : `${(bytes / 1024 ** 3).toFixed(1)} GiB`
 const IMPORT_COMMAND = 'sudo /srv/novelai/current/apps/api/.venv/bin/novelai-admin comfy-import-key /home/ubuntu/.ssh/gpushare_ed25519 --name gpushare --state-dir /var/lib/novelai'
@@ -52,61 +51,11 @@ export const ComfyWorkspace = observer(({ store }: { store: ComfyStore }) => {
         {store.error && <p className="alert" role="alert">{store.error}</p>}
         {store.notice && <p className="comfy-notice" role="status">{store.notice}</p>}
         {store.loading && <p className="subtle" role="status">正在读取…</p>}
-        {store.tab === 'scene' ? <SceneTab store={store} /> : store.tab === 'compose' ? <ComposeTab store={store} /> : store.tab === 'gallery' ? <GalleryTab store={store} />
-          : store.tab === 'servers' ? <ServersTab store={store} /> : store.tab === 'workflows' ? <WorkflowsTab store={store} /> : <ProfilesTab store={store} />}
+        {store.tab === 'scene' ? <SceneTab store={store} /> : store.tab === 'gallery' ? <GalleryTab store={store} />
+          : store.tab === 'servers' ? <ServersTab store={store} /> : <ProfilesTab store={store} />}
       </div>
     </div>
   </dialog>, document.body)
-})
-
-// Compose ------------------------------------------------------------------------------
-function BindingField({ binding, value, onChange }: { binding: ComfyBoundValue; value: BindingValue; onChange: (value: BindingValue) => void }) {
-  const id = `comfy-binding-${binding.key}`
-  if (binding.kind === 'text') return <label className="field comfy-text-field" htmlFor={id}><span>{binding.label}</span>
-    <textarea id={id} rows={binding.role === 'positive' ? 6 : 3} value={String(value)} maxLength={20000} onChange={event => onChange(event.target.value)} /></label>
-  if (binding.kind === 'bool') return <label className="check-field" htmlFor={id}><input id={id} type="checkbox" checked={Boolean(value)} onChange={event => onChange(event.target.checked)} /><span>{binding.label}</span></label>
-  if (binding.kind === 'string') return <label className="field" htmlFor={id}><span>{binding.label}</span><input id={id} value={String(value)} maxLength={20000} onChange={event => onChange(event.target.value)} /></label>
-  return <label className="field" htmlFor={id}><span>{binding.label}</span><input id={id} type="number" step={binding.kind === 'int' ? 1 : 'any'} value={String(value)}
-    onChange={event => { const number = Number(event.target.value); if (event.target.value !== '' && Number.isFinite(number)) onChange(binding.kind === 'int' ? Math.trunc(number) : number) }} /></label>
-}
-
-const ComposeTab = observer(({ store }: { store: ComfyStore }) => {
-  const template = store.template
-  const server = store.servers.find(item => item.id === store.serverId)
-  if (!store.readyServers.length || !store.templates.length) return <div className="workflow-empty">
-    <p>开始前需要：{!store.readyServers.length && <button className="text-action" type="button" onClick={() => store.setTab('servers')}>添加并信任一台服务器</button>}
-      {!store.templates.length && <button className="text-action" type="button" onClick={() => store.setTab('workflows')}>上传一个 API 格式工作流</button>}</p></div>
-  const seed = template?.bindings.find(binding => binding.role === 'seed')
-  const ordered = template ? [...template.bindings].sort((a, b) => Number(b.kind === 'text') - Number(a.kind === 'text')) : []
-  return <form className="comfy-compose" onSubmit={event => { event.preventDefault(); void store.submit() }}>
-    <div className="comfy-row">
-      <label className="field"><span>服务器</span><select value={store.serverId} onChange={event => store.setServer(event.target.value)}>
-        <option value="">选择服务器</option>{store.readyServers.map(item => <option key={item.id} value={item.id}>{item.name}{item.probe?.comfyui_ready ? ' · 就绪' : ''}</option>)}</select></label>
-      <label className="field"><span>工作流</span><select value={store.templateId} onChange={event => void store.selectTemplate(event.target.value)}>
-        <option value="">选择工作流</option>{store.templates.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.current_revision}</option>)}</select></label>
-    </div>
-    {server && !server.probe?.comfyui_ready && <p className="subtle">这台服务器上次检测时 ComfyUI 未就绪；提交后会排队，直到可以连接。可在「服务器」页初始化或启动。</p>}
-    {template && <>
-      {template.warnings.map(warning => <p key={warning} className="subtle">⚠ {warning}</p>)}
-      <p className="subtle">LoRA 触发词直接写在对应提示词的开头（如 aoqibailong、aoqiheilong、aoqistyle）；多人工作流里每个角色区域各有一个提示词框。</p>
-      <div className="comfy-bindings">{ordered.filter(binding => binding.role !== 'seed').map(binding =>
-        <BindingField key={binding.key} binding={binding} value={store.values[binding.key] ?? binding.default} onChange={value => store.setValue(binding.key, value)} />)}</div>
-      <div className="comfy-row">
-        {seed && <label className="field"><span>种子方式</span><select value={store.seedMode} onChange={event => store.setSeedMode(event.target.value as typeof store.seedMode)}>
-          <option value="random">每张随机</option><option value="increment">从基准递增</option><option value="fixed">固定</option></select></label>}
-        {seed && store.seedMode !== 'random' && <BindingField binding={seed} value={store.values[seed.key] ?? seed.default} onChange={value => store.setValue(seed.key, value)} />}
-        <label className="field"><span>张数（排队次数）</span><input type="number" min={1} max={500} value={store.count} onChange={event => store.setCount(Number(event.target.value))} /></label>
-      </div>
-      <div className="comfy-actions">
-        <button className="secondary" type="button" disabled={store.acting || !store.serverId} onClick={() => void store.checkRequirements()}>检查服务器环境</button>
-        <button className="text-action" type="button" onClick={store.resetValues}>恢复工作流默认值</button>
-        <button className="primary" type="submit" disabled={store.acting || !store.serverId || !store.templateId}><Play size={15} aria-hidden="true" /> 开始作图</button>
-      </div>
-      {store.check && (store.check.ready ? <p className="comfy-notice">✓ 服务器已具备所需节点与模型。</p>
-        : <p className="alert">缺少：{[...store.check.missing_nodes, ...store.check.missing_models].join('，')}。请在「环境配置」添加后到「服务器」页重新初始化。</p>)}
-    </>}
-    <ActiveRuns store={store} />
-  </form>
 })
 
 // Gallery ------------------------------------------------------------------------------
@@ -140,8 +89,7 @@ const RunDetailView = observer(({ store, run, onView }: { store: ComfyStore; run
     {run.error_code && <p className="alert">{failureText(run.error_code)}{run.error_message ? `：${run.error_message}` : ''}</p>}
     {isScene && run.scene ? <SceneSummary store={store} scene={run.scene} /> : prompt && <p className="comfy-prompt">{String(run.values[prompt.key] ?? '')}</p>}
     <div className="comfy-actions">
-      {isScene ? <button className="secondary" type="button" disabled={!run.scene} onClick={() => store.openSceneRun(run)}>在编辑器中打开</button>
-        : <button className="secondary" type="button" onClick={() => store.reuse(run)}>用这些参数再作图</button>}
+      {isScene && <button className="secondary" type="button" disabled={!run.scene} onClick={() => store.openSceneRun(run)}>在编辑器中打开</button>}
       {run.status === 'running' && <button className="secondary" type="button" disabled={store.acting} onClick={() => void store.stopRun(run.id)}><Square size={14} aria-hidden="true" /> 停止</button>}
       {(run.status !== 'running' && run.status !== 'stopping') && <button className="text-action danger" type="button" disabled={store.acting}
         onClick={() => { if (window.confirm('删除这条记录及其全部图片？此操作不可恢复。')) void store.deleteRun(run.id) }}><Trash2 size={14} aria-hidden="true" /> 删除记录</button>}
@@ -254,113 +202,6 @@ const ServerCard = observer(({ store, server, onEdit }: { store: ComfyStore; ser
     </div>}
     {job && <ProvisionJobView store={store} serverId={server.id} job={job} />}
   </section>
-})
-
-// Workflows ----------------------------------------------------------------------------
-function literalInputs(workflow: ComfyWorkflow): { node_id: string; input: string; label: string; kind: ComfyBinding['kind'] }[] {
-  const options = []
-  for (const [nodeId, node] of Object.entries(workflow)) {
-    for (const [input, value] of Object.entries(node.inputs)) {
-      const kind = typeof value === 'boolean' ? 'bool' : typeof value === 'number' ? (Number.isInteger(value) ? 'int' : 'float')
-        : typeof value === 'string' ? (input === 'text' ? 'text' : 'string') : null
-      if (kind) options.push({ node_id: nodeId, input, kind: kind as ComfyBinding['kind'], label: `#${nodeId} ${node._meta?.title ?? node.class_type} · ${input}` })
-    }
-  }
-  return options
-}
-
-const WorkflowsTab = observer(({ store }: { store: ComfyStore }) => {
-  const [selected, setSelected] = useState<string>('')
-  const [uploading, setUploading] = useState(false)
-  return <div className="workflow-layout">
-    <aside className="workflow-sidebar" aria-label="工作流">
-      <button className="secondary" type="button" onClick={() => { setUploading(true); setSelected('') }}><Upload size={14} aria-hidden="true" /> 上传工作流</button>
-      {store.templates.map(item => <button key={item.id} type="button" className={item.id === selected ? 'workflow-list-item selected' : 'workflow-list-item'} onClick={() => { setSelected(item.id); setUploading(false) }}>
-        <strong>{item.name}</strong><span>v{item.current_revision} · {item.binding_count} 个可调参数</span></button>)}
-    </aside>
-    <div className="workflow-main">{uploading ? <UploadWorkflow store={store} onDone={id => { setUploading(false); setSelected(id) }} />
-      : selected ? <TemplateEditor key={selected} store={store} id={selected} onDeleted={() => setSelected('')} />
-        : <div className="workflow-empty"><p>在 ComfyUI 中搭好工作流后，用菜单「导出 (API)」(Export API) 保存 JSON，再上传到这里。工作流保存在本服务器，作图时直接提交给远端，无需复制到 GPU 服务器。</p></div>}</div>
-  </div>
-})
-
-function BindingEditor({ workflow, bindings, onChange }: { workflow: ComfyWorkflow; bindings: ComfyBinding[]; onChange: (bindings: ComfyBinding[]) => void }) {
-  const options = literalInputs(workflow).filter(option => !bindings.some(binding => binding.node_id === option.node_id && binding.input === option.input))
-  const [adding, setAdding] = useState('')
-  const update = (index: number, patch: Partial<ComfyBinding>) => onChange(bindings.map((binding, i) => i === index ? { ...binding, ...patch } : binding))
-  return <div className="comfy-binding-editor">
-    <table><thead><tr><th>显示名称</th><th>节点输入</th><th>类型</th><th /></tr></thead><tbody>
-      {bindings.map((binding, index) => <tr key={`${binding.node_id}:${binding.input}`}>
-        <td><input value={binding.label} maxLength={80} aria-label="显示名称" onChange={event => update(index, { label: event.target.value })} /></td>
-        <td>#{binding.node_id} {workflow[binding.node_id]?.class_type} · {binding.input}</td><td>{binding.role !== 'other' ? binding.role : binding.kind}</td>
-        <td><button className="icon-button" type="button" aria-label="移除参数" onClick={() => onChange(bindings.filter((_, i) => i !== index))}><X size={14} aria-hidden="true" /></button></td></tr>)}
-    </tbody></table>
-    <div className="comfy-row"><select value={adding} aria-label="添加可调参数" onChange={event => setAdding(event.target.value)}><option value="">添加可调参数…</option>
-      {options.map(option => <option key={`${option.node_id}:${option.input}`} value={`${option.node_id}\u0000${option.input}`}>{option.label}</option>)}</select>
-      <button className="secondary" type="button" disabled={!adding} onClick={() => {
-        const option = options.find(item => `${item.node_id}\u0000${item.input}` === adding)
-        if (!option) return
-        let key = option.input.toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^[^a-z]+/, '') || 'param'
-        while (bindings.some(binding => binding.key === key)) key = `${key}_${option.node_id}`.slice(0, 40).replace(/[^a-z0-9_]/g, '_')
-        onChange([...bindings, { key, label: option.input, role: 'other', kind: option.kind, node_id: option.node_id, input: option.input }]); setAdding('')
-      }}>添加</button></div>
-  </div>
-}
-
-const strip = (bindings: ComfyBoundValue[]): ComfyBinding[] => bindings.map(({ key, label, role, kind, node_id, input }) => ({ key, label, role, kind, node_id, input }))
-
-const UploadWorkflow = observer(({ store, onDone }: { store: ComfyStore; onDone: (id: string) => void }) => {
-  const [name, setName] = useState('')
-  const [workflow, setWorkflow] = useState<ComfyWorkflow | null>(null)
-  const [bindings, setBindings] = useState<ComfyBinding[]>([])
-  const [warnings, setWarnings] = useState<string[]>([])
-  const [parseError, setParseError] = useState('')
-  async function load(text: string, fileName?: string) {
-    setParseError(''); setWorkflow(null)
-    let parsed: unknown
-    try { parsed = JSON.parse(text) } catch { setParseError('不是有效的 JSON 文件。'); return }
-    const analysis = await store.api.analyze(parsed).catch(error => { setParseError(comfyErrorText(error)); return null })
-    if (!analysis) return
-    setWorkflow(parsed as ComfyWorkflow); setBindings(strip(analysis.bindings)); setWarnings(analysis.warnings)
-    if (!name && fileName) setName(fileName.replace(/\.json$/i, '').slice(0, 80))
-  }
-  return <div className="comfy-upload">
-    <label className="field"><span>选择导出 (API) 的 JSON 文件</span><input type="file" accept=".json,application/json" onChange={event => {
-      const file = event.target.files?.[0]; if (file) void file.text().then(text => load(text, file.name)) }} /></label>
-    {parseError && <p className="alert">{parseError}</p>}
-    {workflow && <>
-      <label className="field"><span>名称</span><input value={name} maxLength={80} onChange={event => setName(event.target.value)} /></label>
-      {warnings.map(warning => <p key={warning} className="subtle">⚠ {warning}</p>)}
-      <p className="subtle">已自动识别以下可在网页上修改的参数，可增删或改名：</p>
-      <BindingEditor workflow={workflow} bindings={bindings} onChange={setBindings} />
-      <div className="comfy-actions"><button className="primary" type="button" disabled={store.acting || !name.trim()} onClick={() => void store.createTemplate(name.trim(), workflow, bindings).then(template => { if (template) onDone(template.id) })}>保存工作流</button></div>
-    </>}
-  </div>
-})
-
-const TemplateEditor = observer(({ store, id, onDeleted }: { store: ComfyStore; id: string; onDeleted: () => void }) => {
-  const [template, setTemplate] = useState<ComfyTemplate | null>(null)
-  const [name, setName] = useState('')
-  const [bindings, setBindings] = useState<ComfyBinding[]>([])
-  useEffect(() => { let live = true; void store.api.template(id).then(value => { if (live) { setTemplate(value); setName(value.name); setBindings(strip(value.bindings)) } }); return () => { live = false } }, [store, id])
-  if (!template) return <p className="subtle">正在读取…</p>
-  return <div className="comfy-upload">
-    <label className="field"><span>名称</span><input value={name} maxLength={80} onChange={event => setName(event.target.value)} /></label>
-    <p className="subtle">版本 v{template.current_revision} · {Object.keys(template.workflow).length} 个节点 · 输出节点 {template.output_nodes.join(', ') || '无'}。修改参数会保存为新版本，已完成的作图记录保留各自使用的版本。</p>
-    <BindingEditor workflow={template.workflow} bindings={bindings} onChange={setBindings} />
-    <label className="field"><span>替换为新导出的工作流 JSON（会重新识别参数，生成新版本）</span><input type="file" accept=".json,application/json" onChange={event => {
-      const file = event.target.files?.[0]; if (!file) return
-      void file.text().then(text => {
-        let workflow: unknown
-        try { workflow = JSON.parse(text) } catch { window.alert('不是有效的 JSON 文件。'); return }
-        void store.updateTemplate(id, name.trim(), null, workflow).then(value => { if (value) { setTemplate(value); setBindings(strip(value.bindings)) } })
-      })
-    }} /></label>
-    <div className="comfy-actions">
-      <button className="primary" type="button" disabled={store.acting || !name.trim()} onClick={() => void store.updateTemplate(id, name.trim(), bindings).then(value => { if (value) setTemplate(value) })}>保存</button>
-      <button className="text-action danger" type="button" disabled={store.acting} onClick={() => { if (window.confirm('删除这个工作流？已完成的作图记录和图片会保留。')) void store.deleteTemplate(id).then(onDeleted) }}><Trash2 size={14} aria-hidden="true" /> 删除</button>
-    </div>
-  </div>
 })
 
 // Profiles -----------------------------------------------------------------------------
