@@ -246,6 +246,18 @@ This replaces the shared character library and default style pool above.
   lint/type-check and clean builds verify compatibility only; they do not
   establish paid-model pose accuracy.
 
+## Ground and rear-view coverage (2026-11-23)
+
+- Duo tests needed rear all-fours, looking back at the viewer and high angles;
+  the GPT library had no ground/lying items and neither library combined
+  `from behind` with `from above`. GPT adds a default-selected `ground`
+  category 「地面与背面回头」 (12 items, no weights: GPT strips them). Precise
+  appends 4 items to `ground` and 3 to `identity`; earlier IDs/order are unchanged.
+- Counts: GPT 76, Precise 93. Each library has ≥3 all-fours, lying,
+  `from behind` + `looking back` and `from behind` + `from above` items.
+- Use `from behind` + `looking back, looking at viewer` rather than body-part
+  words that may trip GPT moderation. Identity/outfit stay in traits.
+
 ## Bilingual trait advice (2026-11-12)
 
 - One explicit paid request returns English `suggestion` plus ordered

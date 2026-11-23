@@ -122,6 +122,23 @@ const GPT_LIBRARY = library('gpt', [
       'full body, from below, from side, standing, looking ahead, hands behind back, window light',
     ],
   },
+  {
+    id: 'ground', label: '地面与背面回头', description: '四肢着地、趴卧、侧卧与跪姿，以及从背后、俯视背面并回头看向观者',
+    prompts: [
+      'full body, from side, all fours, hands and knees on floor, back straight, looking ahead',
+      'full body, from above, all fours, hands and knees on floor, looking up at viewer',
+      'full body, from behind, all fours, hands and knees on floor, looking back, looking at viewer',
+      'full body, from above, from behind, all fours, hands and knees on floor, looking back, looking at viewer',
+      'full body, three-quarter view, crawling, one hand forward, looking ahead',
+      'full body, from above, lying, on stomach, head raised, elbows on floor, looking at viewer',
+      'full body, from above, from behind, lying, on stomach, looking back, looking at viewer',
+      'full body, three-quarter view, lying, on side, head resting on hand, relaxed',
+      'full body, from above, lying, on back, arms spread on floor, looking at viewer',
+      'full body, from behind, kneeling, hands on own thighs, looking back, looking at viewer',
+      'full body, from above, from behind, sitting, on floor, legs to one side, looking back, looking up',
+      'cowboy shot, from behind, standing, looking back, looking at viewer, hand on own hip',
+    ],
+  },
 ])
 
 const PRECISE_LIBRARY = library('precise', [
@@ -140,6 +157,9 @@ const PRECISE_LIBRARY = library('precise', [
       'upper body, from side, standing, hand on own chest, looking ahead',
       'full body, from above, standing, hands on own hips, looking up',
       'full body, from below, three-quarter view, walking, one foot forward, arms swinging',
+      'cowboy shot, from behind, standing, 1.2::looking back, looking at viewer::, hands behind back',
+      'full body, from behind, sitting, on floor, legs to one side, 1.2::looking back, looking at viewer::',
+      'full body, from above, from behind, standing, 1.2::looking back, looking up at viewer::',
     ],
   },
   {
@@ -218,6 +238,10 @@ const PRECISE_LIBRARY = library('precise', [
       'full body, three-quarter view, lying, on side, 1.25::supported on lower elbow::, hip on floor, knees bent, legs stacked',
       'full body, from above, lying, on stomach, 1.25::head and chest raised::, elbows on floor, forearms forward, legs straight',
       'full body, three-quarter view, kneeling, back knee on floor, front foot planted, hand opposite front leg on floor, 1.3::torso twisted, other arm straight up::',
+      'full body, from behind, all fours, 1.3::hands and knees on floor::, 1.2::looking back, looking at viewer::',
+      'full body, from above, from behind, all fours, 1.3::hands and knees on floor::, 1.2::looking back, looking up at viewer::',
+      'full body, from above, from behind, lying, on stomach, elbows on floor, 1.2::looking back, looking at viewer::',
+      'full body, from behind, kneeling, sitting on heels, hands on own thighs, 1.2::looking back, looking at viewer::',
     ],
   },
   {

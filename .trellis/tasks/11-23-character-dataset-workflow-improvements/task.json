@@ -1,0 +1,29 @@
+{
+  "id": "character-dataset-workflow-improvements",
+  "name": "character-dataset-workflow-improvements",
+  "title": "角色训练集工作流改进",
+  "description": "根据 11-22/23 双人测试经验改进角色训练集工作流：内容库视角覆盖、关键特征、排除项、导出信息与角色预设",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "codex",
+  "assignee": "codex",
+  "createdAt": "2026-11-23",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "11-23-character-library-rear-views",
+    "11-23-character-key-traits"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

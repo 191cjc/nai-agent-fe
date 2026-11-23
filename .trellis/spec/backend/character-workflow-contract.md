@@ -236,7 +236,7 @@ content slots. Historical singles/deleted runs remain readable, with content-slo
 labels and the existing deleted message where actual run state is unavailable.
 Browser guards reject
 both-null ids, invalid UUIDs, runs without an id and mismatched run ids. Defaults reuse
-`defaultCharacterStyles('gpt'|'precise')` and the existing 64/86-item libraries.
+`defaultCharacterStyles('gpt'|'precise')` and the existing 76/93-item libraries.
 
 All API/image access goes through the same-origin `WorkspaceApi`, supporting
 both `/` and `/novelai/`. Workflow reference origin must carry through retained
