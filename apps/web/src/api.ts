@@ -1,7 +1,7 @@
 import { isRecipeSnapshotList } from './recipe-snapshots'
 import { isSnapshot, isSnapshotPage, validRequestSections, type PromptSections, type PromptSnapshot, type PromptSnapshotCreate, type PromptSnapshotPage } from './prompt-sections'
 import type { DatasetDraw, DatasetRecipeSnapshot, RecipeReference, Recipe, RecipeSummary, SampleResult, StoredRecipe, StyleEdits } from './recipe'
-import { workflowDraftPayload, type WorkflowAdvice, type WorkflowDetail, type WorkflowDraft, type WorkflowLaunch, type WorkflowOperation, type WorkflowPage, type WorkflowPreparation, type WorkflowPreparationResult, type WorkflowRevision, type WorkflowSave, type WorkflowSummary, type WorkflowView } from './character-workflow-types'
+import { workflowDraftPayload, type WorkflowAdvice, type WorkflowDetail, type WorkflowDraft, type WorkflowLaunch, type WorkflowOperation, type WorkflowPage, type WorkflowPreparation, type WorkflowPreparationResult, type WorkflowRevision, type WorkflowSave, type WorkflowSummary, type WorkflowView, type SimilarWorkflow } from './character-workflow-types'
 export type { PromptSections, PromptSnapshot, PromptSnapshotCreate, PromptSnapshotEntry, PromptSnapshotSummary, PromptSnapshotPage } from './prompt-sections'
 
 export interface UserInfo {
@@ -69,6 +69,9 @@ export interface ReferenceUse {
   precise_type?: PreciseType | null
   precise_strength?: number | null
   precise_fidelity?: number | null
+  /** GPT only: identity tags stressed in the instruction and tags it must not draw. */
+  key_traits?: string | null
+  avoid_traits?: string | null
 }
 
 export type PreciseType = 'character' | 'style' | 'character&style'
@@ -110,6 +113,8 @@ export interface CharacterRunRequest {
   precise_type?: PreciseType
   precise_strength?: number
   precise_fidelity?: number
+  key_traits?: string
+  avoid_traits?: string
 }
 
 export interface CharacterRunPlan {
@@ -124,6 +129,8 @@ export interface CharacterRunPlan {
   precise_type?: PreciseType | null
   precise_strength?: number | null
   precise_fidelity?: number | null
+  key_traits?: string | null
+  avoid_traits?: string | null
 }
 
 export interface ExperimentContext {
@@ -885,6 +892,15 @@ export class WorkspaceApi {
 
   characterWorkflows(offset = 0, signal?: AbortSignal): Promise<WorkflowPage<WorkflowSummary>> {
     return this.request(`/api/character-workflows?limit=20&offset=${offset}`, { signal })
+  }
+
+  /** Other own workflows sharing hair/eye identity tags; read-only, no provider call. */
+  async similarCharacterWorkflows(id: string, signal?: AbortSignal): Promise<SimilarWorkflow[]> {
+    const page = await this.request<{ items: SimilarWorkflow[] }>(`/api/character-workflows/${encodeURIComponent(id)}/similar`, { signal })
+    if (!Array.isArray(page?.items) || !page.items.every(item => typeof item?.name === 'string' && Array.isArray(item.shared) && Array.isArray(item.suggestions))) {
+      throw new Error('相似角色响应无效。')
+    }
+    return page.items
   }
 
   async characterWorkflow(id: string, signal?: AbortSignal): Promise<WorkflowDetail> {

@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import re
 import time
 from typing import Literal, Self
 from uuid import UUID, uuid4
@@ -17,7 +18,7 @@ from .advice import (
     TraitTranslation,
     trait_advice_text,
 )
-from .dataset_plan import DatasetRunCreate
+from .dataset_plan import DatasetRunCreate, has_comment_line
 from .db import Database
 from .generations import (
     DatasetDraw,
@@ -29,6 +30,7 @@ from .generations import (
     ReferenceImageUse,
     ResultStorageUnavailable,
 )
+from .prompt_weights import strip_prompt_weights
 from .recipe_engine import MAX_ITEMS
 from .recipe_style import StyleEdits
 from .style_experiments import ReferenceMissing, RunConflict, RunState, RunStore
@@ -148,6 +150,9 @@ class WorkflowDraft(BaseModel):
     selected_views: WorkflowSelections = Field(default_factory=WorkflowSelections)
     corrections: WorkflowCorrections = Field(default_factory=WorkflowCorrections)
     traits: str = Field(default="", max_length=1000)
+    # Optional identity emphasis and exclusions; empty values keep legacy canonical bytes.
+    key_traits: str = Field(default="", max_length=300, exclude_if=lambda value: not value)
+    avoid_traits: str = Field(default="", max_length=500, exclude_if=lambda value: not value)
     translations: list[TraitTranslation] = Field(default_factory=list, max_length=100)
     traits_reviewed_fingerprint: str | None = Field(default=None, max_length=64)
     preparation: PreparationSettings = Field(default_factory=PreparationSettings)
@@ -158,6 +163,8 @@ class WorkflowDraft(BaseModel):
     def distinct_sources(self) -> Self:
         if len(set(self.source_reference_ids)) != len(self.source_reference_ids):
             raise ValueError("Duplicate source reference")
+        if any(has_comment_line(text) for text in (self.key_traits, self.avoid_traits)):
+            raise ValueError("Key and avoided traits must be visible tags")
         if len(canonical(self)) > 12 * 1024 * 1024:
             raise ValueError("Workflow draft exceeds budget")
         return self
@@ -234,6 +241,36 @@ class WorkflowSummary(BaseModel):
     version: int
     created_at: int
     updated_at: int
+
+
+class SimilarWorkflow(BaseModel):
+    id: str
+    name: str
+    shared: list[str]
+    suggestions: list[str]
+
+
+class SimilarWorkflowList(BaseModel):
+    items: list[SimilarWorkflow]
+
+
+# Hair/eye/hairstyle tags are what makes two characters merge in one image.
+_DISTINGUISHING = ("hair", "eyes", "bangs", "part", "braid", "bun", "ponytail", "twintails")
+
+
+def trait_tags(text: str) -> list[str]:
+    """Ordered, lower-cased, weight-free tags of a comma-separated trait text."""
+    tags: list[str] = []
+    plain = re.sub(r"\(([^():]+):\s*[\d.]+\)", r"\1", text or "")  # ComfyUI (tag:1.3)
+    for raw in strip_prompt_weights(plain).split(","):
+        tag = " ".join(raw.replace("_", " ").split()).lower()
+        if tag and tag not in tags:
+            tags.append(tag)
+    return tags
+
+
+def _distinguishing(tag: str) -> bool:
+    return any(word in tag for word in _DISTINGUISHING)
 
 
 class WorkflowDetail(WorkflowSummary):
@@ -402,6 +439,39 @@ class WorkflowStore:
             items=[WorkflowSummary(**dict(r)) for r in rows[:limit]],
             next_offset=offset + limit if len(rows) > limit else None,
         )
+
+    def similar(self, user_id, workflow_id) -> SimilarWorkflowList:
+        """Other own workflows whose identity tags overlap; read-only, no provider call."""
+        with self.database.connect() as connection:
+            own = self.own(connection, user_id, workflow_id)
+            rows = connection.execute(
+                "SELECT id,name,json_extract(draft_json,'$.traits') AS traits,"
+                "json_extract(draft_json,'$.key_traits') AS key_traits "
+                "FROM character_workflows WHERE user_id = ? AND id != ? "
+                "ORDER BY updated_at DESC,id DESC",
+                (user_id, own["id"]),
+            ).fetchall()
+            mine_row = connection.execute(
+                "SELECT json_extract(draft_json,'$.traits') AS traits,"
+                "json_extract(draft_json,'$.key_traits') AS key_traits "
+                "FROM character_workflows WHERE user_id = ? AND id = ?",
+                (user_id, own["id"]),
+            ).fetchone()
+        mine = set(trait_tags(f"{mine_row['traits'] or ''}, {mine_row['key_traits'] or ''}"))
+        found = []
+        for row in rows:
+            key = trait_tags(row["key_traits"] or "")
+            theirs = trait_tags(f"{row['traits'] or ''}, {row['key_traits'] or ''}")
+            shared = [tag for tag in theirs if tag in mine]
+            if not (len(shared) >= 3 or any(_distinguishing(tag) for tag in shared)):
+                continue
+            pool = key or [tag for tag in theirs if _distinguishing(tag)]
+            suggestions = [tag for tag in pool if tag not in mine][:10]
+            found.append(SimilarWorkflow(
+                id=row["id"], name=row["name"], shared=shared[:20], suggestions=suggestions,
+            ))
+        found.sort(key=lambda item: -len(item.shared))
+        return SimilarWorkflowList(items=found[:5])
 
     def _sources(self, connection, user_id, draft):
         result = []
@@ -838,9 +908,24 @@ class WorkflowStore:
             if content is None or config is None:
                 fail(422, "workflow_configuration_invalid", "Configure both dataset content pools")
             mode = "gpt" if provider == "gpt" else "precise"
+            key, avoid = draft.key_traits.strip(), draft.avoid_traits.strip()
+            traits = draft.traits
+            if mode == "precise" and key:
+                # NovelAI reads emphasis; the whole prefix still binds to the trigger in captions.
+                traits = f"{traits.strip().rstrip(',')}, 1.2::{key}::"
+                if len(traits) > 1000:
+                    fail(422, "workflow_traits_too_long", "Traits with key features are too long")
             character = {
                 "mode": mode,
-                "traits": draft.traits,
+                "traits": traits,
+                **(
+                    {
+                        **({"key_traits": key} if key else {}),
+                        **({"avoid_traits": avoid} if avoid else {}),
+                    }
+                    if mode == "gpt"
+                    else {}
+                ),
                 "reference_ids": [r.id for r in refs],
                 **(
                     {"gpt_quality": config.gpt_quality}
@@ -857,6 +942,9 @@ class WorkflowStore:
                 ),
             }
             parameters = config.parameters.model_dump(mode="json")
+            if mode == "precise" and avoid:
+                negative = parameters.get("negative_prompt", "").strip().rstrip(",")
+                parameters["negative_prompt"] = f"{negative}, {avoid}" if negative else avoid
             items = content.items
             if provider != branch:
                 # Content and its styles remain independent of execution settings.

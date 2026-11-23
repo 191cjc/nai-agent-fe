@@ -67,6 +67,9 @@ h1, h2, h3 { letter-spacing: 0; }
 .workflow-advice-history, .workflow-launches { display: grid; gap: 12px; }
 .workflow-library .dataset-categories { max-height: 550px; overflow: auto; }
 .workflow-traits { overflow-wrap: anywhere; white-space: pre-wrap; }
+.workflow-key-traits, .workflow-preset { display: grid; gap: 8px; }
+.workflow-similar p, .workflow-preset .prompt-hint { margin: 4px 0; overflow-wrap: anywhere; }
+.workflow-similar .text-action { margin-left: 6px; }
 .workflow-pending { padding: 12px; border: 1px solid #b6a2db; border-radius: 5px; margin-bottom: 12px; }
 .workflow-run { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 5px; }
 .workflow-run > .subtle { display: block; font-size: 11px; }

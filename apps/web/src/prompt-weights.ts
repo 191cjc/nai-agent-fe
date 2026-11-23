@@ -278,3 +278,21 @@ export function setPromptTagWeight(source: string, tag: PromptTag, weight: strin
   }
   return source.slice(0, tag.start) + `${nextWeight}::${tag.source}::` + source.slice(tag.end)
 }
+
+/**
+ * Remove NovelAI emphasis syntax and normalize tag separators for training captions.
+ * A numeric group keeps its text when the weight is positive; zero or negative groups
+ * (things the image avoids) are dropped, as is an unclosed group's tail. Mirrors
+ * api/src/novelai_api/prompt_weights.py and ~/lora-kit/build_dataset.py.
+ */
+export function plainPromptTags(text: string): string[] {
+  return text
+    .replace(/(^|[\s,([{])([+-]?(?:\d+(?:\.\d+)?|\.\d+))::([\s\S]*?)(?:::|$)/g,
+      (_match, lead: string, weight: string, body: string) => Number(weight) > 0 ? `${lead}${body}` : lead)
+    .replace(/(^|[\s,([{])[+-]?(?:\d+(?:\.\d+)?|\.\d+)::/g, '$1')
+    .replace(/::/g, '')
+    .replace(/[{}[\]]/g, '')
+    .split(/[,\r\n]+/)
+    .map(tag => tag.trim())
+    .filter(Boolean)
+}

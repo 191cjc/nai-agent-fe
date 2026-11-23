@@ -10,6 +10,7 @@ from .character_workflows import (
     LaunchPage,
     PreparationAccepted,
     RevisionPage,
+    SimilarWorkflowList,
     View,
     WorkflowAdvice,
     WorkflowCreate,
@@ -69,6 +70,14 @@ def register_workflow_routes(
     )
     def workflow_get(workflow_id: UUID, user: Annotated[object, Depends(require_user)]):
         return store.get(user.id, str(workflow_id))
+
+    @app.get(
+        "/api/character-workflows/{workflow_id}/similar",
+        response_model=SimilarWorkflowList,
+        responses=read_errors,
+    )
+    def workflow_similar(workflow_id: UUID, user: Annotated[object, Depends(require_user)]):
+        return store.similar(user.id, str(workflow_id))
 
     @app.put(
         "/api/character-workflows/{workflow_id}",

@@ -143,9 +143,18 @@ class ReferenceUse(BaseModel):
         default=None, ge=0, le=1.0, allow_inf_nan=False,
         exclude_if=lambda value: value is None,
     )
+    # GPT only: identity tags stressed in the instruction and tags it must not draw.
+    key_traits: str | None = Field(
+        default=None, min_length=1, max_length=300, exclude_if=lambda value: value is None,
+    )
+    avoid_traits: str | None = Field(
+        default=None, min_length=1, max_length=500, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def valid_mode(self) -> Self:
+        if self.mode != "gpt" and (self.key_traits is not None or self.avoid_traits is not None):
+            raise ValueError("Only GPT image mode has key or avoided traits")
         precise = (self.precise_type, self.precise_strength, self.precise_fidelity)
         if self.mode != "precise" and any(value is not None for value in precise):
             raise ValueError("Only Precise Reference has precise settings")

@@ -60,12 +60,22 @@ class CharacterRequest(BaseModel):
     precise_type: Literal["character", "style", "character&style"] | None = None
     precise_strength: float | None = Field(default=None, ge=0.01, le=1.0, allow_inf_nan=False)
     precise_fidelity: float | None = Field(default=None, ge=0, le=1.0, allow_inf_nan=False)
+    # GPT only: identity tags the instruction must stress, and tags it must not draw.
+    key_traits: str | None = Field(default=None, min_length=1, max_length=300)
+    avoid_traits: str | None = Field(default=None, min_length=1, max_length=500)
 
     @field_validator("traits")
     @classmethod
     def nonblank_traits(cls, value: str) -> str:
         if not value.strip() or has_comment_line(value):
             raise ValueError("Character traits must be visible, non-blank tags")
+        return value
+
+    @field_validator("key_traits", "avoid_traits")
+    @classmethod
+    def visible_tags(cls, value: str | None) -> str | None:
+        if value is not None and (not value.strip() or has_comment_line(value)):
+            raise ValueError("Key and avoided traits must be visible, non-blank tags")
         return value
 
     @model_validator(mode="after")
@@ -92,6 +102,8 @@ class CharacterRequest(BaseModel):
             self.precise_type, self.precise_strength, self.precise_fidelity,
         )):
             raise ValueError("Only Precise Reference has precise settings")
+        if self.mode != "gpt" and (self.key_traits is not None or self.avoid_traits is not None):
+            raise ValueError("Only GPT image mode has key or avoided traits")
         return self
 
 
@@ -109,11 +121,16 @@ class CharacterPlan(BaseModel):
     precise_type: Literal["character", "style", "character&style"] | None = None
     precise_strength: float | None = None
     precise_fidelity: float | None = None
+    key_traits: str | None = None
+    avoid_traits: str | None = None
 
     def use(self, ordinal: int) -> ReferenceUse:
         if self.mode == "gpt":
             # Every GPT item sees all references, like vibe transfer.
-            return ReferenceUse(mode="gpt", images=self.references, gpt_quality=self.gpt_quality)
+            return ReferenceUse(
+                mode="gpt", images=self.references, gpt_quality=self.gpt_quality,
+                key_traits=self.key_traits, avoid_traits=self.avoid_traits,
+            )
         if self.mode == "vibe":
             return ReferenceUse(
                 mode="vibe", images=self.references,
@@ -239,6 +256,8 @@ class DatasetRunCreate(BaseModel):
                 precise_type=self.character.precise_type,
                 precise_strength=self.character.precise_strength,
                 precise_fidelity=self.character.precise_fidelity,
+                key_traits=self.character.key_traits,
+                avoid_traits=self.character.avoid_traits,
             )
         # The longest effective style bounds every rotated style/item combination.
         longest = max(
@@ -345,5 +364,7 @@ class DatasetRunCreate(BaseModel):
                 precise_type=self.character.precise_type,
                 precise_strength=self.character.precise_strength,
                 precise_fidelity=self.character.precise_fidelity,
+                key_traits=self.character.key_traits,
+                avoid_traits=self.character.avoid_traits,
             ).model_dump(mode="json", exclude_none=True)
         return json.dumps(definition, sort_keys=True, separators=(",", ":")), str(len(self.items))

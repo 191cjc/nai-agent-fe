@@ -296,3 +296,30 @@ def test_settings_default_gpt_endpoint_to_relay_and_hide_key(tmp_path) -> None:
     assert "k-secret" not in repr(settings)
     with pytest.raises(ValueError):
         Settings(tmp_path / "x.sqlite3", "https://o.example", gpt_image_base_url="http://plain")
+
+
+def test_prompt_stresses_key_traits_and_lists_avoided_traits() -> None:
+    group = gpt_group()
+    group.reference = group.reference.model_copy(update={
+        "key_traits": "1.3::center part::, parted bangs", "avoid_traits": "hair between eyes",
+    })
+    lines = gpt_prompt(group).split("\n")
+    character = lines.index("Character: 1girl, katana")
+    assert lines[character + 1] == (
+        "Key identity features (must be clearly visible and exact): center part, parted bangs"
+    )
+    assert lines[character + 2] == "Do not draw: hair between eyes"
+    assert "key_traits" not in gpt_group().reference.model_dump(mode="json")
+
+
+def test_key_and_avoided_traits_are_gpt_only() -> None:
+    with pytest.raises(ValidationError):
+        GenerationRequest.model_validate({**gpt_group().model_dump(mode="json"), "reference": {
+            "mode": "vibe", "images": [{"id": str(uuid4()), "sha256": "0" * 64}],
+            "key_traits": "center part",
+        }})
+    with pytest.raises(ValidationError):
+        gpt_run([uuid4()], key_traits="// hidden\ncenter part")
+    plan = gpt_run([uuid4()], key_traits="center part", avoid_traits="braid")
+    assert plan.character.key_traits == "center part"
+    assert plan.character.avoid_traits == "braid"

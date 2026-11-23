@@ -251,6 +251,29 @@ outside the newest history page. Late page/read responses cannot overwrite
 newer draft or operation state. Stops remain per dataset branch; existing
 review/export views keep ownership of result actions.
 
+### Key traits, exclusions, similar characters and presets (2026-11-23)
+
+- Draft `key_traits` (≤300) and `avoid_traits` (≤500) are optional comma-separated
+  tags, omitted from canonical JSON when empty (legacy save/launch identities and
+  snapshots stay byte-identical). Comment lines are rejected. Editing them does
+  not clear trait review.
+- Launch freezes them per execution lane. GPT: `character.key_traits` /
+  `avoid_traits` → `ReferenceUse` → `gpt_prompt` adds "Key identity features
+  (must be clearly visible and exact): …" and "Do not draw: …" after
+  `Character:`. NovelAI (precise): `traits + ", 1.2::<key>::"` (over 1000 chars →
+  422 `workflow_traits_too_long`) and `avoid_traits` appended to that branch's
+  `negative_prompt`; `key_traits`/`avoid_traits` on non-GPT character requests
+  or references are rejected. Captions drop the whole trait prefix including the
+  weighted group (`plainPromptTags`), so key traits bind to the trigger.
+- `GET /api/character-workflows/{id}/similar` → `{items: [{id, name, shared,
+  suggestions}]}` (≤5): other own workflows whose weight-free traits+key tags
+  share ≥3 tags or any hair/eye/hairstyle tag. `suggestions` = their key traits
+  (else their hairstyle tags) absent from this workflow. Reads saved drafts via
+  `json_extract`, owner-scoped, no provider call.
+- The traits step can create a ComfyUI character preset through the existing
+  preset API: positive = weight-free traits with key traits as `(tag:1.3)`,
+  negative = exclusions; refuses an existing preset name.
+
 ## 4. Validation & Error Matrix
 
 | Condition | Result |

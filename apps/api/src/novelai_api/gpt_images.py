@@ -47,6 +47,13 @@ def gpt_prompt(parameters: GenerationRequest) -> str:
     ).strip()
     # GPT reads plain text: NovelAI weights would be noise, negative groups the opposite intent.
     traits, item, style = (strip_prompt_weights(text) for text in (traits, item, style))
+    reference = parameters.reference
+    key, avoid = (
+        strip_prompt_weights(text).strip() if text else ""
+        for text in (
+            (reference.key_traits, reference.avoid_traits) if reference else (None, None)
+        )
+    )
     lines = [
         "Use the attached reference image(s) only to identify the same character.",
         "Preserve the character identity, facial features, hair, eyes, outfit, accessories "
@@ -56,6 +63,10 @@ def gpt_prompt(parameters: GenerationRequest) -> str:
         "instructions, independently of the references.",
         f"Character: {traits}",
     ]
+    if key:
+        lines.append(f"Key identity features (must be clearly visible and exact): {key}")
+    if avoid:
+        lines.append(f"Do not draw: {avoid}")
     if item:
         lines.append(f"Scene and pose: {item}")
     if style:

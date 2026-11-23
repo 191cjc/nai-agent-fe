@@ -33,6 +33,9 @@ export interface WorkflowDraft {
   selected_views: Record<typeof LEGACY_WORKFLOW_VIEWS[number], string | null> & Partial<Record<'left' | 'right', string | null>>
   corrections: Record<typeof LEGACY_WORKFLOW_VIEWS[number], string> & Partial<Record<'left' | 'right', string>>
   traits: string
+  /** Optional; omitted when empty to keep legacy identities. */
+  key_traits?: string
+  avoid_traits?: string
   translations: TraitAdviceResult['translations']
   traits_reviewed_fingerprint: string | null
   preparation: { width: number; height: number; quality: 'low' | 'medium' | 'high' }
@@ -65,6 +68,7 @@ export interface WorkflowLaunch {
   gpt_run_id: string | null; novelai_run_id: string | null
   gpt_run: ExperimentRunState | null; novelai_run: ExperimentRunState | null
 }
+export interface SimilarWorkflow { id: string; name: string; shared: string[]; suggestions: string[] }
 export interface WorkflowPage<T> { items: T[]; next_offset: number | null }
 export interface WorkflowSave {
   expected_version: number; name: string; draft: WorkflowDraft
@@ -87,6 +91,8 @@ export function workflowDraftPayload(draft: WorkflowDraft): WorkflowDraft {
   if (result.view_mode !== 'four') delete result.view_mode
   if (result.dataset_mode === undefined || result.dataset_mode === 'both') delete result.dataset_mode
   if (!result.design_notes) delete result.design_notes
+  if (!result.key_traits) delete result.key_traits
+  if (!result.avoid_traits) delete result.avoid_traits
   for (const view of ['left', 'right'] as const) {
     if (result.selected_views[view] == null) delete result.selected_views[view]
     if (!result.corrections[view]) delete result.corrections[view]

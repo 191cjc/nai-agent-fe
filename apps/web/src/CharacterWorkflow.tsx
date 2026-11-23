@@ -13,7 +13,9 @@ import { DEFAULT_NOVELAI_NEGATIVE_PROMPT } from './generation-defaults'
 import { defaultCharacterStyles, characterStylePresets } from './style-presets'
 import { characterCategories, type CharacterMode } from './character-prompts'
 import { datasetItems, GPT_SIZES, NAI_SHAPE_SIZES, MAX_STYLE_POOL, MAX_TRAITS_LENGTH, type DatasetEntry } from './dataset-run'
-import { VIEW_LABELS, workflowActive, type WorkflowAdvice, type WorkflowDraft, type WorkflowProviderConfig, type WorkflowView } from './character-workflow-types'
+import { appendTag, presetPrompts, MAX_AVOID_TRAITS_LENGTH, MAX_KEY_TRAITS_LENGTH } from './character-key-traits'
+import type { ComfyLora } from './comfy-api'
+import { VIEW_LABELS, workflowActive, type SimilarWorkflow, type WorkflowAdvice, type WorkflowDraft, type WorkflowProviderConfig, type WorkflowView } from './character-workflow-types'
 import type { CharacterWorkflowStore } from './character-workflow-store'
 
 const STEPS = ['角色视图', '角色特征', '训练集']
@@ -253,6 +255,7 @@ const TraitsStep = observer(({ app }: { app: AppStore }) => {
     <label className="field"><span>英文角色特征（每条共用，导出 caption 时用触发词代替）</span><textarea rows={4} maxLength={MAX_TRAITS_LENGTH} value={draft.traits} spellCheck={false}
       placeholder="保留角色身份、发型、眼睛、服装等特征，动作与画风放在各自内容库和画风池"
       onChange={event => store.update(current => ({ ...current, traits: event.target.value, translations: [] }))} /></label>
+    <KeyTraits app={app} />
     {draft.translations.length > 0 && <div className="trait-translations"><strong>已保存的中文对照</strong><dl>{draft.translations.map((entry, index) => <div key={index}><dt>{entry.tag}</dt><dd>{entry.translation}</dd></div>)}</dl></div>}
     <p className={store.traitsReviewed ? 'experiment-note' : 'prompt-hint'}>{store.traitsReviewed ? `当前${store.viewLabel}和角色特征已确认。` : '视图、设计说明或特征更改后，需要明确检查并确认；手动文字会保留。'}</p>
     <div className="experiment-config-actions">
@@ -265,6 +268,87 @@ const TraitsStep = observer(({ app }: { app: AppStore }) => {
     <div className="workflow-advice-history">{store.advice.map(item => <AdviceResult key={`${item.id}:${item.status}`} app={app} item={item} />)}</div>
     {store.adviceNext !== null && <button className="text-action" type="button" disabled={store.moreLoading} onClick={() => void store.loadMore('advice')}>加载更早的建议</button>}
   </>
+})
+
+/** Key identity traits, exclusions, similar-character hints and preset creation. */
+const KeyTraits = observer(({ app }: { app: AppStore }) => {
+  const store = app.characterWorkflows
+  const draft = store.draft!
+  const id = store.detail?.id
+  const version = store.detail?.version
+  const [similar, setSimilar] = useState<SimilarWorkflow[]>([])
+  useEffect(() => {
+    if (!id) return
+    const controller = new AbortController()
+    app.api.similarCharacterWorkflows(id, controller.signal)
+      .then(items => { if (!controller.signal.aborted) setSimilar(items) })
+      .catch(() => { if (!controller.signal.aborted) setSimilar([]) })
+    return () => controller.abort()
+  }, [app, id, version])
+  const addAvoid = (tag: string) => store.update(current => ({ ...current, avoid_traits: appendTag(current.avoid_traits ?? '', tag) }))
+  return <section className="workflow-key-traits">
+    <label className="field"><span>关键特征（3～5 个最能认出角色的标签；GPT 提示中重点强调，NovelAI 加权 1.2，同样不进训练描述）</span>
+      <input value={draft.key_traits ?? ''} maxLength={MAX_KEY_TRAITS_LENGTH} spellCheck={false} placeholder="例如 center part, parted bangs, green crystal hair ornament"
+        onChange={event => store.update(current => ({ ...current, key_traits: event.target.value }))} /></label>
+    <label className="field"><span>排除项（不能出现的特征；GPT 写明不要画，NovelAI 追加到负面词）</span>
+      <input value={draft.avoid_traits ?? ''} maxLength={MAX_AVOID_TRAITS_LENGTH} spellCheck={false} placeholder="例如 hair between eyes, side braids"
+        onChange={event => store.update(current => ({ ...current, avoid_traits: event.target.value }))} /></label>
+    {similar.length > 0 && <div className="workflow-similar"><strong>相似角色（同框时容易融合）</strong>
+      {similar.map(item => <p key={item.id}>{item.name}：共有 {item.shared.join(', ')}
+        {item.suggestions.length > 0 && <> · 加入排除项：{item.suggestions.map(tag =>
+          <button key={tag} className="text-action" type="button" disabled={store.actionLocked} onClick={() => addAvoid(tag)}>{tag}</button>)}</>}</p>)}
+    </div>}
+    <PresetFromWorkflow app={app} />
+  </section>
+})
+
+const PresetFromWorkflow = observer(({ app }: { app: AppStore }) => {
+  const store = app.characterWorkflows
+  const draft = store.draft!
+  const [open, setOpen] = useState(false)
+  const [loras, setLoras] = useState<ComfyLora[] | null>(null)
+  const [form, setForm] = useState({ name: '', lora: '', trigger: '', strength: '1' })
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  useEffect(() => {
+    if (!open || loras) return
+    let live = true
+    app.comfy.api.loras().then(items => { if (live) setLoras(items) }).catch(() => { if (live) { setLoras([]); setMessage('无法读取 LoRA 库。') } })
+    return () => { live = false }
+  }, [app, open, loras])
+  const prompts = presetPrompts(draft.traits, draft.key_traits ?? '', draft.avoid_traits ?? '')
+  const strength = Number(form.strength)
+  const name = (form.name || store.detail?.name || '').trim()
+  const valid = Boolean(name && form.lora && form.trigger.trim() && prompts.positive && Number.isFinite(strength) && strength >= -4 && strength <= 4)
+  const create = async () => {
+    setBusy(true); setMessage('')
+    try {
+      const existing = await app.comfy.api.characterPresets()
+      if (existing.some(preset => preset.name === name)) { setMessage(`已有名为「${name}」的预设，请换一个名称。`); return }
+      await app.comfy.api.createCharacterPreset({ name, lora_name: form.lora, trigger: form.trigger.trim(), strength, ...prompts })
+      setMessage(`已创建角色预设「${name}」，场景作图中可直接选用。`)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '创建预设失败。')
+    } finally { setBusy(false) }
+  }
+  if (!open) return <button className="text-action" type="button" onClick={() => setOpen(true)}>用当前特征生成 ComfyUI 角色预设…</button>
+  return <div className="workflow-preset">
+    <strong>生成角色预设</strong>
+    <label className="field"><span>名称</span><input value={form.name} placeholder={store.detail?.name} maxLength={200} onChange={event => setForm({ ...form, name: event.target.value })} /></label>
+    <label className="field"><span>LoRA</span><select value={form.lora} onChange={event => setForm({ ...form, lora: event.target.value })}>
+      <option value="">{loras === null ? '读取中…' : '选择 LoRA 库中的文件'}</option>
+      {(loras ?? []).map(lora => <option key={lora.sha256} value={lora.file_name}>{lora.file_name}</option>)}
+    </select></label>
+    <label className="field"><span>触发词</span><input value={form.trigger} maxLength={200} spellCheck={false} placeholder="例如 aoqinuoya" onChange={event => setForm({ ...form, trigger: event.target.value })} /></label>
+    <label className="field"><span>强度</span><input type="number" step="0.05" min={-4} max={4} value={form.strength} onChange={event => setForm({ ...form, strength: event.target.value })} /></label>
+    <p className="prompt-hint">正向：{prompts.positive || '（请先填写特征）'}</p>
+    <p className="prompt-hint">负向：{prompts.negative || '（无排除项）'}</p>
+    {message && <p className="experiment-note">{message}</p>}
+    <div className="experiment-config-actions">
+      <button className="secondary" type="button" disabled={!valid || busy} onClick={() => void create()}>创建预设</button>
+      <button className="text-action" type="button" onClick={() => setOpen(false)}>收起</button>
+    </div>
+  </div>
 })
 
 const ExecutionSettings = observer(({ app, branch }: { app: AppStore; branch: DatasetProvider }) => {
@@ -378,6 +462,8 @@ const DatasetStep = observer(({ app }: { app: AppStore }) => {
   return <>
     <SelectedViews app={app} />
     <p className="workflow-traits"><strong>共用角色特征：</strong>{draft.traits || '尚未填写'}</p>
+    {draft.key_traits?.trim() && <p className="workflow-traits"><strong>关键特征：</strong>{draft.key_traits}</p>}
+    {draft.avoid_traits?.trim() && <p className="workflow-traits"><strong>排除项：</strong>{draft.avoid_traits}</p>}
     {!store.traitsReviewed && <p className="alert">请在第二步检查并确认当前{store.viewLabel}的角色特征。</p>}
     <label className="field"><span>训练集生图服务</span><select value={mode}
       onChange={event => store.update(current => ({ ...current, dataset_mode: event.target.value as WorkflowDraft['dataset_mode'] }))}>

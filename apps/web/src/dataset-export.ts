@@ -1,6 +1,6 @@
 import { ApiFailure, type GenerationRequest, type GenerationView, type WorkspaceApi } from './api'
 import { sanitizedPng } from './png-export'
-import { compilePromptComments } from './prompt-weights'
+import { compilePromptComments, plainPromptTags as captionTags } from './prompt-weights'
 import { imageMirrored, imagePurged } from './result-images'
 
 const MAX_ZIP_BYTES = 0xffff_ffff - 64 * 1024 * 1024
@@ -78,24 +78,6 @@ class ZipWriter {
     end.setUint32(16, this.offset, true)
     return new Blob([...this.parts, ...this.central, end.buffer], { type: 'application/zip' })
   }
-}
-
-/**
- * Remove NovelAI emphasis syntax and normalize tag separators for training captions.
- * A numeric group keeps its text when the weight is positive; zero or negative groups
- * (things the image avoids) are dropped, as is an unclosed group's tail. Mirrors
- * api/src/novelai_api/prompt_weights.py and ~/lora-kit/build_dataset.py.
- */
-function captionTags(text: string): string[] {
-  return text
-    .replace(/(^|[\s,([{])([+-]?(?:\d+(?:\.\d+)?|\.\d+))::([\s\S]*?)(?:::|$)/g,
-      (_match, lead: string, weight: string, body: string) => Number(weight) > 0 ? `${lead}${body}` : lead)
-    .replace(/(^|[\s,([{])[+-]?(?:\d+(?:\.\d+)?|\.\d+)::/g, '$1')
-    .replace(/::/g, '')
-    .replace(/[{}[\]]/g, '')
-    .split(/[,\r\n]+/)
-    .map(tag => tag.trim())
-    .filter(Boolean)
 }
 
 /**

@@ -1251,3 +1251,75 @@ def test_gpt_preparation_transport_accepts_four_sources_and_one_base(quality):
     assert snapshots[0]["n"] == "1" and len(snapshots[0]["images"]) == 5
     assert snapshots[0]["quality"] == quality
     assert "synthetic-key" not in json.dumps(snapshots)
+
+
+def test_key_and_avoided_traits_freeze_into_both_branches_without_legacy_drift(state):
+    _database, user, _manager, store, _service, detail, _fake = state
+    assert "key_traits" not in WorkflowDraft().model_dump(mode="json")
+    assert "avoid_traits" not in WorkflowDraft().model_dump(mode="json")
+    with pytest.raises(ValidationError):
+        WorkflowDraft(key_traits="// hidden\ncenter part")
+    ready = selected(state, review=True, configs=True)
+    draft = ready.draft.model_dump(mode="json")
+    draft.update(key_traits="center part, parted bangs", avoid_traits="hair between eyes")
+    draft["novelai"]["parameters"]["negative_prompt"] = "lowres"
+    ready = store.save(user, detail.id, WorkflowSave(
+        expected_version=ready.version, name=ready.name, draft=draft,
+    ))
+    # Editing key/avoided traits does not clear the trait review.
+    assert ready.draft.traits_reviewed_fingerprint == ready.selection_fingerprint
+    launch = store.launch(user, detail.id, WorkflowOperation(
+        operation_id=uuid4(), expected_version=ready.version,
+    ), gpt_model="server-selected-gpt")
+    gpt, novelai = launch.gpt_run, launch.novelai_run
+    assert gpt.character.traits == "blue hair, amber eyes"
+    assert gpt.character.key_traits == "center part, parted bangs"
+    assert gpt.character.avoid_traits == "hair between eyes"
+    assert gpt.parameters.negative_prompt == ""
+    assert novelai.character.traits == "blue hair, amber eyes, 1.2::center part, parted bangs::"
+    assert novelai.character.key_traits is None and novelai.character.avoid_traits is None
+    assert novelai.parameters.negative_prompt == "lowres, hair between eyes"
+
+
+def test_overlong_weighted_traits_are_refused(state):
+    _database, user, _manager, store, _service, detail, _fake = state
+    ready = selected(state, review=True, configs=True)
+    draft = ready.draft.model_dump(mode="json")
+    draft.update(traits=", ".join(["blue hair"] * 90), key_traits="center part")
+    draft["traits_reviewed_fingerprint"] = None
+    ready = store.save(user, detail.id, WorkflowSave(
+        expected_version=ready.version, name=ready.name, draft=draft, acknowledge_traits=True,
+    ))
+    with pytest.raises(WorkflowFailure) as error:
+        store.launch(user, detail.id, WorkflowOperation(
+            operation_id=uuid4(), expected_version=ready.version,
+        ), gpt_model="server-selected-gpt")
+    assert error.value.code == "workflow_traits_too_long"
+
+
+def test_similar_workflows_share_identity_tags_and_suggest_their_key_traits(state):
+    database, user, _manager, store, _service, detail, _fake = state
+
+    def create(name, **fields):
+        return store.create(user, WorkflowCreate(
+            id=uuid4(), name=name, draft=WorkflowDraft(**fields),
+        ))
+
+    mine = create("Mine", traits="blonde hair, long hair, golden eyes",
+                  key_traits="(center part:1.4)")
+    create("Blonde rival", traits="1.2::blonde hair::, green eyes, side braids",
+           key_traits="hair between eyes, side braids")
+    create("Unrelated", traits="black hair, red eyes")
+    create("No key", traits="blonde hair, twin buns, white dress")
+    other_owner = owner(database, "someone-else")
+    store.create(other_owner, WorkflowCreate(
+        id=uuid4(), name="Foreign", draft=WorkflowDraft(traits="blonde hair, ponytail"),
+    ))
+    result = store.similar(user, mine.id).items
+    names = {item.name: item for item in result}
+    assert set(names) == {"Blonde rival", "No key"}
+    assert names["Blonde rival"].shared == ["blonde hair"]
+    assert names["Blonde rival"].suggestions == ["hair between eyes", "side braids"]
+    assert names["No key"].suggestions == ["twin buns"]
+    with pytest.raises(WorkflowFailure):
+        store.similar(other_owner, mine.id)

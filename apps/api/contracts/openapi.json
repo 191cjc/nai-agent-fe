@@ -287,6 +287,17 @@
       "CharacterPlan": {
         "description": "Frozen character block: reference ids are pinned to their digests at creation.",
         "properties": {
+          "avoid_traits": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avoid Traits"
+          },
           "gpt_quality": {
             "anyOf": [
               {
@@ -313,6 +324,17 @@
               }
             ],
             "title": "Information Extracted"
+          },
+          "key_traits": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Traits"
           },
           "mode": {
             "enum": [
@@ -448,6 +470,19 @@
       },
       "CharacterRequest": {
         "properties": {
+          "avoid_traits": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avoid Traits"
+          },
           "gpt_quality": {
             "anyOf": [
               {
@@ -476,6 +511,19 @@
               }
             ],
             "title": "Information Extracted"
+          },
+          "key_traits": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Traits"
           },
           "mode": {
             "enum": [
@@ -6365,6 +6413,19 @@
       "ReferenceUse": {
         "description": "Frozen reference images for one dataset group; bytes stay in the private store.",
         "properties": {
+          "avoid_traits": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avoid Traits"
+          },
           "gpt_quality": {
             "anyOf": [
               {
@@ -6402,6 +6463,19 @@
               }
             ],
             "title": "Information Extracted"
+          },
+          "key_traits": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Traits"
           },
           "mode": {
             "enum": [
@@ -7412,6 +7486,56 @@
         "title": "SharedSnapshotEntry",
         "type": "object"
       },
+      "SimilarWorkflow": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "shared": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Shared",
+            "type": "array"
+          },
+          "suggestions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Suggestions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "shared",
+          "suggestions"
+        ],
+        "title": "SimilarWorkflow",
+        "type": "object"
+      },
+      "SimilarWorkflowList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarWorkflow"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "SimilarWorkflowList",
+        "type": "object"
+      },
       "Slot": {
         "additionalProperties": false,
         "properties": {
@@ -8049,6 +8173,12 @@
       "WorkflowDraft": {
         "additionalProperties": false,
         "properties": {
+          "avoid_traits": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Avoid Traits",
+            "type": "string"
+          },
           "corrections": {
             "$ref": "#/components/schemas/WorkflowCorrections"
           },
@@ -8077,6 +8207,12 @@
                 "type": "null"
               }
             ]
+          },
+          "key_traits": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Key Traits",
+            "type": "string"
           },
           "novelai": {
             "anyOf": [
@@ -10885,6 +11021,92 @@
           }
         },
         "summary": "Workflow Revision Get"
+      }
+    },
+    "/api/character-workflows/{workflow_id}/similar": {
+      "get": {
+        "operationId": "workflow_similar_api_character_workflows__workflow_id__similar_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimilarWorkflowList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Workflow Similar"
       }
     },
     "/api/comfy/character-presets": {
