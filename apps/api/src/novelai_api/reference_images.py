@@ -18,8 +18,6 @@ from .db import Database
 MAX_REFERENCE_BYTES = 8 * 1024 * 1024
 MAX_REFERENCE_SIDE = 2048
 MIN_REFERENCE_SIDE = 64
-MAX_REFERENCES_PER_OWNER = 20
-MAX_REFERENCE_BYTES_PER_OWNER = 128 * 1024 * 1024
 MAX_VIBE_TOKEN_BYTES = 8 * 1024 * 1024
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -149,19 +147,8 @@ class ReferenceImageStore:
             finally:
                 os.close(descriptor)
             try:
+                # No per-owner count/size quota: the library is unbounded by design.
                 with self.database.connect(write=True) as connection:
-                    count, total = connection.execute(
-                        "SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM reference_images "
-                        "WHERE user_id = ?", (user_id,),
-                    ).fetchone()
-                    if (
-                        count >= MAX_REFERENCES_PER_OWNER
-                        or total + len(data) > MAX_REFERENCE_BYTES_PER_OWNER
-                    ):
-                        raise ReferenceFailure(
-                            409, "reference_quota_exceeded",
-                            "Reference image limit reached; delete unused images first",
-                        )
                     connection.execute(
                         "INSERT INTO reference_images (user_id, id, sha256, mime_type, width, "
                         "height, byte_size, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

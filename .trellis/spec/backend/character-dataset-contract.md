@@ -40,8 +40,8 @@ workflow revisions add `origin: 'workflow'` and use retained generation bytes.
 ## Contracts
 
 - Header-only validation (no image decoder dependency): PNG signature+IHDR
-  or JPEG SOFn; sides 64..2048. Quota per owner: 20 images / 128 MiB, checked
-  in the insert transaction; the file is removed if the insert fails.
+  or JPEG SOFn; sides 64..2048, ≤ 8 MiB each. No per-owner count/size quota; the file
+  is removed if the insert fails.
 - Group N: `style = styles[(N−1) mod S]` (or the frozen style),
   `positive = traits.strip() + ", " + item.prompt.strip()`,
   seed `base + N − 1`. Vibe: all references, model must be V4/V4.5 (V5
@@ -119,7 +119,7 @@ workflow revisions add `origin: 'workflow'` and use retained generation bytes.
 ## Tests Required
 
 Fakes/MockTransport only (`tests/test_character_runs.py`, `test_advice.py`):
-header validation, private modes, quota, owner isolation, in-use delete,
+header validation, private modes, unbounded library, owner isolation, in-use delete,
 definition validation matrix, vibe/img2img arguments and redacted snapshots,
 style/reference rotation, changed bytes failing one group, API upload/pick/
 list/bytes/delete/trait advice, ordinary-generation rejection, legacy

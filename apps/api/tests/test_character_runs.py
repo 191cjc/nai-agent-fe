@@ -29,7 +29,6 @@ from novelai_api.generations import (
 )
 from novelai_api.mcp_images import NovelAiMcpProvider
 from novelai_api.reference_images import (
-    MAX_REFERENCES_PER_OWNER,
     ReferenceFailure,
     ReferenceImageStore,
     inspect_image,
@@ -148,12 +147,9 @@ def test_store_keeps_private_files_quota_owner_isolation_and_in_use_guard(
     assert store.read(alice, image.id)[1] == png()
     assert store.read(bob, image.id) is None and store.list(bob) == []
     assert store.delete(bob, image.id) is False
-    for _index in range(MAX_REFERENCES_PER_OWNER - 1):
+    for _index in range(24):  # beyond the former 20-image quota: the library is unbounded
         store.add(alice, png(), source="upload")
-    with pytest.raises(ReferenceFailure) as quota:
-        store.add(alice, png(), source="upload")
-    assert quota.value.code == "reference_quota_exceeded"
-    assert len(list((store.path / alice).iterdir())) == MAX_REFERENCES_PER_OWNER
+    assert len(list((store.path / alice).iterdir())) == 25
     path.write_bytes(png(width=600))
     assert store.read(alice, image.id) is None  # changed bytes never match the digest
 
