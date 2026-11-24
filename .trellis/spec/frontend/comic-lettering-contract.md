@@ -31,9 +31,28 @@ no API, database or ComfyUI workflow change.
 - Vertical writing: columns right-to-left, glyphs top-to-bottom, long marks
   and brackets rotated 90°, 、。，． shifted to the upper right.
 
+## Blur / mosaic regions
+- `lettering-regions.ts` (tests: `lettering-regions.test.ts`). Regions are
+  rect or ellipse, centre + size in image px, with `strength` (blur radius or
+  mosaic cell px) and `feather` (soft edge px).
+- Draw order is fixed: original image → regions (each sampling the original,
+  not earlier regions) → lettering → editor-only selection marks. Regions are
+  never drawn above text; hit testing checks lettering before regions, and the
+  selected region's corner handles before anything.
+- Mosaic cells align to a global `strength` grid so moving a region does not
+  shimmer. Blur samples a margin of `3 × strength` around the region and draws
+  a sharp copy underneath so image borders do not fade to transparent.
+- Without canvas `filter` support, blur falls back to downscale/upscale and
+  edges are hard; keep that fallback.
+- The preview passes a `RegionCache` (keyed by region geometry/settings, pruned
+  to the regions of the current frame) so dragging balloons does not re-blur.
+  Export renders without a cache.
+
 ## Storage
 - localStorage only: `comic-lettering:<imageId>` plus `comic-lettering-index`.
-  Newest 40 layouts kept; empty layouts are removed. Stored JSON is untrusted:
+  Newest 40 layouts kept; layouts with no items and no regions are removed.
+  `regions` is optional in stored JSON (layouts saved before regions load with
+  none); item and region ids share one namespace and are de-duplicated. Stored JSON is untrusted:
   `normalizeLettering` drops unknown kinds and clamps sizes/wrap/text/item count.
 - Lettering text is the operator's own data in their browser; it is never sent
   to the server or logged.

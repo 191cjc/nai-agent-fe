@@ -33,7 +33,7 @@ This directory contains guidelines for frontend development. Fill in each file w
 | [Random Dataset Recipes](../backend/dataset-recipe-contract.md) | Recipe editor, bulk edits, glosses and review draw filter | In use |
 | [Remote ComfyUI](../backend/remote-comfyui-contract.md) | Lazy full-screen ComfyUI page: servers, profiles, templates, compose and gallery with bounded object-URL cache | In use |
 | [Canvas Layout Contract](./canvas-layout-contract.md) | Main image canvas, collapsible prompt dock and persistent operation controls | In use |
-| [Comic Lettering](./comic-lettering-contract.md) | Front-end manga balloons/captions/SFX over gallery images, WYSIWYG PNG export and bounded local layouts | In use |
+| [Comic Lettering](./comic-lettering-contract.md) | Front-end manga balloons/captions/SFX and local blur/mosaic regions over gallery images, WYSIWYG PNG export and bounded local layouts | In use |
 
 ---
 

@@ -6,6 +6,8 @@
  * 2D context and is shared by the live preview and the full-resolution PNG export.
  */
 
+import { cornerAt, insideRegion, normalizeRegions, renderRegionSelection, type BlurRegion, type Corner } from './lettering-regions.ts'
+
 export type LetterKind = 'speech' | 'thought' | 'shout' | 'caption' | 'sfx'
 export type LetterFont = 'sans' | 'serif'
 export interface Point { x: number; y: number }
@@ -32,7 +34,8 @@ export interface LetterItem {
   stroke: string
 }
 
-export interface Lettering { version: 1; items: LetterItem[] }
+/** `regions` was added later; layouts stored without it load with no regions. */
+export interface Lettering { version: 1; items: LetterItem[]; regions: BlurRegion[] }
 
 export const KIND_LABEL: Record<LetterKind, string> = { speech: '对白', thought: '心声', shout: '喊叫', caption: '旁白', sfx: '拟声' }
 export const KINDS = Object.keys(KIND_LABEL) as LetterKind[]
@@ -99,7 +102,8 @@ export function normalizeLettering(raw: unknown): Lettering {
       stroke: typeof value.stroke === 'string' && COLOR.test(value.stroke) ? value.stroke : '#000000',
     })
   }
-  return { version: 1, items }
+  const regions = normalizeRegions(raw && typeof raw === 'object' ? (raw as { regions?: unknown }).regions : null, newId, seen)
+  return { version: 1, items, regions }
 }
 
 // Text layout ---------------------------------------------------------------------------
@@ -299,16 +303,23 @@ export function insideBody(item: LetterItem, shape: Shape, point: Point): boolea
   return dx * dx + dy * dy <= 1.1
 }
 
-export type Hit = { id: string; part: 'body' | 'tail' }
+export type Hit = { id: string; part: 'body' | 'tail' } | { id: string; part: 'corner'; corner: Corner } | { id: string; part: 'region' }
 
-/** Topmost element under `point`; the selected element's tail handle wins. */
-export function hitTest(items: LetterItem[], measure: Measure, point: Point, handleRadius: number, selectedId: string | null): Hit | null {
+/**
+ * Element under `point`: the selected region's corner or element's tail handle first, then
+ * lettering topmost first, then blur regions (always below lettering) topmost first.
+ */
+export function hitTest(items: LetterItem[], measure: Measure, point: Point, handleRadius: number, selectedId: string | null, regions: BlurRegion[] = []): Hit | null {
+  const region = regions.find(entry => entry.id === selectedId)
+  const corner = region ? cornerAt(region, point, handleRadius) : null
+  if (region && corner !== null) return { id: region.id, part: 'corner', corner }
   const selected = items.find(item => item.id === selectedId)
   if (selected?.tail && hasTail(selected.kind) && Math.hypot(point.x - selected.tail.x, point.y - selected.tail.y) <= handleRadius) return { id: selected.id, part: 'tail' }
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]
     if (insideBody(item, shapeOf(item, measure), point)) return { id: item.id, part: 'body' }
   }
+  for (let index = regions.length - 1; index >= 0; index -= 1) if (insideRegion(regions[index], point)) return { id: regions[index].id, part: 'region' }
   return null
 }
 
@@ -369,16 +380,18 @@ export function renderItem(ctx: CanvasRenderingContext2D, item: LetterItem, meas
   ctx.restore()
 }
 
-export interface RenderOptions { selectedId?: string | null; handleRadius?: number }
+export interface RenderOptions { selectedId?: string | null; handleRadius?: number; regions?: BlurRegion[] }
 
 /** Draw all elements (bottom first); with `selectedId`, add editor-only selection marks. */
 export function renderLettering(ctx: CanvasRenderingContext2D, items: LetterItem[], options: RenderOptions = {}) {
   const measure = canvasMeasure(ctx)
   for (const item of items) renderItem(ctx, item, measure)
+  const radius = options.handleRadius ?? 8
+  const region = options.regions?.find(entry => entry.id === options.selectedId)
+  if (region) renderRegionSelection(ctx, region, radius)
   const selected = items.find(item => item.id === options.selectedId)
   if (!selected) return
   const shape = shapeOf(selected, measure)
-  const radius = options.handleRadius ?? 8
   ctx.save()
   ctx.translate(selected.x, selected.y); ctx.rotate(selected.rotation * Math.PI / 180)
   ctx.setLineDash([radius, radius * 0.7])
@@ -413,14 +426,14 @@ function readIndex(storage: KeyValueStorage): { id: string; at: number }[] {
 }
 
 export function loadLettering(storage: KeyValueStorage, imageId: string): Lettering {
-  try { return normalizeLettering(JSON.parse(storage.getItem(KEY_PREFIX + imageId) ?? 'null')) } catch { return { version: 1, items: [] } }
+  try { return normalizeLettering(JSON.parse(storage.getItem(KEY_PREFIX + imageId) ?? 'null')) } catch { return { version: 1, items: [], regions: [] } }
 }
 
 /** Persist one image's layout; keep only the newest `MAX_STORED` layouts. Empty layouts are removed. */
-export function saveLettering(storage: KeyValueStorage, imageId: string, items: LetterItem[], now = Date.now()) {
+export function saveLettering(storage: KeyValueStorage, imageId: string, layout: Pick<Lettering, 'items' | 'regions'>, now = Date.now()) {
   const index = readIndex(storage).filter(entry => entry.id !== imageId)
-  if (items.length) {
-    storage.setItem(KEY_PREFIX + imageId, JSON.stringify({ version: 1, items } satisfies Lettering))
+  if (layout.items.length || layout.regions.length) {
+    storage.setItem(KEY_PREFIX + imageId, JSON.stringify({ version: 1, items: layout.items, regions: layout.regions } satisfies Lettering))
     index.unshift({ id: imageId, at: now })
   } else {
     storage.removeItem(KEY_PREFIX + imageId)
