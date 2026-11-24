@@ -1208,3 +1208,20 @@ img.image-mirrored { transform: scaleX(-1); }
 .comfy-dialog .check-field { display: flex; align-items: center; gap: 7px; font-size: 13px; line-height: 1.4; }
 .comfy-dialog .check-field input { width: 15px; height: 15px; flex: 0 0 15px; margin: 0; accent-color: var(--gold); }
 .scene-connect .comfy-job { font-size: 13px; }
+
+/* Comic lettering editor */
+.lettering { position: fixed; inset: 0; z-index: 210; background: #0b0c10; display: flex; flex-direction: column; }
+.lettering-bar { flex-wrap: wrap; }
+.lettering-add { display: flex; flex-wrap: wrap; gap: 6px; }
+.lettering-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
+.lettering-stage { position: relative; min-width: 0; min-height: 0; display: grid; place-items: center; overflow: hidden; }
+.lettering-stage canvas { position: absolute; inset: 0; margin: auto; max-width: calc(100% - 24px); max-height: calc(100% - 24px); width: auto; height: auto; touch-action: none; cursor: crosshair; box-shadow: 0 0 0 1px var(--line); }
+.lettering-panel { border-left: 1px solid var(--line); padding: 14px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+.lettering-fields { display: grid; gap: 10px; }
+.lettering-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.lettering-row input[type='color'] { padding: 2px; }
+.lettering-note { margin-top: auto; font-size: 12px; }
+@media (max-width: 760px) {
+  .lettering-body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
+  .lettering-panel { border-left: 0; border-top: 1px solid var(--line); max-height: 45vh; }
+}

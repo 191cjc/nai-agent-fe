@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
-import { Download, Plus, RefreshCw, Server, Square, Trash2, X } from 'lucide-react'
+import { Download, Plus, Type, RefreshCw, Server, Square, Trash2, X } from 'lucide-react'
 import {
   MODEL_FOLDERS, failureText,
   type ComfyCustomNode, type ComfyImage, type ComfyModelFile, type ComfyProfile,
@@ -9,6 +9,7 @@ import {
 } from './comfy-api'
 import type { ComfyStore, ComfyTab } from './comfy-store'
 import { ProvisionJobView, RUN_STATUS, RunLine, time } from './ComfyShared'
+import { LetteringEditor } from './LetteringEditor'
 import { SceneTab } from './SceneBuilder'
 import { normalizeDraft } from './scene-geometry'
 import { SkeletonPreview } from './SkeletonEditor'
@@ -122,10 +123,14 @@ const ImageViewer = observer(({ store, run, image, onClose }: { store: ComfyStor
   const item = run.items.find(entry => entry.ordinal === image.ordinal)
   const [url, setUrl] = useState<string | null>(null)
   useEffect(() => { let live = true; store.imageUrl(image.url).then(value => { if (live) setUrl(value) }, () => {}); return () => { live = false } }, [store, image.url])
+  const [lettering, setLettering] = useState(false)
   const extension = image.content_type === 'image/jpeg' ? 'jpg' : image.content_type.split('/')[1]
+  const baseName = `comfy-${run.id.slice(0, 8)}-${image.ordinal}-${image.index}`
+  if (lettering && url) return <LetteringEditor imageId={image.id} url={url} fileName={baseName} onClose={() => setLettering(false)} />
   return <div className="comfy-viewer" role="dialog" aria-label="查看图片" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
     <div className="comfy-viewer-bar"><span>#{image.ordinal}{image.role === 'first_pass' ? ' · 第一遍' : ''} · {image.width}×{image.height} · 种子 {item?.seed ?? '—'}</span>
-      {url && <a className="text-action" href={url} download={`comfy-${run.id.slice(0, 8)}-${image.ordinal}-${image.index}.${extension}`}><Download size={14} aria-hidden="true" /> 下载原图</a>}
+      {url && <a className="text-action" href={url} download={`${baseName}.${extension}`}><Download size={14} aria-hidden="true" /> 下载原图</a>}
+      <button className="text-action" type="button" disabled={!url} onClick={() => setLettering(true)}><Type size={14} aria-hidden="true" /> 镶字</button>
       <button className="text-action danger" type="button" onClick={() => { if (window.confirm('删除这张图片？')) { void store.deleteImage(run.id, image.id); onClose() } }}><Trash2 size={14} aria-hidden="true" /> 删除</button>
       <button className="icon-button" type="button" aria-label="关闭" autoFocus onClick={onClose}><X size={18} aria-hidden="true" /></button></div>
     <div className="comfy-viewer-image" onClick={onClose}>{url ? <img src={url} alt={`第 ${image.ordinal} 张`} onClick={event => event.stopPropagation()} /> : <p className="subtle">加载中…</p>}</div>
