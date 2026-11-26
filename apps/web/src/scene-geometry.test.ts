@@ -264,3 +264,12 @@ test('preset feature tags: pose and framing words are split out, appearance is k
     'simple background', 'from_side', 'on chair'])
   assert.deepEqual(splitActionTags('blonde hair, green eyes').actions, [])
 })
+
+test('T4 character LoRA ratio defaults to 0.35, keeps saved values and clamps', () => {
+  assert.equal(defaultDraft().repaint.character_lora_scale, 0.35)
+  const legacy = { ...defaultDraft(), repaint: { mode: 't4', scale: 1.5, passes: [0.4], steps: 20, regional_lora_scale: 0.5, upscale_method: 'lanczos' } }
+  assert.equal(normalizeDraft(legacy).repaint.character_lora_scale, 0.35)
+  assert.equal(normalizeDraft({ ...legacy, repaint: { ...legacy.repaint, character_lora_scale: 0 } }).repaint.character_lora_scale, 0)
+  assert.equal(normalizeDraft({ ...legacy, repaint: { ...legacy.repaint, character_lora_scale: 3 } }).repaint.character_lora_scale, 1)
+  assert.equal(toScene(defaultDraft()).repaint.character_lora_scale, 0.35)
+})

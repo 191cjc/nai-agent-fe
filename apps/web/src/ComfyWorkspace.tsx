@@ -108,7 +108,10 @@ const RunDetailView = observer(({ store, run, onView }: { store: ComfyStore; run
 /** Frozen scene of a scene run: skeleton thumbnail, size, figures and their characters. */
 const SceneSummary = observer(({ store, scene }: { store: ComfyStore; scene: Record<string, unknown> }) => {
   const draft = normalizeDraft(scene)
-  const repaint = { t4: `T4 ×${draft.repaint.scale} · ${draft.repaint.passes.join(' / ')}`, regional: `区域重绘 ×${draft.repaint.scale}`, off: '不修复' }[draft.repaint.mode]
+  // Runs frozen before the option existed lack the field and repainted style-only.
+  const rawRepaint = scene.repaint as Record<string, unknown> | undefined
+  const keep = typeof rawRepaint?.character_lora_scale === 'number' ? rawRepaint.character_lora_scale : 0
+  const repaint = { t4: `T4 ×${draft.repaint.scale} · ${draft.repaint.passes.join(' / ')}${keep > 0 ? ` · 角色 LoRA ×${keep}` : ''}`, regional: `区域重绘 ×${draft.repaint.scale}`, off: '不修复' }[draft.repaint.mode]
   return <div className="scene-summary">
     <SkeletonPreview className="scene-summary-thumb" scene={draft} />
     <div>

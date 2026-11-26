@@ -3416,6 +3416,13 @@
       "ComfySceneRepaint": {
         "additionalProperties": false,
         "properties": {
+          "character_lora_scale": {
+            "default": 0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Character Lora Scale",
+            "type": "number"
+          },
           "mode": {
             "default": "t4",
             "enum": [

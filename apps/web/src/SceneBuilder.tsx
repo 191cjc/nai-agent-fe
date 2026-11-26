@@ -274,13 +274,15 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
     <section className="scene-section" aria-label="修复">
       <h3>修复</h3>
       <label className="field"><span>修复方式</span><select value={repaint.mode} onChange={event => { const value = event.target.value as typeof repaint.mode; set(draft => { draft.repaint.mode = value }) }}>
-        <option value="t4">T4 画风重绘（放大 + 仅画风多遍）</option><option value="regional">区域重绘（保留减弱的角色 LoRA）</option><option value="off">关闭</option></select></label>
+        <option value="t4">T4 画风重绘（放大 + 画风多遍，可保留少量角色 LoRA）</option><option value="regional">区域重绘（保留减弱的角色 LoRA）</option><option value="off">关闭</option></select></label>
       {repaint.mode !== 'off' && <>
         <div className="scene-grid2">
           <NumberField label="放大倍数" value={repaint.scale} min={1} max={2} step={0.05} onChange={value => set(draft => { draft.repaint.scale = value ?? 1.5 }, 'scale')} />
           <NumberField label="每遍步数" value={repaint.steps} min={1} max={150} integer onChange={value => set(draft => { draft.repaint.steps = value ?? 20 }, 'repaint-steps')} />
           <label className="field"><span>放大算法</span><select value={repaint.upscale_method} onChange={event => { const value = event.target.value as typeof repaint.upscale_method; set(draft => { draft.repaint.upscale_method = value }) }}>
             {UPSCALE_METHODS.map(method => <option key={method}>{method}</option>)}</select></label>
+          {repaint.mode === 't4' && <NumberField label="角色 LoRA 保留比例" value={repaint.character_lora_scale} min={0} max={1} step={0.05}
+            onChange={value => set(draft => { draft.repaint.character_lora_scale = value ?? 0 }, 'character-scale')} />}
           {repaint.mode === 'regional' && <NumberField label="角色 LoRA 保留比例" value={repaint.regional_lora_scale} min={0} max={1} step={0.05}
             onChange={value => set(draft => { draft.repaint.regional_lora_scale = value ?? 0.5 }, 'regional-scale')} />}
         </div>

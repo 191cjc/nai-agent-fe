@@ -33,7 +33,7 @@ export interface Scene {
   coupling: { base: number; region: number }
   figures: SceneFigure[]
   cross_negatives: boolean
-  repaint: { mode: RepaintMode; scale: number; passes: number[]; steps: number; regional_lora_scale: number; upscale_method: typeof UPSCALE_METHODS[number] }
+  repaint: { mode: RepaintMode; scale: number; passes: number[]; steps: number; regional_lora_scale: number; character_lora_scale: number; upscale_method: typeof UPSCALE_METHODS[number] }
   keep_first_pass: boolean
   seeds: { mode: SceneSeedMode; value: number | null }
   count: number
@@ -330,6 +330,9 @@ export function newFigure(aspect: number, cx = 0.5): DraftFigure {
     lora_strength: null, prompt: '', extra_negative: '' }
 }
 
+/** T4 repaint keeps the character LoRA at this fraction (GPU tests 2026-11-25; 0 = style only). */
+export const DEFAULT_CHARACTER_LORA_SCALE = 0.35
+
 export function defaultDraft(): SceneDraft {
   return {
     version: 1, canvas: { w: 1216, h: 832, line_width: null }, quality: QUALITY,
@@ -337,7 +340,7 @@ export function defaultDraft(): SceneDraft {
     position_hints: true, controlnet: { model: DEFAULT_CONTROLNET, strength: 0.6, start: 0, end: 0.6 },
     sampler: { checkpoint: DEFAULT_CHECKPOINT, steps: 28, cfg: 5, name: 'euler_ancestral', scheduler: 'normal' },
     coupling: { base: 0.3, region: 0.7 }, figures: [newFigure(1216 / 832)], cross_negatives: false,
-    repaint: { mode: 't4', scale: 1.5, passes: [0.4, 0.35, 0.3], steps: 20, regional_lora_scale: 0.5, upscale_method: 'lanczos' },
+    repaint: { mode: 't4', scale: 1.5, passes: [0.4, 0.35, 0.3], steps: 20, regional_lora_scale: 0.5, character_lora_scale: DEFAULT_CHARACTER_LORA_SCALE, upscale_method: 'lanczos' },
     keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
   }
 }
@@ -422,6 +425,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
     repaint: { mode: pick(repaint.mode, ['t4', 'regional', 'off'] as const, 't4'), scale: num(repaint.scale, 1.5, 1, 2),
       passes: passes.length ? passes : base.repaint.passes, steps: int(repaint.steps, 20, 1, 150),
       regional_lora_scale: num(repaint.regional_lora_scale, 0.5, 0, 1),
+      character_lora_scale: num(repaint.character_lora_scale, DEFAULT_CHARACTER_LORA_SCALE, 0, 1),
       upscale_method: pick(repaint.upscale_method, UPSCALE_METHODS, 'lanczos') },
     keep_first_pass: bool(raw.keep_first_pass, false),
     seeds: { mode: pick(seeds.mode, ['random', 'fixed', 'increment'] as const, 'random'), value: seedValue === null ? null : Math.round(seedValue) },

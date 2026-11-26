@@ -81,6 +81,7 @@ STYLE, NEGPIP, BASE_MASK, COUPLE = "11", "14", "40", "50"
 REPAINT_STYLE, REPAINT_TEXT, REPAINT_NEGATIVE = "60", "61", "62"
 FIRST_DECODE, FIRST_SAVE, UPSCALE, ENCODE = "80", "81", "82", "83"
 REPAINT_SAMPLER_BASE = 88
+REPAINT_LORA_BASE = 1601  # T4 repaint character LoRA of figure i (0-based): 1601 + i
 R_NEGPIP, R_TEXT, R_NEGATIVE, R_BASE_MASK, R_COUPLE = "110", "111", "112", "113", "114"
 CN_LOADER, POSE_IMAGE, CN_APPLY = "140", "141", "142"
 
@@ -239,6 +240,9 @@ class ComfySceneRepaint(BaseModel):
                                 max_length=6)
     steps: int = Field(20, ge=1, le=150)
     regional_lora_scale: float = Field(0.5, ge=0, le=1)
+    # T4 only: keep each figure's character LoRA at this fraction of its strength during
+    # repaint (0 = style-only repaint, the historical behaviour).
+    character_lora_scale: float = Field(0, ge=0, le=1)
     upscale_method: Literal["lanczos", "bicubic", "bilinear", "nearest-exact", "area"] = \
         "lanczos"
 
@@ -690,7 +694,23 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
         else:
             r_model, r_clip = [CKPT, 0], [CKPT, 1]
         if mode == "t4":
-            r_positive = _text(graph, REPAINT_TEXT, r_clip, repaint_text)
+            character_scale = scene.repaint.character_lora_scale
+            triggers: list[str] = []
+            kept = [(index, preset, strength * character_scale)
+                    for index, preset, strength in lora_figures
+                    if strength * character_scale > 0] if character_scale > 0 else []
+            for index, preset, strength in kept:
+                r_model = graph.add(str(REPAINT_LORA_BASE + index), "LoraLoader",
+                                    "重绘角色 LoRA", lora_name=preset.lora_name,
+                                    strength_model=_round(strength),
+                                    strength_clip=_round(strength), model=r_model, clip=r_clip)
+                r_clip = [r_model[0], 1]
+                if preset.trigger:
+                    triggers.append(preset.trigger)
+            if len(kept) > 1:
+                warnings.append("T4 重绘时多个角色 LoRA 作用于整张图，可能串特征；"
+                                "多人建议用区域重绘")
+            r_positive = _text(graph, REPAINT_TEXT, r_clip, _join(*triggers, repaint_text))
             r_negative = _text(graph, REPAINT_NEGATIVE, r_clip, scene.negative)
         else:
             for index, preset, strength in lora_figures:

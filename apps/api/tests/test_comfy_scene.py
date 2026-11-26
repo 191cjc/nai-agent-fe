@@ -374,3 +374,69 @@ def test_weighted_feature_tags_are_negated_not_kept() -> None:
     assert _negative_tag("(blunt bangs:-0.5)") == "(blunt bangs:-0.5)"
     assert _negative_tag("(forehead)") == "(forehead:-1.0)"
     assert _negative_tag("forehead") == "(forehead:-1.0)"
+
+
+def _single_scene(**repaint) -> tuple[ComfyScene, dict]:
+    miya = CharacterPreset(id=MIYA, name="Miya", lora_name="aoqimiya_v2.safetensors",
+                           trigger="aoqimiya", strength=0.8, positive="", negative="")
+    scene = ComfyScene.model_validate({
+        "canvas": {"w": 832, "h": 1216}, "base_prompt": "simple background",
+        "figures": [{"joints": POSES["single-stand"].figures[0].joints,
+                     "character_preset": MIYA, "prompt": "1girl, blonde hair, smile"}],
+        "repaint": repaint,
+    })
+    return scene, {MIYA: miya}
+
+
+def test_t4_character_lora_scale_defaults_off_and_keeps_the_graph() -> None:
+    scene, presets = _single_scene()
+    assert scene.repaint.character_lora_scale == 0
+    off = compile_scene(scene, presets, SEED).graph
+    zero, _ = _single_scene(character_lora_scale=0)
+    assert compile_scene(zero, presets, SEED).graph == off
+    assert not any(node_id.startswith("16") for node_id in off)
+
+
+def test_t4_character_lora_scale_adds_lora_and_trigger_to_the_repaint_chain() -> None:
+    scene, presets = _single_scene(character_lora_scale=0.35)
+    compiled = compile_scene(scene, presets, SEED)
+    graph = compiled.graph
+    lora = graph["1601"]
+    assert lora["class_type"] == "LoraLoader"
+    assert lora["inputs"] == {"lora_name": "aoqimiya_v2.safetensors", "strength_model": 0.28,
+                              "strength_clip": 0.28, "model": ["60", 0], "clip": ["60", 1]}
+    for number in range(3):
+        assert graph[str(88 + number)]["inputs"]["model"] == ["1601", 0]
+    assert graph["61"]["inputs"]["clip"] == ["1601", 1]
+    assert graph["62"]["inputs"]["clip"] == ["1601", 1]
+    assert graph["61"]["inputs"]["text"].startswith("aoqimiya, aoqistyle, ")
+    # The first pass is untouched: same text and model-only LoRA as without the option.
+    plain = compile_scene(_single_scene()[0], presets, SEED).graph
+    assert graph["6"] == plain["6"] and graph["3"] == plain["3"]
+    assert compiled.warnings == []
+
+
+def test_t4_character_lora_scale_skips_figures_without_lora_and_warns_for_several() -> None:
+    no_lora = scene_from_pose("single-stand", [None],
+                              repaint={"character_lora_scale": 0.35})
+    graph = compile_scene(no_lora, PRESETS, SEED).graph
+    assert "1601" not in graph and graph["88"]["inputs"]["model"] == ["60", 0]
+
+    duo = scene_from_pose("close-duo-stand", [HEILONG, BAILONG],
+                          repaint={"character_lora_scale": 0.5})
+    compiled = compile_scene(duo, PRESETS, SEED)
+    assert compiled.graph["1602"]["inputs"]["model"] == ["1601", 0]
+    assert compiled.graph["88"]["inputs"]["model"] == ["1602", 0]
+    triggers = [PRESETS[HEILONG].trigger, PRESETS[BAILONG].trigger]
+    assert compiled.graph["61"]["inputs"]["text"].startswith(", ".join(triggers) + ", ")
+    assert any("区域重绘" in warning for warning in compiled.warnings)
+
+
+def test_character_lora_scale_is_ignored_outside_t4_and_validated() -> None:
+    regional = scene_from_pose("close-duo-stand", [HEILONG, BAILONG],
+                               repaint={"mode": "regional", "character_lora_scale": 0.35})
+    plain = scene_from_pose("close-duo-stand", [HEILONG, BAILONG], repaint={"mode": "regional"})
+    assert compile_scene(regional, PRESETS, SEED).graph == compile_scene(plain, PRESETS, SEED).graph
+    for bad in (-0.1, 1.5):
+        with pytest.raises(ValidationError):
+            _single_scene(character_lora_scale=bad)

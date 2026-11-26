@@ -111,6 +111,15 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   verified duo T4 / duo regional / trio T4 jobs in `tests/fixtures/comfy_scene/`. Keep
   that parity when changing node layout; node ids are fixed (figure i: 1000+i LoRA,
   1100+i prompt, 1200+i mask, 1300..1500+i regional copies; first-pass save `81`).
+- T4 repaint character LoRA (2026-11-26): `repaint.character_lora_scale` in [0, 1], API
+  default `0` = style-only repaint (old scenes/runs/fixtures unchanged). When > 0 in `t4`
+  mode, each LoRA figure adds `LoraLoader` `1601+i` (model **and** clip, strength = figure
+  strength x scale) after the repaint style LoRA `60`; repaint texts `61/62` use its clip,
+  repaint samplers its model, and `61` is prefixed with those figures' triggers (the graph
+  tested on GPU 11-24/25; ~0.35 kept details such as forehead marks). Several LoRA figures
+  add a warning (whole-image LoRAs may mix features). `regional`/`off` ignore it. The web
+  editor defaults new drafts and drafts without the field to 0.35; run summaries read the
+  frozen value (missing = 0).
 - Character LoRAs are always `LoraLoaderModelOnly` (also for one figure). Figures without
   a LoRA get no trigger. Cross-negatives = other figures' preset feature tags minus the
   figure's own tags, rendered `(tag:-1.0)` (NegPiP); preset negatives always apply.
