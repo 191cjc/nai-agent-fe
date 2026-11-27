@@ -181,6 +181,10 @@ Captured provider requests use current schema5; see [Database](./database-guidel
   tables, the per-owner `comfy_scene_drafts` table and nullable/defaulted run/image
   columns only (the scene web needs `/api/comfy/scene-draft`, so publish API with web); `comfy_runs` stays the busy
   table and `deploy/redeploy.py` accepts live schemas 3..23.
+- LoRA trainings (schema 24, migration `0024_comfy_trainings.sql`) add
+  `comfy_trainings`; its `preparing|uploading|importing` rows are busy (local stages
+  cannot resume), while `training` rows survive a restart (the remote trainer keeps
+  running and is re-monitored). `deploy/redeploy.py` accepts live schemas 3..24.
 
 ## One-command Redeployment
 

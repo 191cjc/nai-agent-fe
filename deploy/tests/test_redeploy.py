@@ -187,6 +187,20 @@ class PrivacyAndFilesystemTests(SyntheticTest):
         self.assertEqual(redeploy.active_counts(path)["comfy_runs"], 1)
         with contextlib.closing(sqlite3.connect(path)) as connection:
             connection.execute("PRAGMA user_version=24")
+        # Schema 24 adds trainings; remote "training" survives a restart, local stages block.
+        self.assertEqual(redeploy.active_counts(path)["comfy_trainings"], 0)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("DROP TABLE comfy_trainings")
+        with self.assertRaisesRegex(redeploy.DeployError, "missing required status"):
+            redeploy.active_counts(path)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("CREATE TABLE comfy_trainings (status TEXT, id TEXT)")
+            for status in ("training", "uploading", "succeeded", "importing"):
+                connection.execute("INSERT INTO comfy_trainings VALUES (?, 'x')", (status,))
+            connection.commit()
+        self.assertEqual(redeploy.active_counts(path)["comfy_trainings"], 2)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA user_version=25")
         with self.assertRaisesRegex(redeploy.DeployError, "Unsupported live schema"):
             redeploy.active_counts(path)
 
