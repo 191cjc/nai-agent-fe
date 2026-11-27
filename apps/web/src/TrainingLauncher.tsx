@@ -36,7 +36,8 @@ export function TrainingLauncher({ api, trigger, prefix, characterStyle, loadJob
   useEffect(() => () => controller.current?.abort(), [])
   useEffect(() => {
     void comfy.servers().then(items => {
-      const ready = items.filter(server => server.status === 'ready')
+      // Most recently checked first: an old entry of a released rental stays 'ready' until probed.
+      const ready = items.filter(server => server.status === 'ready').sort((a, b) => (b.probed_at ?? 0) - (a.probed_at ?? 0))
       setServers(ready)
       setServerId(current => current || ready[0]?.id || '')
     }).catch(() => setServers([]))
@@ -74,7 +75,8 @@ export function TrainingLauncher({ api, trigger, prefix, characterStyle, loadJob
     {servers === null ? <p className="subtle">读取服务器…</p> : !servers.length
       ? <p className="alert">没有已就绪的 GPU 服务器。请先在 ComfyUI → 服务器里连接并初始化。</p>
       : <label className="field"><span>GPU 服务器</span><select value={serverId} disabled={running} onChange={event => setServerId(event.target.value)}>
-        {servers.map(server => <option key={server.id} value={server.id}>{server.name} · {server.host}:{server.port}</option>)}</select></label>}
+        {servers.map(server => <option key={server.id} value={server.id}>{server.name} · {server.host}:{server.port} · 上次检测 {server.probed_at ? new Date(server.probed_at * 1000).toLocaleString() : '从未'}</option>)}</select></label>}
+    {servers !== null && servers.length > 1 && <p className="prompt-hint">请确认选的是正在租用的那台；已退租的服务器仍显示为就绪，提交后会报「连不上 GPU 服务器」。</p>}
     <div className="comfy-row">
       <label className="field"><span>类型</span><select value={kind} disabled={running} onChange={event => setKind(event.target.value as 'character' | 'style')}>
         <option value="character">角色 LoRA（完成后自动建角色预设）</option><option value="style">画风 LoRA</option></select></label>
