@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { observer } from 'mobx-react-lite'
 import { Plus, Save, Trash2, X } from 'lucide-react'
-import type { ComfyCharacterPreset, ComfyCharacterPresetInput } from './comfy-api'
+import type { ComfyCharacterPreset, ComfyCharacterPresetInput, ComfyLora } from './comfy-api'
 import { canvasForAspect, splitActionTags } from './scene-geometry'
 import type { SceneStore } from './scene-store'
 import { SkeletonPreview } from './SkeletonEditor'
@@ -47,26 +47,35 @@ export const PosePresetDrawer = observer(({ scene, onClose }: { scene: SceneStor
 
 const EMPTY_CHARACTER: ComfyCharacterPresetInput = { name: '', lora_name: null, trigger: '', strength: 0.7, positive: '', negative: '' }
 
-function CharacterForm({ scene, loras, preset, onDone }: { scene: SceneStore; loras: string[]; preset: ComfyCharacterPreset | null; onDone: () => void }) {
+/** Library label shown next to a LoRA file name in pickers. */
+export function loraLabel(item: ComfyLora): string {
+  return item.display_name ? `${item.display_name} · ${item.file_name}` : item.file_name
+}
+
+export function CharacterForm({ scene, loras, preset, defaults, lockLora = false, onSaved, onDone }: {
+  scene: SceneStore; loras: ComfyLora[]; preset: ComfyCharacterPreset | null
+  defaults?: Partial<ComfyCharacterPresetInput>; lockLora?: boolean
+  onSaved?: (preset: ComfyCharacterPreset) => void; onDone: () => void
+}) {
   const [input, setInput] = useState<ComfyCharacterPresetInput>(preset
     ? { name: preset.name, lora_name: preset.lora_name, trigger: preset.trigger, strength: preset.strength, positive: preset.positive, negative: preset.negative }
-    : EMPTY_CHARACTER)
+    : { ...EMPTY_CHARACTER, ...defaults })
   const set = <K extends keyof ComfyCharacterPresetInput>(key: K, value: ComfyCharacterPresetInput[K]) => setInput(current => ({ ...current, [key]: value }))
-  const missing = input.lora_name && loras.length > 0 && !loras.includes(input.lora_name)
+  const missing = input.lora_name && loras.length > 0 && !loras.some(item => item.file_name === input.lora_name)
   const found = splitActionTags(input.positive)
   return <form className="scene-character-form" onSubmit={event => {
     event.preventDefault()
-    void scene.saveCharacter({ ...input, name: input.name.trim() }, preset?.id).then(saved => { if (saved) onDone() })
+    void scene.saveCharacter({ ...input, name: input.name.trim() }, preset?.id).then(saved => { if (saved) { onSaved?.(saved); onDone() } })
   }}>
     <div className="comfy-row">
       <label className="field"><span>名称</span><input required maxLength={200} value={input.name} onChange={event => set('name', event.target.value)} /></label>
       <label className="field"><span>LoRA 文件（本机库中选择或直接输入，留空＝无 LoRA）</span>
-        <input list="scene-lora-names" maxLength={160} value={input.lora_name ?? ''} placeholder="无 LoRA" onChange={event => set('lora_name', event.target.value.trim() || null)} /></label>
+        <input list="scene-lora-names" maxLength={160} value={input.lora_name ?? ''} placeholder="无 LoRA" readOnly={lockLora} onChange={event => set('lora_name', event.target.value.trim() || null)} /></label>
       <label className="field"><span>触发词</span><input maxLength={200} value={input.trigger} onChange={event => set('trigger', event.target.value)} /></label>
       <label className="field"><span>默认强度</span><input type="number" min={-4} max={4} step={0.05} value={input.strength}
         onChange={event => { const value = Number(event.target.value); if (event.target.value !== '' && Number.isFinite(value)) set('strength', value) }} /></label>
     </div>
-    <datalist id="scene-lora-names">{loras.map(name => <option key={name} value={name} />)}</datalist>
+    <datalist id="scene-lora-names">{loras.map(item => <option key={item.sha256} value={item.file_name} label={loraLabel(item)} />)}</datalist>
     {missing && <p className="subtle">⚠ 这个文件不在本机 LoRA 库中；只有 GPU 服务器上已有该文件时才能使用。</p>}
     <label className="field comfy-text-field"><span>特征标签（只写外观：发型发色、眼睛、服装、体型等；动作和构图写在人物的「动作」里）</span>
       <textarea rows={3} maxLength={20000} value={input.positive} onChange={event => set('positive', event.target.value)} /></label>
@@ -82,7 +91,7 @@ function CharacterForm({ scene, loras, preset, onDone }: { scene: SceneStore; lo
 }
 
 /** List/create/edit/delete character presets (LoRA, trigger, strength, feature and negative tags). */
-export const CharacterPresetManager = observer(({ scene, loras, onClose }: { scene: SceneStore; loras: string[]; onClose: () => void }) => {
+export const CharacterPresetManager = observer(({ scene, loras, onClose }: { scene: SceneStore; loras: ComfyLora[]; onClose: () => void }) => {
   const [editing, setEditing] = useState<{ preset: ComfyCharacterPreset | null } | null>(null)
   return <section className="scene-drawer" aria-label="角色预设">
     <div className="comfy-card-head"><strong>角色预设</strong><span className="subtle">触发词只在使用 LoRA 时自动加入；人物提示词里不必再写。</span>
@@ -94,7 +103,7 @@ export const CharacterPresetManager = observer(({ scene, loras, onClose }: { sce
     <table className="comfy-table"><thead><tr><th>名称</th><th>LoRA</th><th>触发词</th><th>强度</th><th>特征</th><th /></tr></thead><tbody>
       {scene.characters.map(preset => editing?.preset?.id === preset.id
         ? <tr key={preset.id}><td colSpan={6}><CharacterForm scene={scene} loras={loras} preset={preset} onDone={() => setEditing(null)} /></td></tr>
-        : <tr key={preset.id}><td>{preset.name}</td><td>{preset.lora_name ?? '无'}</td><td>{preset.trigger || '—'}</td><td>{preset.strength}</td>
+        : <tr key={preset.id}><td>{preset.name}</td><td title={preset.lora_name ?? undefined}>{preset.lora_name ? (loras.find(item => item.file_name === preset.lora_name)?.display_name || preset.lora_name) : '无'}</td><td>{preset.trigger || '—'}</td><td>{preset.strength}</td>
           <td className="scene-ellipsis" title={preset.positive}>{splitActionTags(preset.positive).actions.length > 0 && <span className="alert-inline">⚠ 含动作词 </span>}{preset.positive}</td>
           <td className="scene-row-actions"><button className="text-action" type="button" onClick={() => setEditing({ preset })}>编辑</button>
             <button className="icon-button danger" type="button" aria-label={`删除 ${preset.name}`} disabled={scene.acting}

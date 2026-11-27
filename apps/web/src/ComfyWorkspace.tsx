@@ -4,13 +4,14 @@ import { observer } from 'mobx-react-lite'
 import { Download, Plus, Type, RefreshCw, Server, Square, Trash2, X } from 'lucide-react'
 import {
   MODEL_FOLDERS, failureText,
-  type ComfyCustomNode, type ComfyImage, type ComfyModelFile, type ComfyProfile,
+  type ComfyCustomNode, type ComfyImage, type ComfyLora, type ComfyLoraKind, type ComfyLoraLabels, type ComfyModelFile, type ComfyProfile,
   type ComfyProfileDefinition, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
 } from './comfy-api'
 import type { ComfyStore, ComfyTab } from './comfy-store'
 import { ProvisionJobView, RUN_STATUS, RunLine, time } from './ComfyShared'
 import { LetteringEditor } from './LetteringEditor'
 import { SceneTab } from './SceneBuilder'
+import { CharacterForm } from './ScenePresets'
 import { normalizeDraft } from './scene-geometry'
 import { SkeletonPreview } from './SkeletonEditor'
 
@@ -218,14 +219,58 @@ const emptyNode = (): ComfyCustomNode => ({ name: '', git_url: '', ref: null })
 
 const LORA_IMPORT = 'sudo /srv/novelai/current/apps/api/.venv/bin/novelai-admin comfy-import-lora <文件.safetensors> --state-dir /var/lib/novelai'
 
-const LoraLibrary = observer(({ store }: { store: ComfyStore }) => <section className="comfy-card" aria-label="本机 LoRA 库">
-  <div className="comfy-card-head"><strong>本机 LoRA 库</strong><span className="subtle">{store.loras.length} 个 · 保存在本服务器，初始化新 GPU 服务器时自动上传并校验</span></div>
-  {store.loras.length ? <table className="comfy-table"><thead><tr><th>文件名（ComfyUI 中的 lora_name）</th><th>大小</th><th>SHA-256</th><th /></tr></thead><tbody>
-    {store.loras.map(item => <tr key={item.sha256}><td>{item.file_name}</td><td>{(item.bytes / 1024 ** 2).toFixed(0)} MiB</td><td><code>{item.sha256.slice(0, 16)}…</code></td>
-      <td><button className="text-action danger" type="button" disabled={store.acting} onClick={() => { if (window.confirm(`从本机库删除 ${item.file_name}？已上传到 GPU 服务器的副本不受影响。`)) void store.deleteLora(item.sha256) }}>删除</button></td></tr>)}
-  </tbody></table> : <p className="subtle">库为空。训练完成的 LoRA 会自动入库；其他文件可用：</p>}
-  <code className="comfy-code">{LORA_IMPORT}</code>
-</section>)
+const LORA_KINDS: Record<ComfyLoraKind, string> = { character: '角色', style: '画风', other: '其他' }
+
+/** Label fields plus, for character LoRAs, the bound character preset (stored once, in the preset). */
+const LoraEditor = observer(({ store, item, onDone }: { store: ComfyStore; item: ComfyLora; onDone: () => void }) => {
+  const [labels, setLabels] = useState<ComfyLoraLabels>({ display_name: item.display_name, kind: item.kind, note: item.note })
+  const [presetOpen, setPresetOpen] = useState(false)
+  const scene = store.scene
+  useEffect(() => { if (!scene.characters.length) void scene.loadPresets().catch(() => undefined) }, [scene])
+  const bound = scene.characters.filter(preset => preset.lora_name === item.file_name)
+  const preset = bound[0] ?? null
+  const set = <K extends keyof ComfyLoraLabels>(key: K, value: ComfyLoraLabels[K]) => setLabels(current => ({ ...current, [key]: value }))
+  return <div className="lora-editor">
+    <form onSubmit={event => { event.preventDefault(); void store.labelLora(item.sha256, labels).then(saved => { if (saved && labels.kind !== 'character') onDone() }) }}>
+      <div className="comfy-row">
+        <label className="field"><span>中文名 / 显示名</span><input maxLength={80} value={labels.display_name} placeholder={item.file_name} onChange={event => set('display_name', event.target.value)} /></label>
+        <label className="field"><span>类型</span><select value={labels.kind} onChange={event => set('kind', event.target.value as ComfyLoraKind)}>
+          {Object.entries(LORA_KINDS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+      </div>
+      <label className="field comfy-text-field"><span>备注</span><textarea rows={2} maxLength={500} value={labels.note} onChange={event => set('note', event.target.value)} /></label>
+      <div className="comfy-actions">
+        <button className="primary" type="submit" disabled={store.acting}>保存备注</button>
+        <button className="text-action" type="button" onClick={onDone}>关闭</button>
+      </div>
+    </form>
+    {labels.kind === 'character' && <div className="lora-editor-preset">
+      <strong>基本角色提示词</strong>
+      <span className="subtle">保存在角色预设{preset ? `「${preset.name}」` : '（还没有，保存时新建）'}里，场景页选这个角色时使用。{bound.length > 1 && ` 另有 ${bound.length - 1} 个预设也用这个 LoRA：${bound.slice(1).map(other => `「${other.name}」`).join('')}，请到场景页的角色预设里修改。`}</span>
+      {presetOpen
+        ? <CharacterForm key={preset?.id ?? 'new'} scene={scene} loras={store.loras} preset={preset} lockLora
+            defaults={{ name: labels.display_name || item.file_name.replace(/\.safetensors$/, ''), lora_name: item.file_name, strength: 1 }}
+            onDone={() => setPresetOpen(false)} />
+        : <><p className="scene-ellipsis" title={preset?.positive}>{preset ? <>触发词 <code>{preset.trigger || '—'}</code> · 强度 {preset.strength} · {preset.positive || '（无特征标签）'}</> : '—'}</p>
+          <button className="secondary" type="button" onClick={() => setPresetOpen(true)}>{preset ? '编辑提示词' : '新建角色预设'}</button></>}
+    </div>}
+  </div>
+})
+
+const LoraLibrary = observer(({ store }: { store: ComfyStore }) => {
+  const [editing, setEditing] = useState('')
+  return <section className="comfy-card" aria-label="本机 LoRA 库">
+    <div className="comfy-card-head"><strong>本机 LoRA 库</strong><span className="subtle">{store.loras.length} 个 · 保存在本服务器，初始化新 GPU 服务器时自动上传并校验</span></div>
+    {store.loras.length ? <table className="comfy-table"><thead><tr><th>名称</th><th>类型</th><th>文件名（ComfyUI 中的 lora_name）</th><th>大小</th><th>备注</th><th /></tr></thead><tbody>
+      {store.loras.map(item => editing === item.sha256
+        ? <tr key={item.sha256}><td colSpan={6}><strong>{item.file_name}</strong> <code>{item.sha256.slice(0, 16)}…</code><LoraEditor store={store} item={item} onDone={() => setEditing('')} /></td></tr>
+        : <tr key={item.sha256}><td>{item.display_name || '—'}</td><td>{LORA_KINDS[item.kind]}</td><td title={item.sha256}>{item.file_name}</td><td>{(item.bytes / 1024 ** 2).toFixed(0)} MiB</td>
+          <td className="scene-ellipsis" title={item.note}>{item.note}</td>
+          <td className="scene-row-actions"><button className="text-action" type="button" onClick={() => setEditing(item.sha256)}>编辑</button>
+            <button className="text-action danger" type="button" disabled={store.acting} onClick={() => { if (window.confirm(`从本机库删除 ${item.file_name}？已上传到 GPU 服务器的副本不受影响。`)) void store.deleteLora(item.sha256) }}>删除</button></td></tr>)}
+    </tbody></table> : <p className="subtle">库为空。训练完成的 LoRA 会自动入库；其他文件可用：</p>}
+    <code className="comfy-code">{LORA_IMPORT}</code>
+  </section>
+})
 
 const ProfilesTab = observer(({ store }: { store: ComfyStore }) => {
   const [selected, setSelected] = useState<string>('')

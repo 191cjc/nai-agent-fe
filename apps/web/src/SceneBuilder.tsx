@@ -7,7 +7,7 @@ import type { ComfyStore } from './comfy-store'
 import { ActiveRuns, ProvisionJobView } from './ComfyShared'
 import { CANVAS_PRESETS, JOINT_NAMES, MAX_FIGURES, UPSCALE_METHODS, canvasSize, joinPrompt, splitActionTags, type DraftFigure } from './scene-geometry'
 import type { SceneStore } from './scene-store'
-import { CharacterPresetManager, PosePresetDrawer } from './ScenePresets'
+import { CharacterPresetManager, PosePresetDrawer, loraLabel } from './ScenePresets'
 import { SkeletonEditor, figureColor } from './SkeletonEditor'
 
 /** Number input that only commits valid in-range values (optionally only on blur/Enter). */
@@ -64,7 +64,7 @@ export const SceneTab = observer(({ store }: { store: ComfyStore }) => {
       <DraftConflict scene={scene} />
       <CanvasToolbar scene={scene} drawer={drawer} setDrawer={setDrawer} />
       {drawer === 'poses' && <PosePresetDrawer scene={scene} onClose={() => setDrawer(null)} />}
-      {drawer === 'characters' && <CharacterPresetManager scene={scene} loras={store.loras.map(item => item.file_name)} onClose={() => setDrawer(null)} />}
+      {drawer === 'characters' && <CharacterPresetManager scene={scene} loras={store.loras} onClose={() => setDrawer(null)} />}
       <SkeletonEditor scene={scene} />
       <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物。「关节联动」开启时拖鼻子会带着双眼双耳一起移动，拖脖子带动整个头，拖肩/肘带动手臂，拖髋/膝带动腿；按住 Alt 只动单个关节，按住 Shift 绕上级关节转动（如歪头、抬手）。选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>
       <PosePreview scene={scene} />
@@ -250,7 +250,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
           onChange={event => { const value = event.target.value.trim() || null; set(draft => { draft.style.lora = value }, 'style-lora') }} /></label>
         <NumberField label="画风强度" value={d.style.strength} min={-4} max={4} step={0.05} onChange={value => set(draft => { draft.style.strength = value ?? 1 }, 'style-strength')} />
       </div>
-      <datalist id="scene-style-loras">{store.loras.map(item => <option key={item.sha256} value={item.file_name} />)}</datalist>
+      <datalist id="scene-style-loras">{store.loras.map(item => <option key={item.sha256} value={item.file_name} label={loraLabel(item)} />)}</datalist>
       <label className="field"><span>画风触发词</span><input value={d.style.trigger} maxLength={200} onChange={event => { const value = event.target.value; set(draft => { draft.style.trigger = value }, 'trigger') }} /></label>
       <label className="field comfy-text-field"><span>场景提示词（人数、背景等；可用 {'{positions}'} 指定位置提示插入处）</span>
         <textarea rows={3} maxLength={20000} value={d.base_prompt} placeholder="2girls, simple background" onChange={event => { const value = event.target.value; set(draft => { draft.base_prompt = value }, 'base') }} /></label>

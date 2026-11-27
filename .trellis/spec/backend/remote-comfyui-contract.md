@@ -37,6 +37,12 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   `GET /api/comfy/loras`, `DELETE /api/comfy/loras/{sha256}`. Profiles list
   `library_loras` (SHA-256 ids). Nginx caps bodies at 32 MiB, so there is no
   browser upload; imports are CLI/automation only.
+  `PATCH /api/comfy/loras/{sha256}` `{display_name ≤80, kind character|style|other,
+  note ≤500}` rewrites only the sidecar labels (atomic, same mode/owner); sidecars
+  without labels read as `""`/`other`, and re-importing identical bytes keeps them.
+  A character LoRA's trigger/feature/negative tags are NOT stored in the library:
+  the library editor edits the character preset whose `lora_name` equals the file
+  name (first match; creates one when none), so the prompt exists once.
 - Scene builder (schema 23): `GET|POST /api/comfy/character-presets`,
   `GET|PUT|DELETE .../{id}`; `GET|POST /api/comfy/pose-presets`, `GET|PUT|DELETE .../{id}`
   (built-ins read-only, 409 `comfy_pose_builtin`); `POST /api/comfy/scenes/compile {scene}`

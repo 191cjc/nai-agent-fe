@@ -1225,3 +1225,6 @@ img.image-mirrored { transform: scaleX(-1); }
   .lettering-body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
   .lettering-panel { border-left: 0; border-top: 1px solid var(--line); max-height: 45vh; }
 }
+
+.lora-editor { display: grid; gap: 10px; margin-top: 8px; text-align: left; }
+.lora-editor-preset { display: grid; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }

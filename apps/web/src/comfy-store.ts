@@ -2,7 +2,7 @@ import { makeAutoObservable, runInAction } from 'mobx'
 import type { WorkspaceApi } from './api'
 import {
   ComfyApi, comfyErrorText,
-  type ComfyKey, type ComfyLora, type ComfyPreset, type ComfyProfile, type ComfyProfileDefinition,
+  type ComfyKey, type ComfyLora, type ComfyLoraLabels, type ComfyPreset, type ComfyProfile, type ComfyProfileDefinition,
   type ComfyProvisionJob, type ComfyRun, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
 } from './comfy-api'
 import { SceneStore, type DraftStorage } from './scene-store'
@@ -254,6 +254,12 @@ export class ComfyStore {
   async deleteLora(sha: string): Promise<void> {
     const done = await this.guarded(async () => { await this.client.deleteLora(sha); return true }, 'LoRA 已从本机库删除。')
     if (done) runInAction(() => { this.loras = this.loras.filter(item => item.sha256 !== sha) })
+  }
+
+  async labelLora(sha: string, labels: ComfyLoraLabels): Promise<ComfyLora | undefined> {
+    const saved = await this.guarded(() => this.client.labelLora(sha, labels), 'LoRA 备注已保存。')
+    if (saved) runInAction(() => { this.loras = this.loras.map(item => item.sha256 === sha ? saved : item) })
+    return saved
   }
 
   setServer(id: string): void { this.serverId = id }

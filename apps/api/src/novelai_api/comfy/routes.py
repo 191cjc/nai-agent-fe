@@ -15,7 +15,7 @@ from .drafts import (
     SceneDraftStore,
 )
 from .keys import KeyStore
-from .loras import ComfyLoraList, ComfyLoraView, LoraLibrary
+from .loras import ComfyLoraLabels, ComfyLoraList, ComfyLoraView, LoraLibrary
 from .presets import (
     CharacterPresetStore,
     ComfyCharacterPresetCreate,
@@ -182,6 +182,14 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
              responses={c: {"model": error_model} for c in (401, 422, 503)})
     def comfy_loras(_user: Annotated[object, Depends(require_user)]):
         return ComfyLoraList(items=[ComfyLoraView(**vars(item)) for item in loras.list()])
+
+    @app.patch("/api/comfy/loras/{sha256}", response_model=ComfyLoraView, responses=write_errors)
+    def comfy_lora_label(sha256: str, body: ComfyLoraLabels,
+                         _user: Annotated[object, Depends(require_user)]):
+        item = loras.label(sha256, body)
+        if item is None:
+            raise ComfyFailure(404, "comfy_lora_not_found", "LoRA not found")
+        return ComfyLoraView(**vars(item))
 
     @app.delete("/api/comfy/loras/{sha256}", status_code=204, responses=write_errors)
     def comfy_lora_delete(sha256: str, _user: Annotated[object, Depends(require_user)]):

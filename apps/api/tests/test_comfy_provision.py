@@ -510,6 +510,48 @@ def test_lora_library_import_dedupe_and_admin_cli(tmp_path: Path, monkeypatch, c
     assert library.list() == []
 
 
+def test_lora_labels_patch_and_legacy_sidecar(
+    database: Database,
+) -> None:
+    import json
+
+    from novelai_api.comfy.loras import LoraLibrary, lora_root
+
+    library = LoraLibrary(lora_root(database.path), free_reserve_bytes=0)
+    weights = database.path.parent / "aoqisynthetic.safetensors"
+    weights.write_bytes(b"synthetic weights" * 10)
+    item = library.import_file(weights)
+    sidecar = library.root / f"{item.sha256}.json"
+    # Sidecars written before labels existed still load with defaults.
+    assert set(json.loads(sidecar.read_text())) >= {"sha256", "file_name", "bytes", "created_at"}
+    legacy = {k: v for k, v in json.loads(sidecar.read_text()).items()
+              if k in ("sha256", "file_name", "bytes", "created_at")}
+    sidecar.write_text(json.dumps(legacy))
+    with client_for(database, ProvisionConnector()) as client:
+        login(client, database, "alice")
+        url = f"/api/comfy/loras/{item.sha256}"
+        assert client.get("/api/comfy/loras").json()["items"][0]["kind"] == "other"
+        assert client.patch(url, json={"display_name": "x"}).status_code == 403  # Origin
+        response = client.patch(url, headers=ORIGIN, json={
+            "display_name": "  合成角色 ", "kind": "character", "note": "第 12 轮"})
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "sha256": item.sha256, "file_name": item.file_name, "bytes": item.bytes,
+            "created_at": item.created_at, "display_name": "合成角色", "kind": "character",
+            "note": "第 12 轮"}
+        assert client.get("/api/comfy/loras").json()["items"][0]["display_name"] == "合成角色"
+        assert sidecar.stat().st_mode & 0o777 == 0o600
+        assert not list(library.root.glob(".*.tmp"))
+        for bad in ({"kind": "lycoris"}, {"display_name": "x" * 81}, {"note": "x" * 501}):
+            assert client.patch(url, headers=ORIGIN, json=bad).status_code == 422
+        assert client.patch("/api/comfy/loras/" + "0" * 64, headers=ORIGIN,
+                            json={}).status_code == 404
+    # Re-importing identical bytes keeps the labels.
+    assert library.import_file(weights).display_name == "合成角色"
+    library.remove(item.sha256)
+    assert not sidecar.exists()
+
+
 def test_provisioning_uploads_missing_library_loras_once(
     database: Database, private_key: Path,  # noqa: F811
 ) -> None:
@@ -546,7 +588,7 @@ def test_provisioning_uploads_missing_library_loras_once(
             server_id = ready_server(client, database, connector, private_key)
             assert client.get("/api/comfy/loras").json()["items"] == [{
                 "sha256": item.sha256, "file_name": item.file_name, "bytes": item.bytes,
-                "created_at": item.created_at}]
+                "created_at": item.created_at, "display_name": "", "kind": "other", "note": ""}]
             profile = client.post("/api/comfy/profiles", headers=ORIGIN, json={
                 "name": "p", "definition": {"library_loras": [item.sha256]}}).json()
             assert client.post("/api/comfy/profiles", headers=ORIGIN, json={

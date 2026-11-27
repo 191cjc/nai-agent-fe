@@ -30,7 +30,9 @@ export interface ComfyProfileDefinition {
   comfyui_ref: string | null; pip_index_url: string | null; torch_index_url: string; github_proxy: string | null
   hf_endpoint: string; custom_nodes: ComfyCustomNode[]; models: ComfyModelFile[]; library_loras: string[]
 }
-export interface ComfyLora { sha256: string; file_name: string; bytes: number; created_at: number }
+export type ComfyLoraKind = 'character' | 'style' | 'other'
+export interface ComfyLoraLabels { display_name: string; kind: ComfyLoraKind; note: string }
+export interface ComfyLora extends ComfyLoraLabels { sha256: string; file_name: string; bytes: number; created_at: number }
 export interface ComfyProfile { id: string; name: string; definition: ComfyProfileDefinition; created_at: number; updated_at: number }
 export interface ComfyPreset { key: string; name: string; description: string; definition: ComfyProfileDefinition }
 
@@ -116,6 +118,7 @@ export class ComfyApi {
 
   loras() { return this.api.comfy<{ items: ComfyLora[] }>('/api/comfy/loras').then(page => page.items) }
   deleteLora(sha: string) { return this.api.comfy<void>(`/api/comfy/loras/${sha}`, { method: 'DELETE' }) }
+  labelLora(sha: string, labels: ComfyLoraLabels) { return this.api.comfy<ComfyLora>(`/api/comfy/loras/${sha}`, json(labels, 'PATCH')) }
   presets() { return this.api.comfy<{ items: ComfyPreset[] }>('/api/comfy/profile-presets').then(page => page.items) }
   profiles() { return this.api.comfy<{ items: ComfyProfile[] }>('/api/comfy/profiles').then(page => page.items) }
   createProfile(name: string, definition: ComfyProfileDefinition) { return this.api.comfy<ComfyProfile>('/api/comfy/profiles', json({ name, definition })) }

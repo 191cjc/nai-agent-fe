@@ -18,8 +18,9 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from ..image_results import FREE_DISK_RESERVE_BYTES
 
@@ -30,11 +31,28 @@ _SHA = re.compile(r"^[0-9a-f]{64}$")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
+LoraKind = Literal["character", "style", "other"]
+
+
 class ComfyLoraView(BaseModel):
     sha256: str
     file_name: str
     bytes: int
     created_at: int
+    display_name: str = ""
+    kind: LoraKind = "other"
+    note: str = ""
+
+
+class ComfyLoraLabels(BaseModel):
+    display_name: str = Field("", max_length=80)
+    kind: LoraKind = "other"
+    note: str = Field("", max_length=500)
+
+    @field_validator("display_name", "note")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
 
 
 class ComfyLoraList(BaseModel):
@@ -51,6 +69,9 @@ class LoraInfo:
     file_name: str
     bytes: int
     created_at: int
+    display_name: str = ""
+    kind: str = "other"
+    note: str = ""
 
 
 def lora_root(sqlite_path: Path) -> Path:
@@ -115,12 +136,26 @@ class LoraLibrary:
         finally:
             temporary.unlink(missing_ok=True)
         record = LoraInfo(sha, file_name, info.st_size, int(time.time()))
-        sidecar = self.root / f".{sha}.json.tmp"
+        self._write_sidecar(record)
+        return record
+
+    def _write_sidecar(self, record: LoraInfo) -> None:
+        owner = self._owner()
+        sidecar = self.root / f".{record.sha256}.json.tmp"
         sidecar.write_text(json.dumps(record.__dict__))
         os.chmod(sidecar, 0o600)
         if owner is not None:
             os.chown(sidecar, *owner)
-        os.replace(sidecar, self.root / f"{sha}.json")
+        os.replace(sidecar, self.root / f"{record.sha256}.json")
+
+    def label(self, sha: str, labels: ComfyLoraLabels) -> LoraInfo | None:
+        """Replace the display name, kind and note; weights and identity are unchanged."""
+        item = self.get(sha)
+        if item is None:
+            return None
+        record = LoraInfo(item.sha256, item.file_name, item.bytes, item.created_at,
+                          labels.display_name, labels.kind, labels.note)
+        self._write_sidecar(record)
         return record
 
     def get(self, sha: str) -> LoraInfo | None:
@@ -131,7 +166,11 @@ class LoraLibrary:
             weights = self.root / f"{sha}.safetensors"
             if weights.is_symlink() or not weights.is_file():
                 return None
-            item = LoraInfo(sha, str(raw["file_name"]), int(raw["bytes"]), int(raw["created_at"]))
+            kind = raw.get("kind", "other")
+            item = LoraInfo(sha, str(raw["file_name"]), int(raw["bytes"]), int(raw["created_at"]),
+                            str(raw.get("display_name", ""))[:80],
+                            kind if kind in ("character", "style") else "other",
+                            str(raw.get("note", ""))[:500])
         except (OSError, ValueError, KeyError, TypeError):
             return None
         if not FILE_NAME.match(item.file_name) or weights.stat().st_size != item.bytes:
