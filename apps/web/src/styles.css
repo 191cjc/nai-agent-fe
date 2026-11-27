@@ -1228,3 +1228,7 @@ img.image-mirrored { transform: scaleX(-1); }
 
 .lora-editor { display: grid; gap: 10px; margin-top: 8px; text-align: left; }
 .lora-editor-preset { display: grid; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+.training-launcher { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.training-params .field { min-width: 120px; }
+.training-item { border-top: 1px solid var(--line); padding: 10px 0; }
+.training-item progress { width: 200px; vertical-align: middle; }

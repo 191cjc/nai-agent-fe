@@ -1,0 +1,98 @@
+import { useEffect, useRef, useState } from 'react'
+import { Cpu, X } from 'lucide-react'
+import { ApiFailure, type GenerationView, type WorkspaceApi } from './api'
+import { ComfyApi, DEFAULT_TRAINING_PARAMS, comfyErrorText, type ComfyServer, type ComfyTrainingParams } from './comfy-api'
+import { trainingItems } from './dataset-export'
+
+const TRIGGER = /^[A-Za-z0-9][A-Za-z0-9_]{1,39}$/
+const OUTPUT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,60}$/
+const PARAM_FIELDS: [keyof ComfyTrainingParams, string, number, number, number][] = [
+  ['epochs', '轮数', 1, 60, 1], ['save_every', '每几轮存档', 1, 60, 1], ['repeats', '每张重复次数', 1, 50, 1],
+  ['batch_size', 'batch', 1, 8, 1], ['resolution', '分辨率', 512, 1536, 64], ['network_dim', 'dim', 4, 128, 1],
+  ['network_alpha', 'alpha', 1, 128, 1], ['unet_lr', 'UNet 学习率', 0.000001, 0.01, 0.00001],
+  ['text_encoder_lr', '文本编码器学习率（0＝不训练）', 0, 0.01, 0.00001], ['seed', '随机种子', 0, 2147483647, 1],
+]
+
+/**
+ * Sends the export selection (same captions as the zip) to a ready GPU server for LoRA
+ * training. Only references and captions are posted; the API packs the stored images.
+ */
+export function TrainingLauncher({ api, trigger, prefix, characterStyle, loadJobs, onClose }: {
+  api: WorkspaceApi; trigger: string; prefix: string; characterStyle: boolean
+  loadJobs: (signal: AbortSignal) => Promise<GenerationView[]>; onClose: () => void
+}) {
+  const comfy = useRef(new ComfyApi(api)).current
+  const [servers, setServers] = useState<ComfyServer[] | null>(null)
+  const [serverId, setServerId] = useState('')
+  const [kind, setKind] = useState<'character' | 'style'>('character')
+  const [displayName, setDisplayName] = useState('')
+  const [outputName, setOutputName] = useState('')
+  const [stopComfy, setStopComfy] = useState(true)
+  const [params, setParams] = useState<ComfyTrainingParams>(DEFAULT_TRAINING_PARAMS)
+  const [running, setRunning] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const controller = useRef<AbortController | null>(null)
+  useEffect(() => () => controller.current?.abort(), [])
+  useEffect(() => {
+    void comfy.servers().then(items => {
+      const ready = items.filter(server => server.status === 'ready')
+      setServers(ready)
+      setServerId(current => current || ready[0]?.id || '')
+    }).catch(() => setServers([]))
+  }, [comfy])
+  const name = outputName.trim() || (trigger.trim() ? `${trigger.trim()}_v1` : '')
+  const problem = !TRIGGER.test(trigger.trim()) ? '触发词必填：2–40 个字母、数字或下划线（上方「触发词」）。'
+    : !OUTPUT.test(name) ? '输出文件名只能用字母、数字、下划线、点和短横线。'
+      : !serverId ? '需要一台已就绪的 GPU 服务器（ComfyUI → 服务器）。' : ''
+
+  async function start() {
+    controller.current?.abort()
+    const current = new AbortController()
+    controller.current = current
+    setRunning(true); setError(''); setMessage('')
+    try {
+      const jobs = await loadJobs(current.signal)
+      const { items, discarded, skipped } = trainingItems(jobs, trigger.trim(), prefix, characterStyle)
+      if (!items.length) { setError('没有可训练的图片（都已弃置、失败或过期）。'); return }
+      if (items.length > 5000) { setError(`图片太多（${items.length} 张，上限 5000），请减少条目。`); return }
+      const created = await comfy.createTraining({
+        server_id: serverId, kind, trigger: trigger.trim(), output_name: name, display_name: displayName.trim(),
+        stop_comfyui: stopComfy, params, items,
+      })
+      setMessage(`已开始：${items.length} 张图片（弃置 ${discarded} 张${skipped ? `，跳过 ${skipped} 张不可用` : ''}）。进度在 ComfyUI → LoRA 训练里查看；完成后「${created.display_name || created.output_name}」会自动加入本机 LoRA 库。`)
+    } catch (exception) {
+      if (!current.signal.aborted) setError(exception instanceof ApiFailure ? comfyErrorText(exception) : '提交训练失败，请重试。')
+    } finally {
+      if (controller.current === current) { controller.current = null; setRunning(false) }
+    }
+  }
+
+  return <div className="dataset-export training-launcher" role="group" aria-label="发送到 GPU 服务器训练">
+    <strong>发送到 GPU 服务器训练 LoRA</strong>
+    <p className="prompt-hint">使用上面的触发词、质量词前缀和画风设置生成 caption（与导出 zip 完全相同），已弃置的图片不参与。图片由本服务器去除元数据并按镜像标记处理后上传。</p>
+    {servers === null ? <p className="subtle">读取服务器…</p> : !servers.length
+      ? <p className="alert">没有已就绪的 GPU 服务器。请先在 ComfyUI → 服务器里连接并初始化。</p>
+      : <label className="field"><span>GPU 服务器</span><select value={serverId} disabled={running} onChange={event => setServerId(event.target.value)}>
+        {servers.map(server => <option key={server.id} value={server.id}>{server.name} · {server.host}:{server.port}</option>)}</select></label>}
+    <div className="comfy-row">
+      <label className="field"><span>类型</span><select value={kind} disabled={running} onChange={event => setKind(event.target.value as 'character' | 'style')}>
+        <option value="character">角色 LoRA（完成后自动建角色预设）</option><option value="style">画风 LoRA</option></select></label>
+      <label className="field"><span>中文名 / 显示名</span><input maxLength={80} value={displayName} disabled={running} placeholder="例如 秩序" onChange={event => setDisplayName(event.target.value)} /></label>
+      <label className="field"><span>输出文件名（不含 .safetensors）</span><input maxLength={61} value={outputName} disabled={running} placeholder={name || 'aoqixxx_v1'} spellCheck={false} onChange={event => setOutputName(event.target.value)} /></label>
+    </div>
+    <details><summary>训练参数（默认＝之前角色 v1 的配方：12 轮、dim 48/24、UNet 1e-4、TE 5e-5、batch 4、1024）</summary>
+      <div className="comfy-row training-params">{PARAM_FIELDS.map(([key, label, min, max, step]) =>
+        <label key={key} className="field"><span>{label}</span><input type="number" min={min} max={max} step={step} value={params[key]} disabled={running}
+          onChange={event => { const value = Number(event.target.value); if (event.target.value !== '' && Number.isFinite(value)) setParams(current => ({ ...current, [key]: value })) }} /></label>)}</div>
+      <button className="text-action" type="button" disabled={running} onClick={() => setParams(DEFAULT_TRAINING_PARAMS)}>恢复默认</button>
+    </details>
+    <label className="history-select"><input type="checkbox" checked={stopComfy} disabled={running} onChange={event => setStopComfy(event.target.checked)} /> 训练前停止这台服务器上的 ComfyUI（推荐：显存不够同时跑两者；有作图任务在跑时会拒绝开始）。训练结束后到「服务器」里点启动即可恢复。</label>
+    {message && <p className="experiment-note" role="status">{message}</p>}
+    {(error || (problem && !message)) && <p className="alert" role="alert">{error || problem}</p>}
+    <div className="experiment-config-actions">
+      <button className="primary" type="button" disabled={running || !!problem || !!message} onClick={() => void start()}><Cpu size={14} aria-hidden="true" /> 开始训练</button>
+      <button className="text-action" type="button" disabled={running} onClick={onClose}><X size={14} aria-hidden="true" /> 收起</button>
+    </div>
+  </div>
+}

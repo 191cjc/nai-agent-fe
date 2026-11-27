@@ -4,7 +4,7 @@ import { observer } from 'mobx-react-lite'
 import { Download, Plus, Type, RefreshCw, Server, Square, Trash2, X } from 'lucide-react'
 import {
   MODEL_FOLDERS, failureText,
-  type ComfyCustomNode, type ComfyImage, type ComfyLora, type ComfyLoraKind, type ComfyLoraLabels, type ComfyModelFile, type ComfyProfile,
+  TRAINING_ACTIVE, type ComfyCustomNode, type ComfyImage, type ComfyLora, type ComfyTrainingStatus, type ComfyLoraKind, type ComfyLoraLabels, type ComfyModelFile, type ComfyProfile,
   type ComfyProfileDefinition, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
 } from './comfy-api'
 import type { ComfyStore, ComfyTab } from './comfy-store'
@@ -15,7 +15,7 @@ import { CharacterForm } from './ScenePresets'
 import { normalizeDraft } from './scene-geometry'
 import { SkeletonPreview } from './SkeletonEditor'
 
-const TABS: [ComfyTab, string][] = [['scene', '场景'], ['gallery', '图库'], ['servers', '服务器'], ['profiles', '环境配置']]
+const TABS: [ComfyTab, string][] = [['scene', '场景'], ['gallery', '图库'], ['training', 'LoRA 训练'], ['servers', '服务器'], ['profiles', '环境配置']]
 const ITEM_STATUS: Record<string, string> = { submitting: '提交中', running: '执行中', succeeded: '成功', failed: '失败', outcome_unknown: '结果未知', stopped: '已停止' }
 const gib = (bytes: number | null) => bytes === null ? '—' : `${(bytes / 1024 ** 3).toFixed(1)} GiB`
 const IMPORT_COMMAND = 'sudo /srv/novelai/current/apps/api/.venv/bin/novelai-admin comfy-import-key /home/ubuntu/.ssh/gpushare_ed25519 --name gpushare --state-dir /var/lib/novelai'
@@ -48,12 +48,12 @@ export const ComfyWorkspace = observer(({ store }: { store: ComfyStore }) => {
         <div className="comfy-header-actions"><button className="icon-button" type="button" aria-label="刷新" disabled={store.loading} onClick={() => void store.refreshAll()}><RefreshCw size={16} aria-hidden="true" /></button>
           <button className="icon-button" type="button" aria-label="关闭 ComfyUI 页面" onClick={store.close}><X size={18} aria-hidden="true" /></button></div></header>
       <nav className="workflow-steps comfy-tabs" aria-label="ComfyUI 页面">{TABS.map(([tab, label]) => <button key={tab} type="button" className={store.tab === tab ? 'active' : ''}
-        aria-current={store.tab === tab ? 'page' : undefined} onClick={() => store.setTab(tab)}>{label}{tab === 'gallery' && store.activeRuns.length ? ` (${store.activeRuns.length})` : ''}</button>)}</nav>
+        aria-current={store.tab === tab ? 'page' : undefined} onClick={() => store.setTab(tab)}>{label}{tab === 'gallery' && store.activeRuns.length ? ` (${store.activeRuns.length})` : ''}{tab === 'training' && store.activeTrainings.length ? ` (${store.activeTrainings.length})` : ''}</button>)}</nav>
       <div className="comfy-body">
         {store.error && <p className="alert" role="alert">{store.error}</p>}
         {store.notice && <p className="comfy-notice" role="status">{store.notice}</p>}
         {store.loading && <p className="subtle" role="status">正在读取…</p>}
-        {store.tab === 'scene' ? <SceneTab store={store} /> : store.tab === 'gallery' ? <GalleryTab store={store} />
+        {store.tab === 'scene' ? <SceneTab store={store} /> : store.tab === 'gallery' ? <GalleryTab store={store} /> : store.tab === 'training' ? <TrainingTab store={store} />
           : store.tab === 'servers' ? <ServersTab store={store} /> : <ProfilesTab store={store} />}
       </div>
     </div>
@@ -210,6 +210,45 @@ const ServerCard = observer(({ store, server, onEdit }: { store: ComfyStore; ser
       <button className="text-action" type="button" disabled={store.acting || running || !probe?.comfyui_running} onClick={() => void store.stopComfy(server.id)}>停止 ComfyUI</button>
     </div>}
     {job && <ProvisionJobView store={store} serverId={server.id} job={job} />}
+  </section>
+})
+
+// LoRA training -------------------------------------------------------------------------
+const TRAINING_STATUS: Record<ComfyTrainingStatus, string> = {
+  preparing: '打包训练集', uploading: '上传中', training: '训练中', importing: '下载入库',
+  succeeded: '已完成', failed: '失败', stopped: '已停止',
+}
+
+const TrainingTab = observer(({ store }: { store: ComfyStore }) => {
+  const serverName = (id: string) => store.servers.find(server => server.id === id)?.name ?? '已删除的服务器'
+  return <section className="comfy-card" aria-label="LoRA 训练">
+    <div className="comfy-card-head"><strong>LoRA 训练</strong>
+      <span className="subtle">在「训练集」页面打开一个训练集或合集 → 导出 → 「发送到 GPU 服务器训练」。训练完成后最终版自动加入本机 LoRA 库（角色 LoRA 同时建角色预设），中间存档可在这里按需入库。</span>
+      <button className="icon-button" type="button" aria-label="刷新" disabled={store.acting} onClick={() => void store.loadTrainings()}><RefreshCw size={14} aria-hidden="true" /></button></div>
+    {!store.trainings.length && <p className="subtle">还没有训练记录。</p>}
+    {store.trainings.map(item => {
+      const active = TRAINING_ACTIVE.includes(item.status)
+      const percent = item.step && item.total_steps ? Math.min(100, Math.round(item.step / item.total_steps * 100)) : null
+      return <article key={item.id} className="training-item">
+        <div className="comfy-card-head"><strong>{item.display_name || item.output_name}</strong>
+          <span className="subtle">{item.kind === 'character' ? '角色' : '画风'} · 触发词 <code>{item.trigger}</code> · {item.output_name}.safetensors · {item.image_count} 张 · {serverName(item.server_id)} · {time(item.created_at)}</span>
+          <span className={`comfy-status ${item.status}`}>{TRAINING_STATUS[item.status]}</span>
+          {active && <button className="text-action danger" type="button" disabled={store.acting}
+            onClick={() => { if (window.confirm('停止这次训练？已保存的阶段存档仍可入库。')) void store.stopTraining(item.id) }}>停止</button>}</div>
+        <p className="subtle">{item.params.epochs} 轮 · dim {item.params.network_dim}/{item.params.network_alpha} · UNet {item.params.unet_lr} · TE {item.params.text_encoder_lr} · batch {item.params.batch_size} · {item.params.resolution}px · 每 {item.params.save_every} 轮存档{item.params.repeats > 1 ? ` · 重复 ${item.params.repeats}` : ''}</p>
+        {(item.step !== null || item.status === 'training') && <p>
+          {percent !== null ? <><progress max={100} value={percent} /> {item.step} / {item.total_steps} 步（{percent}%）</> : '等待训练开始（缓存潜变量）…'}
+          {item.epoch !== null && ` · 第 ${item.epoch} / ${item.params.epochs} 轮`}{item.loss !== null && ` · loss ${item.loss.toFixed(4)}`}</p>}
+        {item.error_code && <p className="alert">{failureText(item.error_code)}</p>}
+        {item.artifacts.length > 0 && <table className="comfy-table"><thead><tr><th>存档</th><th>大小</th><th /></tr></thead><tbody>
+          {item.artifacts.map(artifact => <tr key={artifact.file_name}>
+            <td>{artifact.final ? '最终版' : `第 ${artifact.epoch} 轮`} · {artifact.file_name}</td><td>{(artifact.bytes / 1024 ** 2).toFixed(0)} MiB</td>
+            <td>{artifact.lora_sha256 ? <span className="subtle">已入库</span>
+              : <button className="text-action" type="button" disabled={store.acting || (artifact.final && active)}
+                  onClick={() => void store.importTrainingArtifact(item.id, artifact.file_name)}>下载入库</button>}</td></tr>)}
+        </tbody></table>}
+      </article>
+    })}
   </section>
 })
 

@@ -1,0 +1,669 @@
+"""LoRA training on a rented GPU server (sd-scripts), started from saved training sets.
+
+The browser sends only references (generation id + image index) and the caption it
+built with the same rules as the zip export. This process reads the owner's stored
+PNGs, drops discarded/purged images, applies mirror marks, strips metadata, packs a
+private tar, uploads it and starts a detached trainer. A monitor polls numbers only
+(steps, epoch, loss, output files); trainer logs never leave the host. On success
+the final weights are imported into the LoRA library (labelled) and, for character
+LoRAs, a character preset is created. Intermediate epochs are imported on request.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import re
+import shutil
+import sqlite3
+import tarfile
+import time
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+from typing import Literal
+
+from PIL import Image, ImageOps
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from ..db import Database
+from ..image_results import FREE_DISK_RESERVE_BYTES
+from . import scripts
+from .loras import FILE_NAME, ComfyLoraLabels, LoraImportError, LoraLibrary
+from .presets import CharacterPresetStore, ComfyCharacterPresetCreate
+from .provision import ProvisionService
+from .servers import ComfyFailure, ServerStore, remote_failure, run_probe
+from .ssh import RemoteConnector, RemoteError, SshTarget
+
+logger = logging.getLogger(__name__)
+
+STAGING_DIRECTORY = "training-staging"
+MAX_ITEMS = 5000
+ACTIVE = ("preparing", "uploading", "training", "importing")
+UPLOAD_TIMEOUT = 6 * 3600
+DOWNLOAD_TIMEOUT = 2 * 3600
+TRIGGER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_]{1,39}$")
+OUTPUT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,60}$")
+_EPOCH_FILE = re.compile(r"^(?P<base>.+)-(?P<epoch>\d{6})\.safetensors$")
+
+
+class ComfyTrainingParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    epochs: int = Field(12, ge=1, le=60)
+    network_dim: int = Field(48, ge=4, le=128)
+    network_alpha: int = Field(24, ge=1, le=128)
+    unet_lr: float = Field(1e-4, gt=0, le=1e-2)
+    text_encoder_lr: float = Field(5e-5, ge=0, le=1e-2)
+    batch_size: int = Field(4, ge=1, le=8)
+    resolution: int = Field(1024, ge=512, le=1536, multiple_of=64)
+    save_every: int = Field(2, ge=1, le=60)
+    repeats: int = Field(1, ge=1, le=50)
+    seed: int = Field(42, ge=0, le=2**31 - 1)
+
+
+class ComfyTrainingItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    generation_id: str = Field(max_length=36)
+    image_index: int = Field(ge=0, le=7)
+    caption: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("generation_id")
+    @classmethod
+    def _uuid(cls, value: str) -> str:
+        return str(uuid.UUID(value))
+
+    @field_validator("caption")
+    @classmethod
+    def _one_line(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("Caption is empty")
+        return value
+
+
+class ComfyTrainingCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    server_id: str = Field(max_length=36)
+    kind: Literal["character", "style"]
+    trigger: str
+    output_name: str
+    display_name: str = Field("", max_length=80)
+    stop_comfyui: bool = True
+    params: ComfyTrainingParams = Field(default_factory=ComfyTrainingParams)
+    items: list[ComfyTrainingItem] = Field(min_length=1, max_length=MAX_ITEMS)
+
+    @field_validator("server_id")
+    @classmethod
+    def _server(cls, value: str) -> str:
+        return str(uuid.UUID(value))
+
+    @field_validator("trigger")
+    @classmethod
+    def _trigger(cls, value: str) -> str:
+        value = value.strip()
+        if not TRIGGER.match(value):
+            raise ValueError("Trigger must be 2-40 letters, digits or underscores")
+        return value
+
+    @field_validator("output_name")
+    @classmethod
+    def _output(cls, value: str) -> str:
+        value = value.strip().removesuffix(".safetensors")
+        if not OUTPUT_NAME.match(value):
+            raise ValueError("Output name must be a plain file name")
+        return value
+
+    @field_validator("display_name")
+    @classmethod
+    def _display(cls, value: str) -> str:
+        return value.strip()
+
+
+class ComfyTrainingArtifact(BaseModel):
+    file_name: str
+    bytes: int
+    epoch: int | None
+    final: bool
+    lora_sha256: str | None = None
+
+
+class ComfyTrainingView(BaseModel):
+    id: str
+    server_id: str
+    kind: Literal["character", "style"]
+    trigger: str
+    output_name: str
+    display_name: str
+    params: ComfyTrainingParams
+    image_count: int
+    status: Literal["preparing", "uploading", "training", "importing", "succeeded", "failed",
+                    "stopped"]
+    step: int | None
+    total_steps: int | None
+    epoch: int | None
+    loss: float | None
+    artifacts: list[ComfyTrainingArtifact]
+    lora_sha256: str | None
+    preset_id: str | None
+    error_code: str | None
+    created_at: int
+    updated_at: int
+    finished_at: int | None
+
+
+class ComfyTrainingList(BaseModel):
+    items: list[ComfyTrainingView]
+
+
+class ComfyTrainingImport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    file_name: str = Field(max_length=160)
+
+
+class _Failed(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+ImageReader = Callable[[str, str, int], bytes | None]  # (user_id, job_id, index)
+
+
+def clean_png(data: bytes, mirrored: bool) -> bytes:
+    """Re-encode without metadata (text chunks, EXIF, stealth alpha); optional mirror."""
+    with Image.open(io.BytesIO(data)) as source:
+        image = source.convert("RGB")
+    if mirrored:
+        image = ImageOps.mirror(image)
+    output = io.BytesIO()
+    image.save(output, "PNG")
+    return output.getvalue()
+
+
+def _parse(stdout: str) -> dict[str, list[str]]:
+    values: dict[str, list[str]] = {}
+    for line in stdout.splitlines():
+        key, separator, value = line.partition("=")
+        if separator and key.isidentifier():
+            values.setdefault(key, []).append(value.strip())
+    return values
+
+
+def _first(values: dict[str, list[str]], key: str) -> str | None:
+    return values.get(key, [None])[0]
+
+
+class TrainingService:
+    def __init__(self, database: Database, servers: ServerStore, connector: RemoteConnector,
+                 loras: LoraLibrary, characters: CharacterPresetStore,
+                 provisioning: ProvisionService, read_image: ImageReader, *,
+                 poll_interval: float = 30,
+                 free_reserve_bytes: int = FREE_DISK_RESERVE_BYTES):
+        self._database = database
+        self._servers = servers
+        self._connector = connector
+        self._loras = loras
+        self._characters = characters
+        self._provisioning = provisioning
+        self._read_image = read_image
+        self._poll_interval = poll_interval
+        self._free_reserve = free_reserve_bytes
+        self._staging = database.path.expanduser().resolve().parent / STAGING_DIRECTORY
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._stop_requested: set[str] = set()
+
+    # Lifecycle -----------------------------------------------------------------
+    def start(self) -> None:
+        """Local stages cannot resume; remote training keeps running and is re-monitored."""
+        now = int(time.time())
+        with self._database.connect(write=True) as connection:
+            connection.execute(
+                "UPDATE comfy_trainings SET status = 'failed', error_code = 'interrupted', "
+                "updated_at = ?, finished_at = ? "
+                "WHERE status IN ('preparing', 'uploading', 'importing')", (now, now),
+            )
+            rows = connection.execute(
+                "SELECT id, user_id FROM comfy_trainings WHERE status = 'training'",
+            ).fetchall()
+        shutil.rmtree(self._staging, ignore_errors=True)
+        for row in rows:
+            self._spawn(row["id"], self._monitor(row["id"], row["user_id"]))
+
+    async def stop(self) -> None:
+        tasks = [task for task in self._tasks.values() if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _spawn(self, training_id: str, coroutine) -> None:
+        task = asyncio.get_running_loop().create_task(coroutine) if self._loop_running() \
+            else None
+        if task is None:
+            coroutine.close()
+            return
+        self._tasks[training_id] = task
+        task.add_done_callback(lambda _task: self._tasks.pop(training_id, None))
+
+    @staticmethod
+    def _loop_running() -> bool:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        return True
+
+    # Reads ---------------------------------------------------------------------
+    @staticmethod
+    def _view(row: sqlite3.Row) -> ComfyTrainingView:
+        return ComfyTrainingView(
+            id=row["id"], server_id=row["server_id"], kind=row["kind"], trigger=row["trigger"],
+            output_name=row["output_name"], display_name=row["display_name"],
+            params=ComfyTrainingParams.model_validate_json(row["params_json"]),
+            image_count=row["image_count"], status=row["status"], step=row["step"],
+            total_steps=row["total_steps"], epoch=row["epoch"], loss=row["loss"],
+            artifacts=[ComfyTrainingArtifact(**item)
+                       for item in json.loads(row["artifacts_json"])],
+            lora_sha256=row["lora_sha256"], preset_id=row["preset_id"],
+            error_code=row["error_code"], created_at=row["created_at"],
+            updated_at=row["updated_at"], finished_at=row["finished_at"],
+        )
+
+    def _row(self, user_id: str, training_id: str) -> sqlite3.Row:
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM comfy_trainings WHERE id = ? AND user_id = ?",
+                (training_id, user_id),
+            ).fetchone()
+        if row is None:
+            raise ComfyFailure(404, "comfy_training_not_found", "Training not found")
+        return row
+
+    def get(self, user_id: str, training_id: str) -> ComfyTrainingView:
+        return self._view(self._row(user_id, training_id))
+
+    def list(self, user_id: str) -> ComfyTrainingList:
+        with self._database.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM comfy_trainings WHERE user_id = ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 100", (user_id,),
+            ).fetchall()
+        return ComfyTrainingList(items=[self._view(row) for row in rows])
+
+    # Writes --------------------------------------------------------------------
+    def _update(self, training_id: str, **fields) -> None:
+        fields["updated_at"] = int(time.time())
+        if fields.get("status") in ("succeeded", "failed", "stopped"):
+            fields["finished_at"] = fields["updated_at"]
+        columns = ", ".join(f"{name} = ?" for name in fields)
+        with self._database.connect(write=True) as connection:
+            connection.execute(f"UPDATE comfy_trainings SET {columns} WHERE id = ?",
+                               (*fields.values(), training_id))
+
+    async def create(self, user_id: str, request: ComfyTrainingCreate) -> ComfyTrainingView:
+        target = await asyncio.to_thread(self._servers.target, user_id, request.server_id)
+        server = await asyncio.to_thread(self._servers.get, user_id, request.server_id)
+        final = f"{request.output_name}.safetensors"
+        if not FILE_NAME.match(final):
+            raise ComfyFailure(422, "comfy_training_name_invalid", "Invalid output name")
+        if any(item.file_name == final or item.file_name.startswith(f"{request.output_name}-")
+               for item in self._loras.list()):
+            raise ComfyFailure(409, "comfy_training_name_taken",
+                               "A library LoRA already uses this output name")
+        if len({(item.generation_id, item.image_index) for item in request.items}) \
+                != len(request.items):
+            raise ComfyFailure(422, "comfy_training_duplicate_image", "Duplicate image")
+        training_id = str(uuid.uuid4())
+        now = int(time.time())
+
+        def insert():
+            with self._database.connect(write=True) as connection:
+                if connection.execute(
+                    "SELECT 1 FROM comfy_trainings WHERE server_id = ? AND status IN "
+                    "('preparing', 'uploading', 'training', 'importing')",
+                    (request.server_id,),
+                ).fetchone():
+                    raise ComfyFailure(409, "comfy_training_active",
+                                       "A training is already running on this server")
+                if connection.execute(
+                    "SELECT 1 FROM comfy_trainings WHERE user_id = ? AND output_name = ? "
+                    "AND status != 'failed' AND status != 'stopped'",
+                    (user_id, request.output_name),
+                ).fetchone():
+                    raise ComfyFailure(409, "comfy_training_name_taken",
+                                       "Another training uses this output name")
+                connection.execute(
+                    "INSERT INTO comfy_trainings (id, user_id, server_id, kind, trigger, "
+                    "output_name, display_name, params_json, image_count, status, created_at, "
+                    "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'preparing', ?, ?)",
+                    (training_id, user_id, request.server_id, request.kind, request.trigger,
+                     request.output_name, request.display_name,
+                     request.params.model_dump_json(), len(request.items), now, now),
+                )
+
+        await asyncio.to_thread(insert)
+        self._spawn(training_id, self._run(training_id, user_id, request, target,
+                                           server.install_dir))
+        return await asyncio.to_thread(self.get, user_id, training_id)
+
+    async def stop_training(self, user_id: str, training_id: str) -> ComfyTrainingView:
+        row = await asyncio.to_thread(self._row, user_id, training_id)
+        if row["status"] not in ACTIVE:
+            return self._view(row)
+        self._stop_requested.add(training_id)
+        task = self._tasks.get(training_id)
+        if row["status"] in ("preparing", "uploading") and task and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        elif row["status"] == "training" and row["remote_dir"]:
+            target = await asyncio.to_thread(self._servers.target, user_id, row["server_id"])
+            try:
+                async with self._connector.session(target) as session:
+                    await session.run(["bash", "-s", "--", row["remote_dir"]],
+                                      stdin=scripts.TRAIN_STOP, timeout=60)
+            except RemoteError as exception:
+                self._stop_requested.discard(training_id)
+                raise remote_failure(exception) from None
+            if task and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await asyncio.to_thread(self._update, training_id, status="stopped")
+        return await asyncio.to_thread(self.get, user_id, training_id)
+
+    async def import_artifact(self, user_id: str, training_id: str,
+                              file_name: str) -> ComfyTrainingView:
+        row = await asyncio.to_thread(self._row, user_id, training_id)
+        artifacts = [ComfyTrainingArtifact(**item) for item in json.loads(row["artifacts_json"])]
+        artifact = next((item for item in artifacts if item.file_name == file_name), None)
+        if artifact is None or not row["remote_dir"]:
+            raise ComfyFailure(404, "comfy_training_artifact_not_found", "Output not found")
+        if artifact.lora_sha256 and self._loras.get(artifact.lora_sha256):
+            return self._view(row)
+        target = await asyncio.to_thread(self._servers.target, user_id, row["server_id"])
+        try:
+            async with self._connector.session(target) as session:
+                sha = await self._download(session, row, artifact)
+        except RemoteError as exception:
+            raise remote_failure(exception) from None
+        except _Failed as exception:
+            raise ComfyFailure(409, exception.code, "Import failed") from None
+        artifact.lora_sha256 = sha
+        await asyncio.to_thread(self._update, training_id, artifacts_json=json.dumps(
+            [item.model_dump() for item in artifacts]))
+        return await asyncio.to_thread(self.get, user_id, training_id)
+
+    # Execution -----------------------------------------------------------------
+    def _active_runs(self, server_id: str) -> bool:
+        with self._database.connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM comfy_runs WHERE server_id = ? "
+                "AND status IN ('running', 'stopping')", (server_id,),
+            ).fetchone() is not None
+
+    def _pack(self, training_id: str, user_id: str, items: list[ComfyTrainingItem],
+              trigger: str) -> tuple[Path, int]:
+        """Write NNNN.png/NNNN.txt pairs into a private tar; returns (path, image count)."""
+        ids = sorted({item.generation_id for item in items})
+        with self._database.connect() as connection:
+            owned = {row["id"] for row in connection.execute(
+                f"SELECT id FROM generation_jobs WHERE user_id = ? AND id IN "
+                f"({', '.join('?' * len(ids))})", (user_id, *ids))} if ids else set()
+            discarded = {(row["job_id"], row["image_index"]) for row in connection.execute(
+                "SELECT job_id, image_index FROM discarded_images WHERE user_id = ?",
+                (user_id,))}
+            mirrored = {(row["job_id"], row["image_index"]) for row in connection.execute(
+                "SELECT job_id, image_index FROM mirrored_images WHERE user_id = ?",
+                (user_id,))}
+        if len(owned) != len(ids):
+            raise _Failed("comfy_training_source_not_found")
+        directory = self._staging / training_id
+        self._staging.mkdir(mode=0o700, exist_ok=True)
+        directory.mkdir(mode=0o700)
+        path = directory / "dataset.tar"
+        written = 0
+        with tarfile.open(path, "w") as archive:
+            for item in items:
+                key = (item.generation_id, item.image_index)
+                if key in discarded:
+                    continue
+                data = self._read_image(user_id, item.generation_id, item.image_index)
+                if data is None:
+                    continue
+                png = clean_png(data, key in mirrored)
+                if shutil.disk_usage(directory).free - len(png) < self._free_reserve:
+                    raise _Failed("comfy_training_disk_full")
+                written += 1
+                caption = item.caption
+                if caption.split(",", 1)[0].strip() != trigger:  # keep_tokens=1 pins the trigger
+                    caption = f"{trigger}, {caption}"
+                for suffix, payload in ((".png", png), (".txt", (caption + "\n").encode())):
+                    info = tarfile.TarInfo(f"{written:05d}{suffix}")
+                    info.size = len(payload)
+                    info.mtime = int(time.time())
+                    info.mode = 0o600
+                    archive.addfile(info, io.BytesIO(payload))
+        path.chmod(0o600)
+        if written == 0:
+            raise _Failed("comfy_training_empty")
+        return path, written
+
+    async def _run(self, training_id: str, user_id: str, request: ComfyTrainingCreate,
+                   target: SshTarget, install_dir: str | None) -> None:
+        status, error_code = "failed", None
+        monitor = False
+        try:
+            path, count = await asyncio.to_thread(self._pack, training_id, user_id,
+                                                  request.items, request.trigger)
+            await asyncio.to_thread(self._update, training_id, status="uploading",
+                                    image_count=count)
+            if request.stop_comfyui:
+                if await asyncio.to_thread(self._active_runs, request.server_id):
+                    raise _Failed("comfy_training_runs_active")
+                await self._provisioning.stop_comfyui(user_id, request.server_id)
+            async with self._connector.session(target) as session:
+                probe = await run_probe(session, install_dir)
+                prepared = await session.run(
+                    ["bash", "-s", "--", probe.install_dir, training_id],
+                    stdin=scripts.TRAIN_PREPARE, timeout=120)
+                if prepared.exit_status == 20:
+                    raise _Failed("comfy_trainer_missing")
+                if prepared.exit_status == 21:
+                    raise _Failed("comfy_training_checkpoint_missing")
+                if prepared.exit_status != 0:
+                    raise _Failed("comfy_training_prepare_failed")
+                values = _parse(prepared.stdout)
+                work = _first(values, "workdir")
+                if not work:
+                    raise _Failed("comfy_training_prepare_failed")
+                free = _first(values, "disk_free_kib")
+                if free and free.isdigit() and int(free) * 1024 < path.stat().st_size * 2:
+                    raise _Failed("comfy_training_remote_disk_full")
+                await asyncio.to_thread(self._update, training_id, remote_dir=work)
+                try:
+                    await asyncio.wait_for(session.put_file(path, f"{work}/dataset.tar"),
+                                           UPLOAD_TIMEOUT)
+                except TimeoutError:
+                    raise _Failed("comfy_training_upload_failed") from None
+                await asyncio.to_thread(shutil.rmtree, path.parent, True)
+                params = request.params
+                launched = await session.run(["bash", "-s", "--", work,
+                    _first(values, "trainer") or "", _first(values, "python") or "",
+                    _first(values, "checkpoint") or "", request.output_name, str(params.epochs),
+                    str(params.network_dim), str(params.network_alpha), f"{params.unet_lr:g}",
+                    f"{params.text_encoder_lr:g}", str(params.batch_size),
+                    str(params.resolution), str(params.save_every), str(params.repeats),
+                    str(params.seed)], stdin=scripts.TRAIN_LAUNCH, timeout=600)
+                if launched.exit_status != 0:
+                    raise _Failed("comfy_training_launch_failed")
+            await asyncio.to_thread(self._update, training_id, status="training")
+            monitor = True
+        except asyncio.CancelledError:
+            stopped = training_id in self._stop_requested
+            status, error_code = ("stopped", None) if stopped else ("failed", "interrupted")
+        except _Failed as exception:
+            error_code = exception.code
+        except RemoteError as exception:
+            error_code = exception.code
+        except ComfyFailure as exception:
+            error_code = exception.code
+        except Exception:  # noqa: BLE001 - the job must always settle
+            logger.exception("Training %s failed unexpectedly", training_id)
+            error_code = "comfy_training_internal_error"
+        finally:
+            await asyncio.to_thread(shutil.rmtree, self._staging / training_id, True)
+            if not monitor:
+                self._stop_requested.discard(training_id)
+                await asyncio.to_thread(self._update, training_id, status=status,
+                                        error_code=error_code)
+        if monitor:
+            await self._monitor(training_id, user_id)
+
+    async def _poll(self, row: sqlite3.Row, target: SshTarget) -> dict[str, list[str]]:
+        async with self._connector.session(target) as session:
+            result = await session.run(["bash", "-s", "--", row["remote_dir"]],
+                                       stdin=scripts.TRAIN_STATUS, timeout=60)
+        return _parse(result.stdout)
+
+    @staticmethod
+    def _artifacts(values: dict[str, list[str]], output_name: str,
+                   known: list[ComfyTrainingArtifact]) -> list[ComfyTrainingArtifact]:
+        imported = {item.file_name: item.lora_sha256 for item in known}
+        found = []
+        for entry in values.get("file", []):
+            size, _, name = entry.partition(" ")
+            if not size.isdigit() or not FILE_NAME.match(name):
+                continue
+            match = _EPOCH_FILE.match(name)
+            final = name == f"{output_name}.safetensors"
+            if not final and not (match and match["base"] == output_name):
+                continue
+            found.append(ComfyTrainingArtifact(
+                file_name=name, bytes=int(size), epoch=int(match["epoch"]) if match else None,
+                final=final, lora_sha256=imported.get(name)))
+        return sorted(found, key=lambda item: (item.final, item.epoch or 0))
+
+    async def _monitor(self, training_id: str, user_id: str) -> None:
+        try:
+            while True:
+                row = await asyncio.to_thread(self._row, user_id, training_id)
+                if row["status"] != "training":
+                    return
+                target = await asyncio.to_thread(self._servers.target, user_id,
+                                                 row["server_id"])
+                try:
+                    values = await self._poll(row, target)
+                except RemoteError:
+                    await asyncio.sleep(self._poll_interval)
+                    continue
+                known = [ComfyTrainingArtifact(**item)
+                         for item in json.loads(row["artifacts_json"])]
+                artifacts = self._artifacts(values, row["output_name"], known)
+                fields: dict = {"artifacts_json": json.dumps(
+                    [item.model_dump() for item in artifacts])}
+                steps = _first(values, "steps")
+                if steps and re.fullmatch(r"\d+/\d+", steps):
+                    fields["step"], fields["total_steps"] = map(int, steps.split("/"))
+                epoch = _first(values, "epoch")
+                if epoch and epoch.isdigit():
+                    fields["epoch"] = int(epoch)
+                loss = _first(values, "loss")
+                try:
+                    fields["loss"] = float(loss) if loss else row["loss"]
+                except ValueError:
+                    pass
+                state = _first(values, "state")
+                if state == "running":
+                    await asyncio.to_thread(self._update, training_id, **fields)
+                    await asyncio.sleep(self._poll_interval)
+                    continue
+                if training_id in self._stop_requested:
+                    return
+                final = next((item for item in artifacts if item.final), None)
+                if state == "exited" and _first(values, "exit_code") == "0" and final:
+                    await asyncio.to_thread(self._update, training_id, status="importing",
+                                            **fields)
+                    await self._finish(training_id, user_id, target, artifacts, final)
+                else:
+                    code = "comfy_training_lost" if state in ("lost", "missing") \
+                        else "comfy_training_failed"
+                    await asyncio.to_thread(self._update, training_id, status="failed",
+                                            error_code=code, **fields)
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the monitor must settle the job
+            logger.exception("Training monitor %s failed unexpectedly", training_id)
+            await asyncio.to_thread(self._update, training_id, status="failed",
+                                    error_code="comfy_training_internal_error")
+        finally:
+            self._stop_requested.discard(training_id)
+
+    async def _download(self, session, row: sqlite3.Row,
+                        artifact: ComfyTrainingArtifact) -> str:
+        directory = self._staging / f"{row['id']}-{uuid.uuid4().hex[:8]}"
+        self._staging.mkdir(mode=0o700, exist_ok=True)
+        directory.mkdir(mode=0o700)
+        try:
+            if shutil.disk_usage(directory).free - 2 * artifact.bytes < self._free_reserve:
+                raise _Failed("comfy_training_disk_full")
+            local = directory / artifact.file_name
+            try:
+                await asyncio.wait_for(session.get_file(
+                    f"{row['remote_dir']}/out/{artifact.file_name}", local), DOWNLOAD_TIMEOUT)
+            except TimeoutError:
+                raise _Failed("comfy_training_download_failed") from None
+            if local.stat().st_size != artifact.bytes:
+                raise _Failed("comfy_training_download_failed")
+            try:
+                info = await asyncio.to_thread(self._loras.import_file, local,
+                                               artifact.file_name)
+            except LoraImportError:
+                raise _Failed("comfy_training_import_failed") from None
+            name = row["display_name"] or row["output_name"]
+            if artifact.epoch is not None:
+                name = f"{name} 第{artifact.epoch}轮"[:80]
+            labels = ComfyLoraLabels(
+                display_name=name, kind=row["kind"],
+                note=f"训练 {time.strftime('%Y-%m-%d', time.localtime(row['created_at']))}"
+                     f" · 触发词 {row['trigger']} · {row['image_count']} 张")
+            await asyncio.to_thread(self._loras.label, info.sha256, labels)
+            return info.sha256
+        finally:
+            await asyncio.to_thread(shutil.rmtree, directory, True)
+
+    async def _finish(self, training_id: str, user_id: str, target: SshTarget,
+                      artifacts: list[ComfyTrainingArtifact],
+                      final: ComfyTrainingArtifact) -> None:
+        row = await asyncio.to_thread(self._row, user_id, training_id)
+        try:
+            async with self._connector.session(target) as session:
+                sha = await self._download(session, row, final)
+        except (RemoteError, _Failed) as exception:
+            await asyncio.to_thread(self._update, training_id, status="failed",
+                                    error_code=exception.code)
+            return
+        final.lora_sha256 = sha
+        preset_id = None
+        if row["kind"] == "character":
+            preset_id = await asyncio.to_thread(self._create_preset, user_id, row, final)
+        await asyncio.to_thread(self._update, training_id, status="succeeded", lora_sha256=sha,
+                                preset_id=preset_id, artifacts_json=json.dumps(
+                                    [item.model_dump() for item in artifacts]))
+
+    def _create_preset(self, user_id: str, row: sqlite3.Row,
+                       final: ComfyTrainingArtifact) -> str | None:
+        base = (row["display_name"] or row["output_name"])[:190]
+        for attempt in range(1, 20):
+            name = base if attempt == 1 else f"{base} ({attempt})"
+            try:
+                return self._characters.create(user_id, ComfyCharacterPresetCreate(
+                    name=name, lora_name=final.file_name, trigger=row["trigger"],
+                    strength=1.0)).id
+            except ComfyFailure as exception:
+                if exception.code != "comfy_character_name_taken":
+                    logger.warning("Training %s preset not created: %s", row["id"],
+                                   exception.code)
+                    return None
+        return None

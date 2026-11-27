@@ -74,13 +74,21 @@ from .templates import (
     TemplateStore,
     analyze,
 )
+from .training import (
+    ComfyTrainingCreate,
+    ComfyTrainingImport,
+    ComfyTrainingList,
+    ComfyTrainingView,
+    TrainingService,
+)
 
 
 def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles: ProfileStore,
                           provisioning: ProvisionService, templates: TemplateStore,
                           runs: RunService, loras: LoraLibrary, *, require_user, error_model,
                           thumbnails, characters: CharacterPresetStore, poses: PosePresetStore,
-                          connect: ConnectService, drafts: SceneDraftStore):
+                          connect: ConnectService, drafts: SceneDraftStore,
+                          training: TrainingService | None = None):
     store = servers.store
     read_errors = {code: {"model": error_model} for code in (401, 404, 422, 503)}
     write_errors = {code: {"model": error_model} for code in (401, 403, 404, 409, 422, 503)}
@@ -196,6 +204,35 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
         if not loras.remove(sha256):
             raise ComfyFailure(404, "comfy_lora_not_found", "LoRA not found")
         return Response(status_code=204)
+
+    if training is not None:
+        @app.get("/api/comfy/trainings", response_model=ComfyTrainingList,
+                 responses={c: {"model": error_model} for c in (401, 422, 503)})
+        def comfy_trainings(user: Annotated[object, Depends(require_user)]):
+            return training.list(user.id)
+
+        @app.post("/api/comfy/trainings", status_code=202, response_model=ComfyTrainingView,
+                  responses=remote_errors)
+        async def comfy_training_create(body: ComfyTrainingCreate,
+                                        user: Annotated[object, Depends(require_user)]):
+            return await training.create(user.id, body)
+
+        @app.get("/api/comfy/trainings/{training_id}", response_model=ComfyTrainingView,
+                 responses=read_errors)
+        def comfy_training(training_id: UUID, user: Annotated[object, Depends(require_user)]):
+            return training.get(user.id, str(training_id))
+
+        @app.post("/api/comfy/trainings/{training_id}/stop", response_model=ComfyTrainingView,
+                  responses=remote_errors)
+        async def comfy_training_stop(training_id: UUID,
+                                      user: Annotated[object, Depends(require_user)]):
+            return await training.stop_training(user.id, str(training_id))
+
+        @app.post("/api/comfy/trainings/{training_id}/import", response_model=ComfyTrainingView,
+                  responses=remote_errors)
+        async def comfy_training_import(training_id: UUID, body: ComfyTrainingImport,
+                                        user: Annotated[object, Depends(require_user)]):
+            return await training.import_artifact(user.id, str(training_id), body.file_name)
 
     @app.get("/api/comfy/profile-presets", response_model=ComfyPresetList,
              responses={c: {"model": error_model} for c in (401, 422, 503)})

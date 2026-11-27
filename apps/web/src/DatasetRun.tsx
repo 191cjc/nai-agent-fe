@@ -12,6 +12,7 @@ import { defaultCharacterEntries, defaultDatasetEntries } from './dataset-defaul
 import { ANIMAGINE_QUALITY_PREFIX, NOOBAI_QUALITY_PREFIX, buildDatasetZip, downloadZip, experimentJobs, selectedJobs, type DatasetExportProgress } from './dataset-export'
 import { CharacterRunSettings, characterSnapshotSummary, useCharacterSettings } from './CharacterDataset'
 import { downloadText, formatPrompts, parsePrompts } from './prompt-io'
+import { TrainingLauncher } from './TrainingLauncher'
 import type { GenerationStore } from './store'
 
 const CUSTOM: DatasetCategory = { id: CUSTOM_CATEGORY, label: '自定义', description: '手动添加的提示词' }
@@ -385,6 +386,7 @@ export function DatasetExportPanel({ api, source, fileName, onClose }: { api: Wo
   const [progress, setProgress] = useState<DatasetExportProgress | null>(null)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [training, setTraining] = useState(false)
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
 
@@ -483,7 +485,10 @@ export function DatasetExportPanel({ api, source, fileName, onClose }: { api: Wo
       {running
         ? <button className="secondary" type="button" onClick={() => controller.current?.abort()}><X size={14} aria-hidden="true" /> 取消导出</button>
         : <button className="primary" type="button" onClick={() => void run()}><Download size={14} aria-hidden="true" /> 导出 zip</button>}
+      {!training && <button className="secondary" type="button" disabled={running} onClick={() => setTraining(true)}>发送到 GPU 服务器训练…</button>}
       <button className="text-action" type="button" disabled={running} onClick={onClose}>关闭</button>
     </div>
+    {training && <TrainingLauncher api={api} trigger={trigger} prefix={prefix} characterStyle={characterStyle}
+      loadJobs={async signal => (await sourceJobs(api, source, signal)).filter(job => !excluded.has(job.id))} onClose={() => setTraining(false)} />}
   </div>
 }

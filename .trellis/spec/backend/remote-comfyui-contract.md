@@ -181,6 +181,41 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   once the server has a draft. Web tests:
   `npm test` (`node --test`, type stripping; tested modules import with `.ts` extensions).
 
+## LoRA training (schema 24, 2026-11-27)
+
+- Routes: `GET|POST /api/comfy/trainings` (POST 202), `GET /api/comfy/trainings/{id}`,
+  `POST .../stop`, `POST .../import {file_name}`. Create body: `{server_id, kind
+  character|style, trigger ^[A-Za-z0-9][A-Za-z0-9_]{1,39}$, output_name (no suffix),
+  display_name ≤80, stop_comfyui=true, params{epochs, network_dim/alpha, unet_lr,
+  text_encoder_lr, batch_size, resolution%64, save_every, repeats, seed}, items[1..5000]
+  {generation_id, image_index, caption}}`.
+- The browser builds captions with the zip-export rules (`trainingItems` in
+  `dataset-export.ts`) and posts references only. The API owner-checks every
+  generation, skips discarded/purged images, applies `mirrored_images`, re-encodes
+  RGB PNG without metadata (`clean_png`), forces the trigger as the first caption tag
+  (`keep_tokens 1`), and writes `NNNNN.png/.txt` into a private
+  `<state>/training-staging/<id>/dataset.tar` that is deleted after upload (and on
+  startup). Captions/images are never stored in SQLite.
+- One active training per server (`preparing|uploading|training|importing`); output
+  names must be free in the LoRA library (final and `-NNNNNN` epoch files) and among
+  non-failed trainings. `stop_comfyui` refuses while comfy runs are active, then stops
+  ComfyUI via the provisioning stop script; restart is the operator's choice.
+- Remote scripts (`scripts.TRAIN_*`): PREPARE finds sd-scripts (`~/sd-scripts`,
+  `/root/sd-scripts`, `<install>/sd-scripts`), a Python with torch+accelerate, the
+  NoobAI checkpoint under `<install>/ComfyUI/models/checkpoints`, and creates
+  `<autodl-tmp|hy-tmp|$HOME>/nai-train/<id>` (exit 20 trainer, 21 checkpoint). LAUNCH
+  unpacks into `img/<repeats>_data`, writes `run.sh` (v1 character recipe flags) and
+  starts it with `setsid nohup` (PID = process-group leader; `exit_code` file at the
+  end). STATUS prints only `state, exit_code, steps=N/M, loss, epoch, file=<size>
+  <name>`; trainer logs never leave the host. STOP kills the process group.
+- The monitor polls every 30 s with a fresh SSH session; transport errors are
+  retried, not fatal. Restart: local stages become `failed/interrupted`, `training`
+  rows are re-monitored. Exit 0 + final file → `importing`: SFTP download into
+  staging, `LoraLibrary.import_file` + labels (display name, kind, note with date,
+  trigger, image count); character kind creates a preset (name = display name with
+  ` (n)` on conflict, trigger, strength 1.0). Epoch files are imported on request with
+  display name `<name> 第N轮`.
+
 ## Multi-character workflows (verified 2026-11-16 on RTX 4090, ComfyUI-ppm 4826dfd)
 
 - Works: `AttentionCouplePPM` with `LatentToMaskBB` regions (global 0.6, left/right

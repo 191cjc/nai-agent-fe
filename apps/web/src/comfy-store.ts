@@ -2,12 +2,12 @@ import { makeAutoObservable, runInAction } from 'mobx'
 import type { WorkspaceApi } from './api'
 import {
   ComfyApi, comfyErrorText,
-  type ComfyKey, type ComfyLora, type ComfyLoraLabels, type ComfyPreset, type ComfyProfile, type ComfyProfileDefinition,
+  TRAINING_ACTIVE, type ComfyKey, type ComfyLora, type ComfyLoraLabels, type ComfyPreset, type ComfyTraining, type ComfyProfile, type ComfyProfileDefinition,
   type ComfyProvisionJob, type ComfyRun, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
 } from './comfy-api'
 import { SceneStore, type DraftStorage } from './scene-store'
 
-export type ComfyTab = 'scene' | 'gallery' | 'servers' | 'profiles'
+export type ComfyTab = 'scene' | 'gallery' | 'training' | 'servers' | 'profiles'
 const POLL_MS = 2000
 const MAX_CACHED_IMAGES = 200
 const unfinished = (run: { status: string }) => run.status === 'running' || run.status === 'stopping'
@@ -26,6 +26,7 @@ export class ComfyStore {
   profiles: ComfyProfile[] = []
   presets: ComfyPreset[] = []
   loras: ComfyLora[] = []
+  trainings: ComfyTraining[] = []
   runs: ComfyRun[] = []
   runsNext: number | null = null
   selectedRun: ComfyRunDetail | null = null
@@ -52,12 +53,14 @@ export class ComfyStore {
   get api(): ComfyApi { return this.client }
   get readyServers(): ComfyServer[] { return this.servers.filter(server => server.status === 'ready') }
   get activeRuns(): ComfyRun[] { return this.runs.filter(unfinished) }
+  get activeTrainings(): ComfyTraining[] { return this.trainings.filter(item => TRAINING_ACTIVE.includes(item.status)) }
 
   // Lifecycle ---------------------------------------------------------------------------
   async show(tab?: ComfyTab): Promise<void> {
     this.open = true
     if (tab) this.tab = tab
     if (this.tab === 'scene') void this.scene.loadDraft()
+    void this.loadTrainings().catch(() => undefined)
     await this.refreshAll()
     this.schedule()
   }
@@ -74,7 +77,7 @@ export class ComfyStore {
   reset(): void {
     this.close()
     this.keys = []; this.servers = []; this.profiles = []; this.presets = []
-    this.runs = []; this.runsNext = null; this.selectedRun = null; this.provisionJobs = {}
+    this.runs = []; this.trainings = []; this.runsNext = null; this.selectedRun = null; this.provisionJobs = {}
     this.serverId = ''
     this.connectCommand = ''; this.connectConfirm = null; this.connectServerId = ''
     this.error = ''; this.notice = ''
@@ -86,6 +89,7 @@ export class ComfyStore {
   setTab(tab: ComfyTab): void {
     this.tab = tab; this.error = ''; this.notice = ''; this.scene.clearMessages()
     if (tab === 'scene' && this.open) void this.scene.loadDraft()
+    if (tab === 'training' && this.open) void this.loadTrainings().catch(() => undefined)
   }
 
   private schedule(): void {
@@ -99,6 +103,7 @@ export class ComfyStore {
     try {
       const work: Promise<unknown>[] = []
       if (this.activeRuns.length || this.tab === 'gallery') work.push(this.loadRuns(0, epoch))
+      if (this.activeTrainings.length && this.tab === 'training') work.push(this.loadTrainings(epoch))
       if (this.selectedRun && unfinished(this.selectedRun)) work.push(this.openRun(this.selectedRun.id, epoch))
       for (const [serverId, job] of Object.entries(this.provisionJobs)) {
         if (job?.status === 'running') work.push(this.loadProvision(serverId, epoch))
@@ -254,6 +259,33 @@ export class ComfyStore {
   async deleteLora(sha: string): Promise<void> {
     const done = await this.guarded(async () => { await this.client.deleteLora(sha); return true }, 'LoRA 已从本机库删除。')
     if (done) runInAction(() => { this.loras = this.loras.filter(item => item.sha256 !== sha) })
+  }
+
+  async loadTrainings(epoch = this.epoch): Promise<void> {
+    const items = await this.client.trainings()
+    const loras = items.some(item => item.status === 'succeeded' && !this.loras.some(lora => lora.sha256 === item.lora_sha256))
+      ? await this.client.loras() : null
+    runInAction(() => {
+      if (epoch !== this.epoch) return
+      this.trainings = items
+      if (loras) this.loras = loras
+    })
+  }
+
+  async stopTraining(id: string): Promise<void> {
+    const saved = await this.guarded(() => this.client.stopTraining(id), '训练已停止。')
+    if (saved) runInAction(() => { this.trainings = this.trainings.map(item => item.id === id ? saved : item) })
+  }
+
+  async importTrainingArtifact(id: string, fileName: string): Promise<void> {
+    const saved = await this.guarded(() => this.client.importTrainingArtifact(id, fileName), `${fileName} 已加入本机 LoRA 库。`)
+    if (saved) {
+      const loras = await this.client.loras().catch(() => null)
+      runInAction(() => {
+        this.trainings = this.trainings.map(item => item.id === id ? saved : item)
+        if (loras) this.loras = loras
+      })
+    }
   }
 
   async labelLora(sha: string, labels: ComfyLoraLabels): Promise<ComfyLora | undefined> {

@@ -284,3 +284,134 @@ mv -f "$file.part" "$file"
 printf '%s\n' "$sha" > ".$file.sha256"
 echo "[lora $file] done"
 """
+
+# LoRA training ------------------------------------------------------------------------
+# Usage: bash -s -- <install_dir> <job_id>. Locates sd-scripts, its Python and the base
+# checkpoint, creates the job directory and prints bounded key=value lines.
+# Exit 20 = trainer missing, 21 = base checkpoint missing.
+TRAIN_PREPARE = r"""
+set -u
+dir="$1"; job="$2"
+emit() { printf '%s=%s\n' "$1" "$(printf '%s' "$2" | tr -d '\r\n' | cut -c1-300)"; }
+trainer=""
+for candidate in "$HOME/sd-scripts" /root/sd-scripts "$dir/sd-scripts"; do
+  if [ -f "$candidate/sdxl_train_network.py" ]; then trainer="$candidate"; break; fi
+done
+[ -n "$trainer" ] || { echo "[train] sd-scripts not found"; exit 20; }
+py=""
+for candidate in "$trainer/venv/bin/python" "$HOME/miniconda3/bin/python" \
+    /root/miniconda3/bin/python \
+    "$(command -v python3 2>/dev/null || true)"; do
+  if [ -n "$candidate" ] && [ -x "$candidate" ] \
+      && "$candidate" -c 'import torch, accelerate, safetensors' >/dev/null 2>&1; then
+    py="$candidate"; break
+  fi
+done
+[ -n "$py" ] || { echo "[train] no Python with torch/accelerate for sd-scripts"; exit 20; }
+ckpt="$dir/ComfyUI/models/checkpoints/NoobAI-XL-v1.1.safetensors"
+if [ ! -f "$ckpt" ]; then
+  ckpt="$(find "$dir/ComfyUI/models/checkpoints" -maxdepth 1 -iname '*noob*.safetensors' \
+    2>/dev/null | sort | head -n1)"
+fi
+[ -n "$ckpt" ] && [ -f "$ckpt" ] || { echo "[train] base checkpoint not found"; exit 21; }
+root="$HOME"
+for candidate in /root/autodl-tmp /hy-tmp; do
+  if [ -d "$candidate" ] && [ -w "$candidate" ]; then root="$candidate"; break; fi
+done
+work="$root/nai-train/$job"
+mkdir -p "$work/out" "$work/logs"
+emit workdir "$work"
+emit trainer "$trainer"
+emit python "$py"
+emit checkpoint "$ckpt"
+emit disk_free_kib "$(df -Pk "$work" 2>/dev/null | awk 'NR==2 {print $4}')"
+"""
+
+# Usage: bash -s -- <workdir> <trainer> <python> <checkpoint> <output_name> <epochs>
+#   <dim>
+#   <alpha> <unet_lr> <te_lr> <batch> <resolution> <save_every> <repeats> <seed>
+# Unpacks dataset.tar (NNNN.png + NNNN.txt) and starts the trainer detached.
+TRAIN_LAUNCH = r"""
+set -euo pipefail
+work="$1"; trainer="$2"; py="$3"; ckpt="$4"; name="$5"; epochs="$6"; dim="$7"; alpha="$8"
+unet_lr="$9"; te_lr="${10}"; batch="${11}"; reso="${12}"; every="${13}"; repeats="${14}"
+seed="${15}"
+cd "$work"
+if [ -f train.pid ] && kill -0 "$(cat train.pid)" 2>/dev/null; then
+  echo "[train] already running"; exit 0
+fi
+rm -rf img exit_code
+mkdir -p "img/${repeats}_data"
+tar -xf dataset.tar -C "img/${repeats}_data"
+rm -f dataset.tar
+count="$(find "img/${repeats}_data" -maxdepth 1 -name '*.png' | wc -l)"
+[ "$count" -gt 0 ] || { echo "[train] dataset is empty"; exit 22; }
+cat > run.sh <<RUN
+#!/bin/bash
+cd "$trainer"
+export OMP_NUM_THREADS=8 HF_ENDPOINT=https://hf-mirror.com
+"$py" sdxl_train_network.py --pretrained_model_name_or_path "$ckpt" \
+  --train_data_dir "$work/img" --output_dir "$work/out" --output_name "$name" \
+  --logging_dir "$work/logs" \
+  --resolution $reso,$reso --enable_bucket --min_bucket_reso 512 --max_bucket_reso 2048 \
+  --bucket_no_upscale \
+  --caption_extension .txt --shuffle_caption --keep_tokens 1 \
+  --network_module networks.lora --network_dim $dim --network_alpha $alpha \
+  --text_encoder_lr $te_lr \
+  --cache_latents --cache_latents_to_disk --train_batch_size $batch --max_train_epochs $epochs \
+  --save_every_n_epochs $every --optimizer_type AdamW --learning_rate $unet_lr \
+  --unet_lr $unet_lr \
+  --lr_scheduler cosine --lr_warmup_steps 70 --min_snr_gamma 5 \
+  --mixed_precision bf16 --save_precision fp16 --save_model_as safetensors \
+  --sdpa --gradient_checkpointing --max_data_loader_n_workers 4 \
+  --persistent_data_loader_workers \
+  --seed $seed > "$work/train.log" 2>&1
+echo \$? > "$work/exit_code"
+RUN
+setsid nohup bash run.sh > /dev/null 2>&1 < /dev/null &
+printf '%s\n' "$!" > train.pid
+echo "[train] started with $count images"
+"""
+
+# Usage: bash -s -- <workdir>. Numbers and output file names only; never raw log text.
+TRAIN_STATUS = r"""
+set -u
+work="$1"
+[ -d "$work" ] || { echo "state=missing"; exit 0; }
+cd "$work"
+if [ -f exit_code ]; then
+  echo "state=exited"; printf 'exit_code=%s\n' "$(tr -dc '0-9' < exit_code | cut -c1-5)"
+elif [ -f train.pid ] && kill -0 "$(cat train.pid)" 2>/dev/null; then
+  echo "state=running"
+else
+  echo "state=lost"
+fi
+if [ -f train.log ]; then
+  line="$(tail -c 65536 train.log | tr '\r' '\n' | grep -a 'steps:' | tail -n1)"
+  steps="$(printf '%s' "$line" | grep -o '[0-9]\+/[0-9]\+ \[' | tail -n1 | tr -d ' [')"
+  [ -n "$steps" ] && printf 'steps=%s\n' "$steps"
+  loss="$(printf '%s' "$line" | grep -o 'avr_loss=[0-9.e+-]\+' | tail -n1 | cut -d= -f2)"
+  [ -n "$loss" ] && printf 'loss=%s\n' "$loss"
+  epoch="$(tail -c 65536 train.log | tr '\r' '\n' | grep -a -o 'epoch [0-9]\+/[0-9]\+' \
+    | tail -n1 | cut -d' ' -f2 | cut -d/ -f1)"
+  [ -n "$epoch" ] && printf 'epoch=%s\n' "$epoch"
+fi
+for file in out/*.safetensors; do
+  [ -f "$file" ] && printf 'file=%s %s\n' "$(stat -c %s "$file")" "$(basename "$file")"
+done
+exit 0
+"""
+
+# Usage: bash -s -- <workdir>. Stops the detached trainer's process group.
+TRAIN_STOP = r"""
+set -u
+cd "$1" 2>/dev/null || exit 0
+if [ -f train.pid ]; then
+  pid="$(cat train.pid)"
+  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+  kill -KILL -- "-$pid" 2>/dev/null || true
+fi
+[ -f exit_code ] || echo 143 > exit_code
+echo "[train] stopped"
+"""

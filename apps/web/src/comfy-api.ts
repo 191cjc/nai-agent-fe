@@ -31,6 +31,28 @@ export interface ComfyProfileDefinition {
   hf_endpoint: string; custom_nodes: ComfyCustomNode[]; models: ComfyModelFile[]; library_loras: string[]
 }
 export type ComfyLoraKind = 'character' | 'style' | 'other'
+export interface ComfyTrainingParams {
+  epochs: number; network_dim: number; network_alpha: number; unet_lr: number; text_encoder_lr: number
+  batch_size: number; resolution: number; save_every: number; repeats: number; seed: number
+}
+export const DEFAULT_TRAINING_PARAMS: ComfyTrainingParams = {
+  epochs: 12, network_dim: 48, network_alpha: 24, unet_lr: 1e-4, text_encoder_lr: 5e-5,
+  batch_size: 4, resolution: 1024, save_every: 2, repeats: 1, seed: 42,
+}
+export interface ComfyTrainingItem { generation_id: string; image_index: number; caption: string }
+export interface ComfyTrainingCreate {
+  server_id: string; kind: 'character' | 'style'; trigger: string; output_name: string; display_name: string
+  stop_comfyui: boolean; params: ComfyTrainingParams; items: ComfyTrainingItem[]
+}
+export interface ComfyTrainingArtifact { file_name: string; bytes: number; epoch: number | null; final: boolean; lora_sha256: string | null }
+export type ComfyTrainingStatus = 'preparing' | 'uploading' | 'training' | 'importing' | 'succeeded' | 'failed' | 'stopped'
+export interface ComfyTraining {
+  id: string; server_id: string; kind: 'character' | 'style'; trigger: string; output_name: string; display_name: string
+  params: ComfyTrainingParams; image_count: number; status: ComfyTrainingStatus; step: number | null; total_steps: number | null
+  epoch: number | null; loss: number | null; artifacts: ComfyTrainingArtifact[]; lora_sha256: string | null; preset_id: string | null
+  error_code: string | null; created_at: number; updated_at: number; finished_at: number | null
+}
+export const TRAINING_ACTIVE: readonly ComfyTrainingStatus[] = ['preparing', 'uploading', 'training', 'importing']
 export interface ComfyLoraLabels { display_name: string; kind: ComfyLoraKind; note: string }
 export interface ComfyLora extends ComfyLoraLabels { sha256: string; file_name: string; bytes: number; created_at: number }
 export interface ComfyProfile { id: string; name: string; definition: ComfyProfileDefinition; created_at: number; updated_at: number }
@@ -118,6 +140,12 @@ export class ComfyApi {
 
   loras() { return this.api.comfy<{ items: ComfyLora[] }>('/api/comfy/loras').then(page => page.items) }
   deleteLora(sha: string) { return this.api.comfy<void>(`/api/comfy/loras/${sha}`, { method: 'DELETE' }) }
+  trainings() { return this.api.comfy<{ items: ComfyTraining[] }>('/api/comfy/trainings').then(page => page.items) }
+  createTraining(input: ComfyTrainingCreate) { return this.api.comfy<ComfyTraining>('/api/comfy/trainings', json(input)) }
+  stopTraining(id: string) { return this.api.comfy<ComfyTraining>(`/api/comfy/trainings/${id}/stop`, { method: 'POST' }) }
+  importTrainingArtifact(id: string, fileName: string) {
+    return this.api.comfy<ComfyTraining>(`/api/comfy/trainings/${id}/import`, json({ file_name: fileName }))
+  }
   labelLora(sha: string, labels: ComfyLoraLabels) { return this.api.comfy<ComfyLora>(`/api/comfy/loras/${sha}`, json(labels, 'PATCH')) }
   presets() { return this.api.comfy<{ items: ComfyPreset[] }>('/api/comfy/profile-presets').then(page => page.items) }
   profiles() { return this.api.comfy<{ items: ComfyProfile[] }>('/api/comfy/profiles').then(page => page.items) }
@@ -218,6 +246,15 @@ const MESSAGES: Record<string, string> = {
   comfy_scene_draft_too_large: '场景草稿过大，无法保存到服务器。',
   comfy_scene_draft_conflict: '场景草稿已在其他设备或标签页中修改。',
   comfy_pose_upload_failed: '骨架图上传到 ComfyUI 失败。',
+  comfy_training_not_found: '训练记录不存在。',
+  comfy_training_active: '这台服务器上已有训练在进行，请等它结束或先停止。',
+  comfy_training_name_taken: '输出文件名已被本机 LoRA 库或其他训练使用，请换一个。',
+  comfy_training_name_invalid: '输出文件名只能用字母、数字、下划线、点和短横线。',
+  comfy_training_duplicate_image: '同一张图被选了两次。',
+  comfy_training_artifact_not_found: '这个训练存档不存在。',
+  comfy_training_download_failed: '从 GPU 服务器下载 LoRA 失败。',
+  comfy_training_import_failed: 'LoRA 入库失败（文件名可能已被占用）。',
+  comfy_training_disk_full: '本服务器磁盘空间不足。',
 }
 
 export function comfyErrorText(error: unknown): string {
@@ -237,6 +274,14 @@ const ITEM_CODES: Record<string, string> = {
   provision_base_failed: '安装 ComfyUI 失败', provision_node_failed: '安装节点失败', provision_model_failed: '下载模型失败',
   provision_start_failed: '启动失败', provision_lora_missing: '本机 LoRA 库缺少所选 LoRA',
   provision_lora_failed: '上传 LoRA 失败', comfy_start_timeout: 'ComfyUI 启动后未就绪', provision_internal_error: '内部错误',
+  comfy_trainer_missing: 'GPU 服务器上没有找到 sd-scripts 训练环境', comfy_training_checkpoint_missing: 'GPU 服务器上没有 NoobAI 底模',
+  comfy_training_prepare_failed: '准备训练目录失败', comfy_training_remote_disk_full: 'GPU 服务器磁盘空间不足',
+  comfy_training_upload_failed: '上传训练集失败', comfy_training_launch_failed: '启动训练失败',
+  comfy_training_failed: '训练出错退出', comfy_training_lost: '训练进程消失（服务器可能重启或已退租）',
+  comfy_training_runs_active: '这台服务器还有作图任务在跑，未停止 ComfyUI', comfy_training_source_not_found: '训练集里有图片已不存在',
+  comfy_training_empty: '没有可用的图片（都已弃置或过期）', comfy_training_internal_error: '内部错误',
+  comfy_training_disk_full: '本服务器磁盘空间不足', comfy_training_download_failed: '下载 LoRA 失败',
+  comfy_training_import_failed: 'LoRA 入库失败', ssh_unreachable: '连不上 GPU 服务器',
 }
 
 export function failureText(code: string | null): string {

@@ -249,3 +249,28 @@ export function downloadZip(blob: Blob, filename: string): void {
     setTimeout(() => URL.revokeObjectURL(url), 60_000)
   }
 }
+
+export interface TrainingItemRef { generation_id: string; image_index: number; caption: string }
+
+/**
+ * The same selection and captions as the zip export, as references for server-side
+ * training: discarded/purged images and unfinished groups are left out; the server
+ * reads the stored PNGs, applies mirror marks and strips metadata itself.
+ */
+export function trainingItems(
+  jobs: readonly GenerationView[], trigger: string, prefix: string, includeCharacterStyle = true,
+): { items: TrainingItemRef[]; discarded: number; skipped: number } {
+  const items: TrainingItemRef[] = []
+  let discarded = 0
+  let skipped = 0
+  for (const job of jobs) {
+    if (job.status !== 'succeeded' || !job.image_urls.length) { skipped += Math.max(1, job.image_count); continue }
+    const caption = datasetCaption(job.parameters, trigger, prefix, includeCharacterStyle, job.caption_override)
+    const marks = new Set(job.discarded_images ?? [])
+    for (const imageIndex of job.image_urls.keys()) {
+      if (marks.has(imageIndex) || imagePurged(job, imageIndex)) { discarded += 1; continue }
+      items.push({ generation_id: job.id, image_index: imageIndex, caption })
+    }
+  }
+  return { items, discarded, skipped }
+}

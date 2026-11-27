@@ -116,6 +116,11 @@ default-offer marker, `comfy_pose_presets` (normalized joints JSON) and the per-
 Tests that simulate an older schema must drop the four new tables before lowering
 `user_version`. See [Remote ComfyUI](./remote-comfyui-contract.md#scene-builder-schema-23-2026-11-20).
 
+Schema24 adds owner-scoped `comfy_trainings` (status, remote dir, numeric progress,
+artifact list JSON, imported LoRA/preset ids). It never stores captions or images.
+Tests that simulate an older schema must drop `comfy_trainings` too. See
+[Remote ComfyUI](./remote-comfyui-contract.md#lora-training-schema-24-2026-11-27).
+
 ## Validation & Error Matrix
 
 | Input / condition | Expected behavior |

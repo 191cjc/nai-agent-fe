@@ -80,6 +80,8 @@ class RemoteSession(Protocol):
 
     async def put_file(self, local: Path, remote: str) -> None: ...
 
+    async def get_file(self, remote: str, local: Path) -> None: ...
+
     async def comfy_http(
         self, method: str, path: str, *, json: Any = None,
         params: Mapping[str, str] | None = None, timeout: float = 30,
@@ -180,6 +182,14 @@ class _AsyncsshSession:
                 await sftp.put(str(local), remote)
         except (asyncssh.Error, OSError):
             raise RemoteError("ssh_upload_failed", "File upload failed",
+                              retryable=True) from None
+
+    async def get_file(self, remote: str, local: Path) -> None:
+        try:
+            async with self._connection.start_sftp_client() as sftp:
+                await sftp.get(remote, str(local))
+        except (asyncssh.Error, OSError):
+            raise RemoteError("ssh_download_failed", "File download failed",
                               retryable=True) from None
 
     async def _http_client(self) -> httpx.AsyncClient:

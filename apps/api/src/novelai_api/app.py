@@ -42,6 +42,7 @@ from .comfy.runs import RunService, RunStore
 from .comfy.servers import ComfyFailure, ServerService, ServerStore
 from .comfy.ssh import AsyncsshConnector, RemoteConnector
 from .comfy.templates import TemplateStore
+from .comfy.training import TrainingService
 from .config import Settings
 from .dataset_collections import (
     CollectionCreate,
@@ -258,6 +259,15 @@ def create_app(
     comfy_connect = ConnectService(comfy_servers, comfy_keys, comfy_provisioning,
                                    comfy_characters, comfy_loras)
 
+    def read_training_image(user_id: str, job_id: str, index: int) -> bytes | None:
+        image = manager.cache.image(job_id, user_id, index)
+        return image.data if image is not None else None
+
+    comfy_training = TrainingService(
+        database, comfy_servers.store, comfy_connector, comfy_loras, comfy_characters,
+        comfy_provisioning, read_training_image,
+    )
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if database.check_ready():
@@ -266,9 +276,11 @@ def create_app(
             workflow_service.start()
             comfy_provisioning.start()
             comfy_runs.start()
+            comfy_training.start()
         try:
             yield
         finally:
+            await comfy_training.stop()
             await comfy_runs.stop()
             await comfy_provisioning.stop()
             await workflow_service.stop()
@@ -1764,11 +1776,12 @@ def create_app(
     )
     app.state.comfy_provisioning = comfy_provisioning
     app.state.comfy_runs = comfy_runs
+    app.state.comfy_training = comfy_training
     register_comfy_routes(app, comfy_keys, comfy_servers, comfy_profiles, comfy_provisioning,
                           comfy_templates, comfy_runs, comfy_loras, require_user=require_user,
                           error_model=ApiError, thumbnails=thumbnails,
                           characters=comfy_characters, poses=comfy_poses, connect=comfy_connect,
-                          drafts=comfy_drafts)
+                          drafts=comfy_drafts, training=comfy_training)
     return app
 
 
