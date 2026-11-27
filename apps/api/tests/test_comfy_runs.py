@@ -82,7 +82,7 @@ class FakeComfy:
                                              "exception_message": "CUDA out of memory"}]]},
                         "outputs": {}}
                     return
-                batch = prompt["5"]["inputs"]["batch_size"]
+                batch = prompt.get("5", {}).get("inputs", {}).get("batch_size", 1)
                 images = []
                 for index in range(batch):
                     name = f"nai_{len(self.files):05}_.png"

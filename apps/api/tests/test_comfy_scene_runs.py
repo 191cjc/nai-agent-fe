@@ -437,3 +437,76 @@ def test_schema23_migration_keeps_template_runs_and_backs_up(
     with sqlite3.connect(snapshot) as connection:
         assert connection.execute("SELECT COUNT(*) FROM comfy_pose_presets").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM comfy_scene_drafts").fetchone()[0] == 0
+
+
+IMPACT = {"ToBasicPipe", "KSamplerAdvancedProvider", "RegionalPrompt", "CombineRegionalPrompts",
+          "RegionalSampler"}
+
+
+def test_novelai_base_scene_uploads_base_and_repaints_regionally(
+    database: Database, private_key: Path,  # noqa: F811
+) -> None:
+    comfy = SceneComfy()
+    comfy.classes |= IMPACT
+    connector = SceneConnector(comfy)
+    generation_id = str(uuid.uuid4())
+    base_png = png("red", (512, 768))
+    calls = []
+
+    def reader(user_id, job_id, index):
+        calls.append((job_id, index))
+        return base_png if (job_id, index) == (generation_id, 1) else None
+
+    with make_client(database, connector) as client:
+        client.app.state.comfy_runs._base_reader = reader
+        login(client, database, "alice")
+        server_id = ready_server(client, database, connector, private_key)
+        presets = {p["name"]: p for p in client.get("/api/comfy/character-presets").json()[
+            "items"]}
+        scene = duo_scene(presets, canvas={"w": 512, "h": 768}, cross_negatives=True,
+                          sampler={"name": "euler_ancestral"},
+                          base={"generation_id": generation_id, "image_index": 1,
+                                "denoise": 0.6, "upscale": 1.5, "upscale_denoise": 0.4},
+                          seeds={"mode": "fixed", "value": 7})
+        for figure in scene["figures"]:
+            figure["region"] = None  # equal strips
+        payload = {"id": str(uuid.uuid4()), "server_id": server_id, "name": "nai",
+                   "scene": scene}
+        bad_size = client.post("/api/comfy/scene-runs", headers=ORIGIN, json={
+            **payload, "scene": {**scene, "canvas": {"w": 512, "h": 512}}})
+        assert bad_size.status_code == 422 and bad_size.json()["code"] == "comfy_scene_base_size"
+        missing = client.post("/api/comfy/scene-runs", headers=ORIGIN, json={
+            **payload, "scene": {**scene, "base": {**scene["base"], "image_index": 0}}})
+        assert missing.status_code == 404
+        assert missing.json()["code"] == "comfy_scene_base_unavailable"
+        preview = client.post("/api/comfy/scenes/compile", headers=ORIGIN, json={"scene": scene})
+        assert preview.status_code == 200, preview.text
+        assert any("euler" in text for text in preview.json()["warnings"])
+
+        created = client.post("/api/comfy/scene-runs", headers=ORIGIN, json=payload)
+        assert created.status_code == 202, created.text
+        run = wait_run(client, created.json()["id"])
+        assert run["status"] == "completed", run
+        names = [name for name, *_rest in comfy.uploads]
+        assert len(names) == 1 and names[0].startswith("base-")
+        content = comfy.uploads[0][1]
+        assert names[0] == f"base-{hashlib.sha256(content).hexdigest()}.png"
+        prompt = comfy.submitted[0][1]
+        assert prompt["20"] == {"class_type": "LoadImage", "_meta": {"title": "NovelAI 底图"},
+                                "inputs": {"image": names[0]}}
+        assert "5" not in prompt and "141" not in prompt  # no empty latent, no pose
+        assert prompt["3"]["class_type"] == "RegionalSampler"
+        assert prompt["3"]["inputs"]["denoise"] == 0.6 and prompt["3"]["inputs"]["seed"] == 7
+        assert prompt["88"]["class_type"] == "RegionalSampler"
+        assert prompt["88"]["inputs"]["denoise"] == 0.4 and prompt["88"]["inputs"]["seed"] == 8
+        assert prompt["82"]["inputs"]["scale_by"] == 1.5
+        assert prompt["2001"]["inputs"]["sampler_name"] == "euler"
+        masks = [(prompt[k]["inputs"]["x"], prompt[k]["inputs"]["w"]) for k in ("2105", "2115")]
+        assert masks == [(0.0, 0.5), (0.5, 0.5)]
+        assert prompt["2101"]["inputs"]["text"].startswith("aoqiheilong, ")
+        assert prompt["1001"]["inputs"]["lora_name"] == "aoqiheilong_v2.safetensors"
+        assert prompt["2103"]["inputs"]["model"] == ["1001", 0]
+        # Cross-negatives go to the region's negative text (no NegPiP weights).
+        assert "(" not in prompt["2102"]["inputs"]["text"].split(",")[-1]
+        run_dir = database.path.parent / "comfy-images" / run["id"]
+        assert (run_dir / ".base.png").read_bytes() == content

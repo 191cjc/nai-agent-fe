@@ -251,21 +251,21 @@ def create_app(
     comfy_characters = CharacterPresetStore(database)
     comfy_poses = PosePresetStore(database)
     comfy_drafts = SceneDraftStore(database)
+    def read_owner_image(user_id: str, job_id: str, index: int) -> bytes | None:
+        image = manager.cache.image(job_id, user_id, index)
+        return image.data if image is not None else None
+
     comfy_runs = RunService(
         database, RunStore(database, comfy_servers.store, comfy_templates), comfy_servers.store,
         comfy_connector, ComfyImageStore(database.path.parent / IMAGE_DIRECTORY),
-        characters=comfy_characters,
+        characters=comfy_characters, base_reader=read_owner_image,
     )
     comfy_connect = ConnectService(comfy_servers, comfy_keys, comfy_provisioning,
                                    comfy_characters, comfy_loras)
 
-    def read_training_image(user_id: str, job_id: str, index: int) -> bytes | None:
-        image = manager.cache.image(job_id, user_id, index)
-        return image.data if image is not None else None
-
     comfy_training = TrainingService(
         database, comfy_servers.store, comfy_connector, comfy_loras, comfy_characters,
-        comfy_provisioning, read_training_image,
+        comfy_provisioning, read_owner_image,
     )
 
     @asynccontextmanager

@@ -2,7 +2,7 @@ import { Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
 import { ArrowLeft, ArrowRight, Ban, CheckSquare, Dices, Download, FlaskConical, FlipHorizontal, FolderPlus, Images, LayoutGrid, Layers, Library, Pencil, RefreshCw, RotateCcw, Trash2, UserRound, X } from 'lucide-react'
-import { ApiFailure, errorText, MAX_COLLECTION_MEMBERS, MAX_EXPERIMENT_NAME, type CollectionSummary, type ExperimentRunState, type ExperimentSummary, type RerunEdits, type WorkspaceApi } from './api'
+import { ApiFailure, errorText, MAX_COLLECTION_MEMBERS, MAX_EXPERIMENT_NAME, type CollectionSummary, type ExperimentRunState, type ExperimentSummary, type RerunEdits, type GenerationView, type WorkspaceApi } from './api'
 import { datasetItemEditSummary, datasetItemText } from './dataset-run'
 import { CaptionEditor, DatasetExportPanel, DatasetItemGloss, ReviewGrid } from './dataset-lazy'
 import { GenerationParameters } from './GenerationParameters'
@@ -389,7 +389,7 @@ function DatasetDetailDialog({ onClose, children }: { onClose: () => void; child
   </dialog>, document.body)
 }
 
-export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, canSave, onRerunQueued }: {
+export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, canSave, onRerunQueued, onRepaint }: {
   saved: SavedResultsStore
   api: WorkspaceApi
   onClose: () => void
@@ -397,6 +397,8 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
   canSave: () => boolean
   /** A review-grid re-run batch joined the server queue. */
   onRerunQueued?: (run: ExperimentRunState) => void
+  /** Open this image in the ComfyUI scene builder as a NovelAI repaint base. */
+  onRepaint?: (job: GenerationView, imageIndex: number) => void
 }) => {
   const viewerRef = useRef<HTMLDivElement>(null)
   const selection = saved.selection
@@ -495,6 +497,8 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
           {image && job && <ImageSaveButton key={image.url} url={image.url} filename={isExperiment ? `style-experiment-${image.filename}` : image.filename} mirrored={mirrored}
             isCurrent={() => canSave() && saved.selection === selection && saved.job?.id === job.id && saved.image?.url === image.url
               && imageMirrored(saved.job, image.index) === mirrored} />}
+          {image && job && onRepaint && <button className="text-action" type="button" title="在 ComfyUI 场景页用角色 LoRA + 画风重绘这张图"
+            onClick={() => onRepaint(job, image.index)}>送去 ComfyUI 角色重绘</button>}
           {saved.canMirror && <button className="text-action" type="button" disabled={saved.mirrorBusy}
             aria-pressed={mirrored} aria-describedby="saved-mirror-help" onClick={() => void saved.setMirrored(!mirrored)}>
             {mirrored ? <RotateCcw size={15} aria-hidden="true" /> : <FlipHorizontal size={15} aria-hidden="true" />}

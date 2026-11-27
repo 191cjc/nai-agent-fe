@@ -3032,6 +3032,16 @@
         "additionalProperties": false,
         "description": "Frozen with every scene run; re-openable in the builder.",
         "properties": {
+          "base": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComfySceneBase"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "base_prompt": {
             "default": "",
             "maxLength": 20000,
@@ -3109,6 +3119,50 @@
           }
         },
         "title": "ComfyScene",
+        "type": "object"
+      },
+      "ComfySceneBase": {
+        "additionalProperties": false,
+        "description": "A stored NovelAI result used as the img2img base (the NovelAI-base workflow).",
+        "properties": {
+          "denoise": {
+            "default": 0.65,
+            "maximum": 1.0,
+            "minimum": 0.05,
+            "title": "Denoise",
+            "type": "number"
+          },
+          "generation_id": {
+            "format": "uuid",
+            "title": "Generation Id",
+            "type": "string"
+          },
+          "image_index": {
+            "default": 0,
+            "maximum": 7.0,
+            "minimum": 0.0,
+            "title": "Image Index",
+            "type": "integer"
+          },
+          "upscale": {
+            "default": 1.5,
+            "maximum": 2.0,
+            "minimum": 1.0,
+            "title": "Upscale",
+            "type": "number"
+          },
+          "upscale_denoise": {
+            "default": 0.4,
+            "maximum": 1.0,
+            "minimum": 0.05,
+            "title": "Upscale Denoise",
+            "type": "number"
+          }
+        },
+        "required": [
+          "generation_id"
+        ],
+        "title": "ComfySceneBase",
         "type": "object"
       },
       "ComfySceneCanvas": {

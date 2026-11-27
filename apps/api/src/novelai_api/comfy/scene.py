@@ -84,6 +84,7 @@ REPAINT_SAMPLER_BASE = 88
 REPAINT_LORA_BASE = 1601  # T4 repaint character LoRA of figure i (0-based): 1601 + i
 R_NEGPIP, R_TEXT, R_NEGATIVE, R_BASE_MASK, R_COUPLE = "110", "111", "112", "113", "114"
 CN_LOADER, POSE_IMAGE, CN_APPLY = "140", "141", "142"
+BASE_IMAGE, BASE_ENCODE = "20", "21"
 
 
 class SceneError(ValueError):
@@ -254,6 +255,18 @@ class ComfySceneRepaint(BaseModel):
         return value
 
 
+class ComfySceneBase(BaseModel):
+    """A stored NovelAI result used as the img2img base (the NovelAI-base workflow)."""
+
+    model_config = ConfigDict(extra="forbid")
+    generation_id: uuid.UUID
+    image_index: int = Field(0, ge=0, le=7)
+    denoise: float = Field(0.65, ge=0.05, le=1)
+    # 1 = no second pass; otherwise upscale by this factor and repaint at upscale_denoise
+    upscale: float = Field(1.5, ge=1, le=2)
+    upscale_denoise: float = Field(0.4, ge=0.05, le=1)
+
+
 class ComfySceneSeeds(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["random", "fixed", "increment"] = "random"
@@ -277,6 +290,7 @@ class ComfyScene(BaseModel):
     figures: list[ComfySceneFigure] = Field(default_factory=list, max_length=MAX_FIGURES)
     cross_negatives: bool = False
     repaint: ComfySceneRepaint = Field(default_factory=ComfySceneRepaint)
+    base: ComfySceneBase | None = None  # set = repaint this NovelAI image instead of drawing
     keep_first_pass: bool = False
     seeds: ComfySceneSeeds = Field(default_factory=ComfySceneSeeds)
     count: int = Field(1, ge=1, le=500)
@@ -309,10 +323,15 @@ class CompiledScene:
     seed_node: str
     loras: list[str]
     warnings: list[str] = field(default_factory=list)
+    base_sha256: str | None = None
 
     @property
     def pose_image_name(self) -> str | None:
         return f"{self.pose_sha256}.png" if self.pose_sha256 else None
+
+    @property
+    def base_image_name(self) -> str | None:
+        return f"base-{self.base_sha256}.png" if self.base_sha256 else None
 
 
 # Tags ------------------------------------------------------------------------------------
@@ -580,13 +599,135 @@ def reseed_repaint(graph: dict[str, Any], seed: int) -> None:
     """Re-derive the repaint pass seeds of a compiled graph for one item's seed."""
     for number in range(6):
         node = graph.get(str(REPAINT_SAMPLER_BASE + number))
-        if node is None or node.get("class_type") != "KSampler":
+        if node is None or node.get("class_type") not in ("KSampler", "RegionalSampler"):
             break
         node["inputs"]["seed"] = repaint_seed(seed, number)
 
 
+def base_regions(figures: list[ComfySceneFigure]) -> list[ComfySceneRegion]:
+    """Explicit boxes, else equal vertical strips in figure order (no overlap)."""
+    count = len(figures)
+    return [figure.region or ComfySceneRegion(x=index / count, y=0, w=1 / count, h=1)
+            for index, figure in enumerate(figures)]
+
+
+def _plain_sampler(name: str) -> str:
+    # Impact RegionalSampler samples step segments; ancestral samplers re-noise each
+    # segment and produce pure colour noise (verified 2026-11-26).
+    return name.removesuffix("_ancestral").removesuffix("_ancestral_cfg_pp") or "euler"
+
+
+def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], seed: int,
+                       base_sha256: str) -> CompiledScene:
+    """NovelAI image -> img2img with per-figure character LoRAs (RegionalSampler) + style."""
+    assert scene.base is not None
+    graph = _Graph()
+    warnings: list[str] = []
+    figures = scene.figures
+    if not figures:
+        raise SceneError("comfy_scene_figures_required", "Add at least one figure")
+    resolved = [_preset_for(figure, presets) for figure in figures]
+    graph.add(CKPT, "CheckpointLoaderSimple", "底模", ckpt_name=scene.sampler.checkpoint)
+    model, clip, vae = [CKPT, 0], [CKPT, 1], [CKPT, 2]
+    if scene.style.lora:
+        graph.add(STYLE, "LoraLoader", "画风 LoRA", lora_name=scene.style.lora,
+                  strength_model=_round(scene.style.strength),
+                  strength_clip=_round(scene.style.strength), model=model, clip=clip)
+        model, clip = [STYLE, 0], [STYLE, 1]
+    image = graph.add(BASE_IMAGE, "LoadImage", "NovelAI 底图",
+                      image=f"base-{base_sha256}.png")
+    latent = graph.add(BASE_ENCODE, "VAEEncode", pixels=image, vae=vae)
+    base = ", ".join(split_tags(scene.base_prompt.replace(_POSITIONS, "")))
+    sampler = _plain_sampler(scene.sampler.name)
+    if sampler != scene.sampler.name:
+        warnings.append(f"底图重绘使用 {sampler}（区域采样不能用 ancestral 采样器）")
+    loras = [scene.style.lora] if scene.style.lora else []
+
+    def figure_parts(index: int) -> tuple[list, str, str]:
+        figure, preset = figures[index], resolved[index]
+        figure_model = model
+        trigger = ""
+        if preset is not None and preset.lora_name:
+            strength = figure.lora_strength if figure.lora_strength is not None \
+                else preset.strength
+            figure_model = graph.add(str(1001 + index), "LoraLoaderModelOnly",
+                                     lora_name=preset.lora_name,
+                                     strength_model=_round(strength), model=model)
+            trigger = preset.trigger
+            loras.append(preset.lora_name)
+        positive = _join(trigger, scene.style.trigger, scene.quality, figure.prompt, base)
+        negative = _join(scene.negative, *figure_negatives(scene, presets, index))
+        return figure_model, positive, negative
+
+    def regional(node_id: str, samples: list, denoise: float, node_seed: int,
+                 suffix: str) -> list:
+        if len(figures) == 1:
+            figure_model, positive, negative = parts[0]
+            return graph.add(node_id, "KSampler", seed=node_seed, steps=scene.sampler.steps,
+                             cfg=_round(scene.sampler.cfg), sampler_name=sampler,
+                             scheduler=scene.sampler.scheduler, denoise=_round(denoise),
+                             model=figure_model,
+                             positive=_text(graph, f"1101{suffix}", clip, positive),
+                             negative=_text(graph, f"1151{suffix}", clip, negative),
+                             latent_image=samples)
+        base_positive = _text(graph, f"{BASE_TEXT}{suffix}", clip,
+                              _join(scene.style.trigger, scene.quality, base))
+        base_negative = _text(graph, f"{NEGATIVE_TEXT}{suffix}", clip, scene.negative)
+        pipe = graph.add(f"2000{suffix}", "ToBasicPipe", model=model, clip=clip, vae=vae,
+                         positive=base_positive, negative=base_negative)
+        provider = graph.add(f"2001{suffix}", "KSamplerAdvancedProvider",
+                             cfg=_round(scene.sampler.cfg), sampler_name=sampler,
+                             scheduler=scene.sampler.scheduler, sigma_factor=1.0,
+                             basic_pipe=pipe)
+        combined: dict[str, Any] = {}
+        for index, (figure_model, positive, negative) in enumerate(parts):
+            b = 2100 + 10 * index
+            figure_pipe = graph.add(
+                f"{b + 3}{suffix}", "ToBasicPipe", model=figure_model, clip=clip, vae=vae,
+                positive=_text(graph, f"{b + 1}{suffix}", clip, positive),
+                negative=_text(graph, f"{b + 2}{suffix}", clip, negative))
+            figure_provider = graph.add(
+                f"{b + 4}{suffix}", "KSamplerAdvancedProvider", cfg=_round(scene.sampler.cfg),
+                sampler_name=sampler, scheduler=scene.sampler.scheduler, sigma_factor=1.0,
+                basic_pipe=figure_pipe)
+            mask = _mask(graph, f"{b + 5}{suffix}", samples, regions[index], 1.0)
+            combined[f"regional_prompts{index + 1}"] = graph.add(
+                f"{b + 6}{suffix}", "RegionalPrompt", mask=mask,
+                advanced_sampler=figure_provider, variation_seed=0, variation_strength=0.0,
+                variation_method="linear")
+        prompts = graph.add(f"2200{suffix}", "CombineRegionalPrompts", **combined)
+        return graph.add(node_id, "RegionalSampler", seed=node_seed, seed_2nd=0,
+                         seed_2nd_mode="ignore", steps=scene.sampler.steps, base_only_steps=2,
+                         denoise=_round(denoise), samples=samples, base_sampler=provider,
+                         regional_prompts=prompts, overlap_factor=10, restore_latent=True,
+                         additional_mode="ratio between", additional_sampler="AUTO",
+                         additional_sigma_ratio=0.3)
+
+    regions = base_regions(figures)
+    parts = [figure_parts(index) for index in range(len(figures))]
+    samples = regional(FIRST_SAMPLER, latent, scene.base.denoise, seed, "")
+    if scene.base.upscale > 1:
+        decoded = graph.add(FIRST_DECODE, "VAEDecode", samples=samples, vae=vae)
+        graph.add(UPSCALE, "ImageScaleBy", image=decoded,
+                  upscale_method=scene.repaint.upscale_method,
+                  scale_by=_round(scene.base.upscale))
+        upscaled = graph.add(ENCODE, "VAEEncode", pixels=[UPSCALE, 0], vae=vae)
+        samples = regional(str(REPAINT_SAMPLER_BASE), upscaled, scene.base.upscale_denoise,
+                           repaint_seed(seed, 0), "u")
+    graph.add(DECODE, "VAEDecode", samples=samples, vae=vae)
+    graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=[DECODE, 0])
+    return CompiledScene(graph=graph.nodes, pose_png=None, pose_sha256=None,
+                         outputs={SAVE: "final"}, seed_node=FIRST_SAMPLER,
+                         loras=list(dict.fromkeys(loras)), warnings=warnings,
+                         base_sha256=base_sha256)
+
+
 def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
-                  seed: int = 0) -> CompiledScene:
+                  seed: int = 0, base_sha256: str | None = None) -> CompiledScene:
+    if scene.base is not None:
+        if base_sha256 is None:
+            raise SceneError("comfy_scene_base_unavailable", "The base image is unavailable")
+        return compile_base_scene(scene, presets, seed, base_sha256)
     graph = _Graph()
     warnings: list[str] = []
     figures = scene.figures

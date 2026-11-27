@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import logging
 import secrets
@@ -18,6 +19,7 @@ import time
 import uuid
 from typing import Any, Literal
 
+from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..db import Database
@@ -40,6 +42,7 @@ from .templates import (
 logger = logging.getLogger(__name__)
 
 POSE_FILE = ".pose.png"
+BASE_FILE = ".base.png"
 
 MAX_ACTIVE_RUNS = 20
 MAX_COUNT = 500
@@ -239,7 +242,7 @@ class RunStore:
         return run_id
 
     def create_scene(self, user_id: str, payload: ComfySceneRunCreate,
-                     characters) -> tuple[str, bytes | None]:
+                     characters, base_sha256: str | None = None) -> tuple[str, bytes | None]:
         """Compile and freeze a scene run. Returns (run_id, pose PNG if newly created)."""
         server = self._servers.get(user_id, str(payload.server_id))
         scene = payload.scene
@@ -264,13 +267,14 @@ class RunStore:
         base_seed = scene.seeds.value if scene.seeds.value is not None \
             else secrets.randbelow(2**50)
         try:
-            compiled = compile_scene(scene, presets, base_seed)
+            compiled = compile_scene(scene, presets, base_seed, base_sha256)
         except SceneError as exception:
             raise ComfyFailure(422, exception.code, exception.message) from None
         binding = ComfyBinding(key="seed", label="种子", role="seed", kind="int",
                                node_id=compiled.seed_node, input="seed")
         meta = {
             "outputs": compiled.outputs, "pose_image": compiled.pose_image_name,
+            "base_image": compiled.base_image_name,
             "loras": compiled.loras, "warnings": compiled.warnings,
             "presets": {key: vars(value) for key, value in sorted(presets.items())},
         }
@@ -578,6 +582,7 @@ class RunStore:
 class RunService:
     def __init__(self, database: Database, store: RunStore, servers: ServerStore,
                  connector: RemoteConnector, images: ComfyImageStore, *, characters=None,
+                 base_reader=None,
                  poll_interval: float = 2, tick: float = 1, item_timeout: float = 1800,
                  backoff: tuple[float, float] = (15, 120), missing_checks: int = 3):
         self._database = database
@@ -586,6 +591,8 @@ class RunService:
         self._connector = connector
         self.images = images
         self.characters = characters
+        # (user_id, generation_id, image_index) -> stored NovelAI PNG bytes or None
+        self._base_reader = base_reader
         self._poll = poll_interval
         self._tick = tick
         self._item_timeout = item_timeout
@@ -648,12 +655,36 @@ class RunService:
         self.wake(str(payload.server_id))
         return await asyncio.to_thread(self.store.get, user_id, run_id)
 
+    def _base_image(self, user_id: str, scene: ComfyScene) -> tuple[bytes, str] | None:
+        """Metadata-free copy of the owner's NovelAI base image; checks it fits the canvas."""
+        if scene.base is None:
+            return None
+        data = self._base_reader(user_id, str(scene.base.generation_id),
+                                 scene.base.image_index) if self._base_reader else None
+        if data is None:
+            raise ComfyFailure(404, "comfy_scene_base_unavailable",
+                               "The base image is unavailable")
+        with Image.open(io.BytesIO(data)) as source:
+            size = source.size
+            clean = source.convert("RGB")
+        if size != (scene.canvas.w, scene.canvas.h):
+            raise ComfyFailure(422, "comfy_scene_base_size",
+                               "Canvas size must match the base image")
+        output = io.BytesIO()
+        clean.save(output, "PNG")
+        png = output.getvalue()
+        return png, hashlib.sha256(png).hexdigest()
+
     async def create_scene(self, user_id: str, payload: ComfySceneRunCreate) -> ComfyRunDetail:
+        base = await asyncio.to_thread(self._base_image, user_id, payload.scene)
         run_id, pose_png = await asyncio.to_thread(self.store.create_scene, user_id, payload,
-                                                   self.characters)
-        if pose_png is not None:
+                                                   self.characters, base[1] if base else None)
+        files = [(POSE_FILE, pose_png)] if pose_png is not None else []
+        if base is not None:
+            files.append((BASE_FILE, base[0]))
+        for name, data in files:
             try:
-                await asyncio.to_thread(self.images.put, run_id, POSE_FILE, pose_png)
+                await asyncio.to_thread(self.images.put, run_id, name, data)
             except StorageUnavailable:
                 await asyncio.to_thread(self.store.discard_new_run, run_id)
                 raise ComfyFailure(503, "result_storage_unavailable",
@@ -665,8 +696,10 @@ class RunService:
         presets = await asyncio.to_thread(self.characters.resolve, user_id, {
             str(figure.character_preset) for figure in scene.figures
             if figure.character_preset is not None})
+        base = await asyncio.to_thread(self._base_image, user_id, scene)
         try:
-            compiled = compile_scene(scene, presets, scene.seeds.value or 0)
+            compiled = compile_scene(scene, presets, scene.seeds.value or 0,
+                                     base[1] if base else None)
         except SceneError as exception:
             raise ComfyFailure(422, exception.code, exception.message) from None
         return ComfySceneCompileResult(graph=compiled.graph,
@@ -754,6 +787,28 @@ class RunService:
             return "comfy_pose_upload_failed"
         return None
 
+    async def _upload_base(self, session, run) -> str | None:
+        meta = json.loads(run["compiled_json"] or "{}")
+        name = meta.get("base_image")
+        if not name:
+            return None
+        data = await asyncio.to_thread(self.images.read, run["id"], BASE_FILE)
+        if data is None or f"base-{hashlib.sha256(data).hexdigest()}.png" != name:
+            return "comfy_scene_base_unavailable"
+        response = await session.comfy_http(
+            "POST", "/upload/image", timeout=300, max_bytes=64 * 1024,
+            files={"image": (name, data, "image/png")},
+            data={"overwrite": "true", "type": "input"},
+        )
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if response.status != 200 or not isinstance(body, dict) or body.get("name") != name \
+                or body.get("subfolder") not in (None, ""):
+            return "comfy_base_upload_failed"
+        return None
+
     async def _drive(self, session, server_id: str) -> None:
         checked: set[str] = set()
         uploaded: set[str] = set()
@@ -788,9 +843,11 @@ class RunService:
                 # Before the claim: a lost connection here leaves nothing to recover.
                 self._live[run["id"]] = {"phase": "uploading"}
                 error = await self._upload_pose(session, run)
-                if error is not None:
-                    await asyncio.to_thread(self.store.finish_run, run["id"], "failed", error,
-                                            "骨架图上传失败")
+                base_error = None if error else await self._upload_base(session, run)
+                if error is not None or base_error is not None:
+                    await asyncio.to_thread(self.store.finish_run, run["id"], "failed",
+                                            error or base_error,
+                                            "骨架图上传失败" if error else "底图上传失败")
                     self._live.pop(run["id"], None)
                     continue
                 uploaded.add(run["id"])

@@ -181,6 +181,30 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   once the server has a draft. Web tests:
   `npm test` (`node --test`, type stripping; tested modules import with `.ts` extensions).
 
+## NovelAI-base scenes (2026-11-28)
+
+- `ComfyScene.base = {generation_id, image_index 0..7, denoise 0.05..1 (0.65), upscale 1..2
+  (1.5; 1 = no second pass), upscale_denoise (0.4)}` repaints a stored owner image instead
+  of drawing from a skeleton. `RunService(base_reader=...)` reads it via
+  `manager.cache.image`; the run re-encodes it RGB without metadata, requires its size to
+  equal `canvas.w/h` (`comfy_scene_base_size` 422; missing → `comfy_scene_base_unavailable`
+  404), stores `.base.png` in the run's image dir and uploads it as `base-<sha256>.png`
+  before the first claim (`comfy_base_upload_failed`). Compile/preview use the same sha.
+- `compile_base_scene`: LoadImage "20" → VAEEncode "21"; one figure = plain KSampler "3";
+  several = Impact `RegionalSampler` "3" (base pipe 2000/2001, figure b=2100+10i:
+  pipe b+3, provider b+4, LatentToMaskBB b+5, RegionalPrompt b+6, Combine 2200,
+  `base_only_steps` 2). Region = figure box, else equal vertical strips by figure order.
+  Character LoRA per figure (1001+i, model-only); prompts are plain text (trigger, style
+  trigger, quality, figure prompt, scene prompt) and cross-negatives go into each
+  region's negative text, not NegPiP. Ancestral sampler names are reduced to the plain
+  sampler with a warning (ancestral + RegionalSampler = colour noise). Upscale > 1 adds
+  ImageScaleBy "82" + VAEEncode "83" and a second regional pass "88" (suffix `u` on its
+  nodes), reseeded like repaint passes. Verified on the AutoDL 4090 host 2026-11-28.
+- Web: 「送去 ComfyUI 角色重绘」 in the generation viewers calls
+  `ComfyStore.repaintFrom` → `SceneStore.useBase` (applied after the server draft loads):
+  canvas = image size, one figure per NovelAI character sorted by x, equal strips,
+  joints cleared, cross-negatives on, presets kept by position.
+
 ## LoRA training (schema 24, 2026-11-27)
 
 - Routes: `GET|POST /api/comfy/trainings` (POST 202), `GET /api/comfy/trainings/{id}`,

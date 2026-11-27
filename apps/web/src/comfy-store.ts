@@ -65,6 +65,12 @@ export class ComfyStore {
     this.schedule()
   }
 
+  /** Open the scene tab with a stored NovelAI image as the repaint base. */
+  async repaintFrom(generationId: string, imageIndex: number, w: number, h: number, characterXs: number[]): Promise<void> {
+    this.scene.useBase({ generation_id: generationId, image_index: imageIndex }, w, h, characterXs)
+    await this.show('scene')
+  }
+
   close(): void {
     // Closing the page (or logging out) saves pending scene edits right away.
     if (this.open) this.scene.flush()

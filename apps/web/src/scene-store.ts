@@ -5,7 +5,7 @@ import type {
 } from './comfy-api'
 import {
   MAX_FIGURES, applyPosePreset, dragJointPose, splitActionTags, type JointDragMode, autoRegion, defaultDraft, featurePrompt, dragRegion, freeSlot, mirrorFigure, newFigure,
-  normalizeDraft, refitFigure, restoreJoint, rotateFigure, scaleFigure, toScene, translateFigure,
+  normalizeDraft, refitFigure, restoreJoint, rotateFigure, scaleFigure, toScene, translateFigure, withBase,
   type DraftFigure, type Point, type Scene, type SceneDraft,
 } from './scene-geometry.ts'
 
@@ -64,6 +64,7 @@ export class SceneStore {
   future: string[] = []
   // Server draft sync
   loaded = false
+  private pendingBase: { base: { generation_id: string; image_index: number }; w: number; h: number; xs: number[] } | null = null
   loadingDraft = false
   saving = false
   syncError = ''
@@ -228,6 +229,7 @@ export class SceneStore {
           this.adopt(view, this.loaded)
         }
         this.loaded = true
+        if (this.pendingBase) this.applyBase()
       })
       if (this.payload !== this.savedPayload) void this.save()
     } catch (error) {
@@ -571,6 +573,36 @@ export class SceneStore {
     this.checkpoint()
     this.replace(draft)
     this.selectedId = draft.figures[0]?.id ?? null
+  }
+
+  /**
+   * Repaint a stored NovelAI image: canvas = image size, one figure per NovelAI character
+   * (left to right). Applied after the server draft has loaded so it is not overwritten.
+   */
+  useBase(base: { generation_id: string; image_index: number }, w: number, h: number, xs: number[]): void {
+    this.pendingBase = { base, w, h, xs }
+    if (this.loaded && !this.loadingDraft) this.applyBase()
+  }
+
+  private applyBase(): void {
+    const pending = this.pendingBase
+    this.pendingBase = null
+    if (!pending) return
+    const draft = withBase(this.draft, pending.base, pending.w, pending.h, pending.xs)
+    this.checkpoint()
+    this.replace(draft)
+    this.selectedId = draft.figures[0]?.id ?? null
+    this.notice = '已载入 NovelAI 底图：给每个人物选角色预设（从左到右），再点「开始作图」。'
+  }
+
+  /** Back to drawing from the skeleton: standing poses spread across the canvas. */
+  clearBase(): void {
+    this.update(draft => {
+      const count = draft.figures.length
+      draft.base = null
+      draft.figures = draft.figures.map((figure, index) => ({ ...figure, region: null,
+        joints: newFigure(draft.canvas.w / draft.canvas.h, (index + 0.5) / count).joints }))
+    })
   }
 
   resetDraft(): void {

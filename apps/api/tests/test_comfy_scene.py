@@ -440,3 +440,33 @@ def test_character_lora_scale_is_ignored_outside_t4_and_validated() -> None:
     for bad in (-0.1, 1.5):
         with pytest.raises(ValidationError):
             _single_scene(character_lora_scale=bad)
+
+
+def test_novelai_base_single_figure_uses_plain_img2img_and_requires_the_image() -> None:
+    from novelai_api.comfy.scene import base_regions, reseed_repaint
+
+    scene = ComfyScene.model_validate({
+        "canvas": {"w": 832, "h": 1216}, "style": {"lora": "aoqistyle.safetensors"},
+        "base": {"generation_id": "00000000-0000-4000-8000-0000000000aa", "upscale": 1},
+        "figures": [{"joints": [None] * 18, "character_preset": MIYA,
+                     "prompt": "1girl, smile"}]})
+    with pytest.raises(SceneError) as error:
+        compile_scene(scene, PRESETS, 5)
+    assert error.value.code == "comfy_scene_base_unavailable"
+    compiled = compile_scene(scene, PRESETS, 5, "ab" * 32)
+    graph = compiled.graph
+    assert compiled.base_image_name == f"base-{'ab' * 32}.png" and compiled.pose_png is None
+    assert graph["3"]["class_type"] == "KSampler" and graph["3"]["inputs"]["denoise"] == 0.65
+    assert graph["3"]["inputs"]["latent_image"] == ["21", 0]
+    assert graph["3"]["inputs"]["model"] == ["1001", 0]
+    assert graph["1001"]["inputs"]["model"] == ["11", 0]
+    assert "88" not in graph and "82" not in graph  # upscale 1 = no second pass
+    assert compiled.loras == ["aoqistyle.safetensors", PRESETS[MIYA].lora_name]
+    # Equal strips unless a figure has its own box.
+    figures = [scene.figures[0], scene.figures[0].model_copy(update={"region": None}),
+               scene.figures[0]]
+    assert [(round(r.x, 3), round(r.w, 3)) for r in base_regions(figures)] == [
+        (0.0, 0.333), (0.333, 0.333), (0.667, 0.333)]
+    regional = {"88": {"class_type": "RegionalSampler", "inputs": {"seed": 0}}}
+    reseed_repaint(regional, 10)
+    assert regional["88"]["inputs"]["seed"] == repaint_seed(10, 0)

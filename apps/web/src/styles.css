@@ -1232,3 +1232,4 @@ img.image-mirrored { transform: scaleX(-1); }
 .training-params .field { min-width: 120px; }
 .training-item { border-top: 1px solid var(--line); padding: 10px 0; }
 .training-item progress { width: 200px; vertical-align: middle; }
+.scene-base img { max-width: 100%; max-height: 220px; display: block; margin: 4px 0; border-radius: 4px; }

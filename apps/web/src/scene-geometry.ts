@@ -17,6 +17,9 @@ export interface SceneFigure {
 }
 
 export type RepaintMode = 't4' | 'regional' | 'off'
+/** A stored NovelAI result repainted with character LoRAs instead of drawing from the skeleton. */
+export interface SceneBase { generation_id: string; image_index: number; denoise: number; upscale: number; upscale_denoise: number }
+export const DEFAULT_BASE_DENOISE = 0.65
 export type SceneSeedMode = 'random' | 'fixed' | 'increment'
 export const UPSCALE_METHODS = ['lanczos', 'bicubic', 'bilinear', 'nearest-exact', 'area'] as const
 
@@ -34,6 +37,7 @@ export interface Scene {
   figures: SceneFigure[]
   cross_negatives: boolean
   repaint: { mode: RepaintMode; scale: number; passes: number[]; steps: number; regional_lora_scale: number; character_lora_scale: number; upscale_method: typeof UPSCALE_METHODS[number] }
+  base: SceneBase | null
   keep_first_pass: boolean
   seeds: { mode: SceneSeedMode; value: number | null }
   count: number
@@ -341,7 +345,34 @@ export function defaultDraft(): SceneDraft {
     sampler: { checkpoint: DEFAULT_CHECKPOINT, steps: 28, cfg: 5, name: 'euler_ancestral', scheduler: 'normal' },
     coupling: { base: 0.3, region: 0.7 }, figures: [newFigure(1216 / 832)], cross_negatives: false,
     repaint: { mode: 't4', scale: 1.5, passes: [0.4, 0.35, 0.3], steps: 20, regional_lora_scale: 0.5, character_lora_scale: DEFAULT_CHARACTER_LORA_SCALE, upscale_method: 'lanczos' },
-    keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
+    base: null, keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
+  }
+}
+
+/** Equal vertical strips, left to right (the NovelAI-base default for figure regions). */
+export function stripRegions(count: number): Region[] {
+  return Array.from({ length: count }, (_value, index) => ({ x: index / count, y: 0, w: 1 / count, h: 1 }))
+}
+
+/**
+ * Turn a draft into a NovelAI-base repaint of one stored image: canvas = image size, one
+ * figure per NovelAI character (sorted left to right, equal strips), joints cleared.
+ * Presets already chosen are kept by position.
+ */
+export function withBase(draft: SceneDraft, base: Pick<SceneBase, 'generation_id' | 'image_index'>, w: number, h: number, characterXs: number[]): SceneDraft {
+  const count = Math.max(1, Math.min(MAX_FIGURES, characterXs.length))
+  const regions = stripRegions(count)
+  const figures = Array.from({ length: count }, (_value, index) => {
+    const previous = draft.figures[index]
+    return { ...newFigure(w / h), joints: Array.from({ length: JOINTS }, () => null), region: count > 1 ? regions[index] : null,
+      character_preset: previous?.character_preset ?? null, lora_strength: previous?.lora_strength ?? null,
+      prompt: previous?.prompt ?? '', action: previous?.action ?? '', extra_negative: previous?.extra_negative ?? '' }
+  })
+  return {
+    ...draft, canvas: { ...draft.canvas, w: canvasSize(w), h: canvasSize(h) }, figures, cross_negatives: true,
+    sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
+    base: { generation_id: base.generation_id, image_index: base.image_index, denoise: draft.base?.denoise ?? DEFAULT_BASE_DENOISE,
+      upscale: draft.base?.upscale ?? 1.5, upscale_denoise: draft.base?.upscale_denoise ?? 0.4 },
   }
 }
 
@@ -369,6 +400,14 @@ const pick = <T extends string>(value: unknown, options: readonly T[], fallback:
 const nullableNum = (value: unknown, low: number, high: number) =>
   typeof value === 'number' && Number.isFinite(value) ? clamp(value, low, high) : null
 export const canvasSize = (value: number) => clamp(Math.round(value / 8) * 8, 256, 4096)
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+function normalizeBase(value: unknown): SceneBase | null {
+  const raw = obj(value)
+  if (typeof raw.generation_id !== 'string' || !UUID.test(raw.generation_id)) return null
+  return { generation_id: raw.generation_id.toLowerCase(), image_index: int(raw.image_index, 0, 0, 7), denoise: num(raw.denoise, DEFAULT_BASE_DENOISE, 0.05, 1),
+    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, 0.4, 0.05, 1) }
+}
 
 function normalizeRegion(value: unknown): Region | null {
   if (!value || typeof value !== 'object') return null
@@ -427,6 +466,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
       regional_lora_scale: num(repaint.regional_lora_scale, 0.5, 0, 1),
       character_lora_scale: num(repaint.character_lora_scale, DEFAULT_CHARACTER_LORA_SCALE, 0, 1),
       upscale_method: pick(repaint.upscale_method, UPSCALE_METHODS, 'lanczos') },
+    base: normalizeBase(raw.base),
     keep_first_pass: bool(raw.keep_first_pass, false),
     seeds: { mode: pick(seeds.mode, ['random', 'fixed', 'increment'] as const, 'random'), value: seedValue === null ? null : Math.round(seedValue) },
     count: int(raw.count, 1, 1, 500),

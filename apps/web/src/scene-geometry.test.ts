@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import {
   JOINTS, LIMBS, applyPosePreset, dragJointPose, splitActionTags, autoRegion, canvasForAspect, defaultDraft, featurePrompt, joinPrompt, stripAction, freeSlot, dragRegion, figureCenter,
   limbColor, limbPolygon, lineWidthPx, mirrorFigure, normalizeDraft, pyRound, refitFigure, restoreJoint,
-  rotateFigure, scaleFigure, standingJoints, toScene, translateFigure, type Joint, type Point, type Region, type SceneDraft,
+  rotateFigure, scaleFigure, standingJoints, toScene, translateFigure, withBase, type Joint, type Point, type Region, type SceneDraft,
 } from './scene-geometry.ts'
 
 interface ParityCase { name: string; w: number; h: number; line_width: number | null; joints: Joint[]; region: Region | null; stroke: number }
@@ -272,4 +272,20 @@ test('T4 character LoRA ratio defaults to 0.35, keeps saved values and clamps', 
   assert.equal(normalizeDraft({ ...legacy, repaint: { ...legacy.repaint, character_lora_scale: 0 } }).repaint.character_lora_scale, 0)
   assert.equal(normalizeDraft({ ...legacy, repaint: { ...legacy.repaint, character_lora_scale: 3 } }).repaint.character_lora_scale, 1)
   assert.equal(toScene(defaultDraft()).repaint.character_lora_scale, 0.35)
+})
+
+test('withBase sizes the canvas to the image and splits figures left to right', () => {
+  const draft = defaultDraft()
+  draft.figures[0].character_preset = 'preset-a'
+  const based = withBase(draft, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1 }, 1216, 832, [0.3, 0.7])
+  assert.deepEqual([based.canvas.w, based.canvas.h], [1216, 832])
+  assert.equal(based.figures.length, 2)
+  assert.deepEqual(based.figures.map(figure => figure.region), [{ x: 0, y: 0, w: 0.5, h: 1 }, { x: 0.5, y: 0, w: 0.5, h: 1 }])
+  assert.equal(based.figures[0].character_preset, 'preset-a')
+  assert.ok(based.figures.every(figure => figure.joints.every(joint => joint === null)))
+  assert.equal(based.sampler.name, 'euler')
+  assert.deepEqual(based.base, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1, denoise: 0.65, upscale: 1.5, upscale_denoise: 0.4 })
+  const restored = normalizeDraft(JSON.parse(JSON.stringify(toScene(based))))
+  assert.deepEqual(restored.base, based.base)
+  assert.equal(normalizeDraft({ ...toScene(based), base: { generation_id: 'not-a-uuid' } }).base, null)
 })

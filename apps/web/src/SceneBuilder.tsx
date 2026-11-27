@@ -66,8 +66,8 @@ export const SceneTab = observer(({ store }: { store: ComfyStore }) => {
       {drawer === 'poses' && <PosePresetDrawer scene={scene} onClose={() => setDrawer(null)} />}
       {drawer === 'characters' && <CharacterPresetManager scene={scene} loras={store.loras} onClose={() => setDrawer(null)} />}
       <SkeletonEditor scene={scene} />
-      <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物。「关节联动」开启时拖鼻子会带着双眼双耳一起移动，拖脖子带动整个头，拖肩/肘带动手臂，拖髋/膝带动腿；按住 Alt 只动单个关节，按住 Shift 绕上级关节转动（如歪头、抬手）。选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>
-      <PosePreview scene={scene} />
+      {scene.draft.base ? <p className="subtle">底图模式：选中人物后可以拖动它的区域框（或四角）调整范围，区域之间尽量不要重叠。</p> : <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物。「关节联动」开启时拖鼻子会带着双眼双耳一起移动，拖脖子带动整个头，拖肩/肘带动手臂，拖髋/膝带动腿；按住 Alt 只动单个关节，按住 Shift 绕上级关节转动（如歪头、抬手）。选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>}
+      {!scene.draft.base && <PosePreview scene={scene} />}
     </div>
     <aside className="scene-column scene-right" aria-label="服务器与设置">
       <ConnectBox store={store} />
@@ -242,7 +242,20 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
   const d = scene.draft
   const set = scene.update
   const repaint = d.repaint
+  const base = d.base
   return <>
+    {base && <section className="scene-section scene-base" aria-label="NovelAI 底图">
+      <h3>NovelAI 底图</h3>
+      <img src={`/api/generation-results/${base.generation_id}/images/${base.image_index}/thumbnail`} alt="NovelAI 底图" />
+      <p className="subtle">用这张图重绘：每个人物只在自己的区域（默认从左到右等分）用自己的角色 LoRA 和提示词，再整体加画风。人物顺序 = 从左到右。</p>
+      <div className="scene-grid2">
+        <NumberField label="重绘强度" value={base.denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.denoise = value ?? 0.65 }, 'base-denoise')} />
+        <NumberField label="放大倍数（1＝不放大）" value={base.upscale} min={1} max={2} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.upscale = value ?? 1.5 }, 'base-upscale')} />
+        {base.upscale > 1 && <NumberField label="放大后重绘强度" value={base.upscale_denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.upscale_denoise = value ?? 0.4 }, 'base-upscale-denoise')} />}
+      </div>
+      <p className="subtle">重绘强度越低越像 NovelAI 原图，越高角色 LoRA 和画风越明显；放大后再重绘能让多人图的小脸和眼睛更清楚。</p>
+      <button className="text-action" type="button" onClick={() => { if (window.confirm('移除底图，回到按骨架作图？')) scene.clearBase() }}>移除底图</button>
+    </section>}
     <section className="scene-section" aria-label="画风与提示词">
       <h3>画风与提示词</h3>
       <div className="scene-grid2">
@@ -256,14 +269,14 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
         <textarea rows={3} maxLength={20000} value={d.base_prompt} placeholder="2girls, simple background" onChange={event => { const value = event.target.value; set(draft => { draft.base_prompt = value }, 'base') }} /></label>
       <label className="field comfy-text-field"><span>负向提示词</span>
         <textarea rows={3} maxLength={20000} value={d.negative} onChange={event => { const value = event.target.value; set(draft => { draft.negative = value }, 'negative') }} /></label>
-      <Check label="自动位置提示（如 white hair girl on left）" checked={d.position_hints} onChange={value => set(draft => { draft.position_hints = value })} />
+      {!base && <Check label="自动位置提示（如 white hair girl on left）" checked={d.position_hints} onChange={value => set(draft => { draft.position_hints = value })} />}
       <Check label="交叉负向（其他人物的特征标签作为本人物的负权重）" checked={d.cross_negatives} onChange={value => set(draft => { draft.cross_negatives = value })} />
     </section>
     <details className="scene-section">
-      <summary>ControlNet 与采样</summary>
+      <summary>{base ? '采样' : 'ControlNet 与采样'}</summary>
       <div className="scene-grid2">
-        <NumberField label="骨架强度" value={d.controlnet.strength} min={0} max={2} step={0.05} onChange={value => set(draft => { draft.controlnet.strength = value ?? 0.6 }, 'cn-strength')} />
-        <NumberField label="骨架作用结束" value={d.controlnet.end} min={d.controlnet.start} max={1} step={0.05} onChange={value => set(draft => { draft.controlnet.end = value ?? 0.6 }, 'cn-end')} />
+        {!base && <><NumberField label="骨架强度" value={d.controlnet.strength} min={0} max={2} step={0.05} onChange={value => set(draft => { draft.controlnet.strength = value ?? 0.6 }, 'cn-strength')} />
+        <NumberField label="骨架作用结束" value={d.controlnet.end} min={d.controlnet.start} max={1} step={0.05} onChange={value => set(draft => { draft.controlnet.end = value ?? 0.6 }, 'cn-end')} /></>}
         <NumberField label="步数" value={d.sampler.steps} min={1} max={150} integer onChange={value => set(draft => { draft.sampler.steps = value ?? 28 }, 'steps')} />
         <NumberField label="CFG" value={d.sampler.cfg} min={0} max={30} step={0.5} onChange={value => set(draft => { draft.sampler.cfg = value ?? 5 }, 'cfg')} />
         <label className="field"><span>采样器</span><input value={d.sampler.name} maxLength={64} onChange={event => { const value = event.target.value.trim(); set(draft => { draft.sampler.name = value }, 'sampler') }} /></label>
@@ -271,7 +284,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
       </div>
       <label className="field"><span>底模</span><input value={d.sampler.checkpoint} maxLength={200} onChange={event => { const value = event.target.value.trim(); set(draft => { draft.sampler.checkpoint = value }, 'checkpoint') }} /></label>
     </details>
-    <section className="scene-section" aria-label="修复">
+    {!base && <section className="scene-section" aria-label="修复">
       <h3>修复</h3>
       <label className="field"><span>修复方式</span><select value={repaint.mode} onChange={event => { const value = event.target.value as typeof repaint.mode; set(draft => { draft.repaint.mode = value }) }}>
         <option value="t4">T4 画风重绘（放大 + 画风多遍，可保留少量角色 LoRA）</option><option value="regional">区域重绘（保留减弱的角色 LoRA）</option><option value="off">关闭</option></select></label>
@@ -296,7 +309,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
         </div>
         <Check label="同时保存第一遍（未重绘）图片" checked={d.keep_first_pass} onChange={value => set(draft => { draft.keep_first_pass = value })} />
       </>}
-    </section>
+    </section>}
     <section className="scene-section" aria-label="作图">
       <h3>作图</h3>
       <div className="scene-grid2">
