@@ -20,6 +20,9 @@ export type RepaintMode = 't4' | 'regional' | 'off'
 /** A stored NovelAI result repainted with character LoRAs instead of drawing from the skeleton. */
 export interface SceneBase { generation_id: string; image_index: number; denoise: number; upscale: number; upscale_denoise: number }
 export const DEFAULT_BASE_DENOISE = 0.65
+/** Re-draw each detected face with its figure's character LoRA (left-to-right pairing). */
+export interface SceneFaceDetail { enabled: boolean; denoise: number; steps: number; threshold: number }
+export const defaultFaceDetail = (): SceneFaceDetail => ({ enabled: false, denoise: 0.4, steps: 20, threshold: 0.4 })
 export type SceneSeedMode = 'random' | 'fixed' | 'increment'
 export const UPSCALE_METHODS = ['lanczos', 'bicubic', 'bilinear', 'nearest-exact', 'area'] as const
 
@@ -38,6 +41,7 @@ export interface Scene {
   cross_negatives: boolean
   repaint: { mode: RepaintMode; scale: number; passes: number[]; steps: number; regional_lora_scale: number; character_lora_scale: number; upscale_method: typeof UPSCALE_METHODS[number] }
   base: SceneBase | null
+  face_detail: SceneFaceDetail
   keep_first_pass: boolean
   seeds: { mode: SceneSeedMode; value: number | null }
   count: number
@@ -345,7 +349,7 @@ export function defaultDraft(): SceneDraft {
     sampler: { checkpoint: DEFAULT_CHECKPOINT, steps: 28, cfg: 5, name: 'euler_ancestral', scheduler: 'normal' },
     coupling: { base: 0.3, region: 0.7 }, figures: [newFigure(1216 / 832)], cross_negatives: false,
     repaint: { mode: 't4', scale: 1.5, passes: [0.4, 0.35, 0.3], steps: 20, regional_lora_scale: 0.5, character_lora_scale: DEFAULT_CHARACTER_LORA_SCALE, upscale_method: 'lanczos' },
-    base: null, keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
+    base: null, face_detail: defaultFaceDetail(), keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
   }
 }
 
@@ -370,6 +374,8 @@ export function withBase(draft: SceneDraft, base: Pick<SceneBase, 'generation_id
   })
   return {
     ...draft, canvas: { ...draft.canvas, w: canvasSize(w), h: canvasSize(h) }, figures, cross_negatives: true,
+    // Multi-figure NovelAI bases have small faces; detailing them was the verified fix (11-28).
+    face_detail: { ...draft.face_detail, enabled: draft.base ? draft.face_detail.enabled : true },
     sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
     base: { generation_id: base.generation_id, image_index: base.image_index, denoise: draft.base?.denoise ?? DEFAULT_BASE_DENOISE,
       upscale: draft.base?.upscale ?? 1.5, upscale_denoise: draft.base?.upscale_denoise ?? 0.4 },
@@ -428,7 +434,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
   const base = defaultDraft()
   const raw = obj(value)
   const canvas = obj(raw.canvas), style = obj(raw.style), cn = obj(raw.controlnet), sampler = obj(raw.sampler)
-  const coupling = obj(raw.coupling), repaint = obj(raw.repaint), seeds = obj(raw.seeds)
+  const coupling = obj(raw.coupling), repaint = obj(raw.repaint), seeds = obj(raw.seeds), face = obj(raw.face_detail)
   const w = canvasSize(num(canvas.w, base.canvas.w, 256, 4096)), h = canvasSize(num(canvas.h, base.canvas.h, 256, 4096))
   const start = num(cn.start, 0, 0, 1)
   const passes = Array.isArray(repaint.passes) ? repaint.passes.filter((p): p is number => typeof p === 'number' && Number.isFinite(p))
@@ -467,6 +473,8 @@ export function normalizeDraft(value: unknown): SceneDraft {
       character_lora_scale: num(repaint.character_lora_scale, DEFAULT_CHARACTER_LORA_SCALE, 0, 1),
       upscale_method: pick(repaint.upscale_method, UPSCALE_METHODS, 'lanczos') },
     base: normalizeBase(raw.base),
+    face_detail: { enabled: bool(face.enabled, false), denoise: num(face.denoise, 0.4, 0.05, 1), steps: int(face.steps, 20, 1, 150),
+      threshold: num(face.threshold, 0.4, 0.05, 0.95) },
     keep_first_pass: bool(raw.keep_first_pass, false),
     seeds: { mode: pick(seeds.mode, ['random', 'fixed', 'increment'] as const, 'random'), value: seedValue === null ? null : Math.round(seedValue) },
     count: int(raw.count, 1, 1, 500),

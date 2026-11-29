@@ -156,7 +156,8 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   another server is trusted automatically, otherwise `needs_confirmation` until the same
   fingerprint is sent back. Probe `/root/comfyui-nai` first and pin it as install dir when
   ComfyUI is there. Provisioning uses the `custom-image` profile (NoobAI v1.1, openpose
-  ControlNet, ComfyUI-ppm, Impact Pack) plus library LoRAs named by presets + style LoRA
+  ControlNet, `ultralytics/bbox/face_yolov8m.pt`, ComfyUI-ppm, Impact Pack + Subpack) plus
+  library LoRAs named by presets + style LoRA
   (missing library entries are logged and skipped). `NODE` treats an existing non-empty
   node directory as installed (installs publish by atomic rename).
 
@@ -203,7 +204,21 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 - Web: 「送去 ComfyUI 角色重绘」 in the generation viewers calls
   `ComfyStore.repaintFrom` → `SceneStore.useBase` (applied after the server draft loads):
   canvas = image size, one figure per NovelAI character sorted by x, equal strips,
-  joints cleared, cross-negatives on, presets kept by position.
+  joints cleared, cross-negatives on, presets kept by position, face detail switched on
+  the first time a base is applied.
+- `ComfyScene.face_detail = {enabled (False), denoise 0.05..1 (0.4), steps (20), threshold
+  0.05..0.95 (0.4)}`, both scene kinds, after the final VAEDecode "8":
+  UltralyticsDetectorProvider "300" (`bbox/face_yolov8m.pt`, Impact Subpack) →
+  BboxDetectorSEGS "301" on the decoded image; faces are taken by left edge
+  (`ImpactSEGSOrderedFilter` x1 ascending, one per rank) and paired with figures sorted by
+  region centre; rank r uses filter 3000+10r+1, texts +2/+3, `DetailerForEach` +4 chained
+  image to image (single figure: no filter, every face). Model = the figure's own
+  character LoRA (base scenes reuse 1001+i; skeleton scenes add model-only 3000+10i+5 on
+  the style model, no NegPiP/coupling); text = `figure_detail_texts` (trigger, style
+  trigger, quality, figure prompt, scene prompt / negative + cross-negatives). Seeds
+  `face_seed(seed, r) = repaint_seed(seed, 10 + r)`, re-derived by `reseed_repaint`.
+  Requirement checks read `model_name` choices for `NAMED_MODEL_LOADERS`
+  (UpscaleModelLoader, UltralyticsDetectorProvider). Verified on the 4090 2026-11-28/29.
 
 ## LoRA training (schema 24, 2026-11-27)
 

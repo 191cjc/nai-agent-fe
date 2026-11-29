@@ -461,3 +461,22 @@ def test_backup_includes_comfy_metadata_but_no_image_bytes(
                       "comfy_runs": 1, "comfy_run_items": 1, "comfy_images": 1}
     assert blobs == 0
     assert b"\x89PNG" not in snapshot.read_bytes()
+
+
+def test_check_requirements_reports_a_missing_face_detector_model() -> None:
+    from novelai_api.comfy.runs import check_requirements
+
+    class Session:
+        async def comfy_http(self, method, path, **_kwargs):
+            class_type = path.rsplit("/", 1)[1]
+            choices = {"UltralyticsDetectorProvider": ["bbox/hand_yolov8s.pt"]}
+            body = {class_type: {"input": {"required": {
+                "model_name": [choices[class_type]]}}}} if class_type in choices else {}
+            return HttpResult(200, "application/json", json.dumps(body).encode())
+
+    graph = {"300": {"class_type": "UltralyticsDetectorProvider",
+                     "inputs": {"model_name": "bbox/face_yolov8m.pt"}},
+             "301": {"class_type": "BboxDetectorSEGS", "inputs": {"bbox_detector": ["300", 0]}}}
+    result = asyncio.run(check_requirements(Session(), graph))
+    assert result.missing_models == ["模型 bbox/face_yolov8m.pt"]
+    assert result.missing_nodes == ["节点 BboxDetectorSEGS"]

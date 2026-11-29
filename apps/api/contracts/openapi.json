@@ -1750,7 +1750,8 @@
               "clip_vision",
               "unet",
               "diffusion_models",
-              "text_encoders"
+              "text_encoders",
+              "ultralytics/bbox"
             ],
             "title": "Folder",
             "type": "string"
@@ -3069,6 +3070,9 @@
             "title": "Cross Negatives",
             "type": "boolean"
           },
+          "face_detail": {
+            "$ref": "#/components/schemas/ComfySceneFaceDetail"
+          },
           "figures": {
             "items": {
               "$ref": "#/components/schemas/ComfySceneFigure"
@@ -3393,6 +3397,40 @@
           "updated_at"
         ],
         "title": "ComfySceneDraftView",
+        "type": "object"
+      },
+      "ComfySceneFaceDetail": {
+        "additionalProperties": false,
+        "description": "Re-draw each detected face with its figure's character LoRA (Impact FaceDetailer).",
+        "properties": {
+          "denoise": {
+            "default": 0.4,
+            "maximum": 1.0,
+            "minimum": 0.05,
+            "title": "Denoise",
+            "type": "number"
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "steps": {
+            "default": 20,
+            "maximum": 150.0,
+            "minimum": 1.0,
+            "title": "Steps",
+            "type": "integer"
+          },
+          "threshold": {
+            "default": 0.4,
+            "maximum": 0.95,
+            "minimum": 0.05,
+            "title": "Threshold",
+            "type": "number"
+          }
+        },
+        "title": "ComfySceneFaceDetail",
         "type": "object"
       },
       "ComfySceneFigure": {

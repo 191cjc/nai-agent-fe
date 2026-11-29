@@ -22,7 +22,7 @@ export interface ComfyServerInput {
 }
 
 export const MODEL_FOLDERS = ['checkpoints', 'loras', 'vae', 'embeddings', 'upscale_models', 'controlnet', 'clip',
-  'clip_vision', 'unet', 'diffusion_models', 'text_encoders'] as const
+  'clip_vision', 'unet', 'diffusion_models', 'text_encoders', 'ultralytics/bbox'] as const
 
 export interface ComfyModelFile { folder: typeof MODEL_FOLDERS[number]; file_name: string; source: string; sha256: string | null; size: number | null }
 export interface ComfyCustomNode { name: string; git_url: string; ref: string | null }

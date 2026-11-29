@@ -289,3 +289,17 @@ test('withBase sizes the canvas to the image and splits figures left to right', 
   assert.deepEqual(restored.base, based.base)
   assert.equal(normalizeDraft({ ...toScene(based), base: { generation_id: 'not-a-uuid' } }).base, null)
 })
+
+test('face detail defaults off, turns on with a NovelAI base and survives normalization', () => {
+  const draft = defaultDraft()
+  assert.equal(draft.face_detail.enabled, false)
+  const based = withBase(draft, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 0 }, 1216, 832, [0.3, 0.7])
+  assert.equal(based.face_detail.enabled, true)
+  const kept = withBase({ ...based, face_detail: { ...based.face_detail, enabled: false } },
+    { generation_id: '00000000-0000-4000-8000-0000000000bb', image_index: 0 }, 1216, 832, [0.5])
+  assert.equal(kept.face_detail.enabled, false)
+  assert.deepEqual(normalizeDraft({ face_detail: { enabled: true, denoise: 9, steps: 'x' } }).face_detail,
+    { enabled: true, denoise: 1, steps: 20, threshold: 0.4 })
+  assert.deepEqual(normalizeDraft({}).face_detail, { enabled: false, denoise: 0.4, steps: 20, threshold: 0.4 })
+  assert.equal(toScene(based).face_detail.enabled, true)
+})

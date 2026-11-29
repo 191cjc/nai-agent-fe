@@ -85,6 +85,11 @@ REPAINT_LORA_BASE = 1601  # T4 repaint character LoRA of figure i (0-based): 160
 R_NEGPIP, R_TEXT, R_NEGATIVE, R_BASE_MASK, R_COUPLE = "110", "111", "112", "113", "114"
 CN_LOADER, POSE_IMAGE, CN_APPLY = "140", "141", "142"
 BASE_IMAGE, BASE_ENCODE = "20", "21"
+# Face detailer: detector 300, SEGS 301; the i-th face from the left (0-based) uses
+# 3000 + 10 * i + 1 (filter), +2/+3 (texts), +4 (detailer); skeleton scenes add figure i's
+# own character LoRA as 3000 + 10 * i + 5.
+FACE_DETECTOR, FACE_SEGS, FACE_BASE = "300", "301", 3000
+FACE_MODEL = "bbox/face_yolov8m.pt"
 
 
 class SceneError(ValueError):
@@ -267,6 +272,16 @@ class ComfySceneBase(BaseModel):
     upscale_denoise: float = Field(0.4, ge=0.05, le=1)
 
 
+class ComfySceneFaceDetail(BaseModel):
+    """Re-draw each detected face with its figure's character LoRA (Impact FaceDetailer)."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    denoise: float = Field(0.4, ge=0.05, le=1)
+    steps: int = Field(20, ge=1, le=150)
+    threshold: float = Field(0.4, ge=0.05, le=0.95)
+
+
 class ComfySceneSeeds(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["random", "fixed", "increment"] = "random"
@@ -291,6 +306,7 @@ class ComfyScene(BaseModel):
     cross_negatives: bool = False
     repaint: ComfySceneRepaint = Field(default_factory=ComfySceneRepaint)
     base: ComfySceneBase | None = None  # set = repaint this NovelAI image instead of drawing
+    face_detail: ComfySceneFaceDetail = Field(default_factory=ComfySceneFaceDetail)
     keep_first_pass: bool = False
     seeds: ComfySceneSeeds = Field(default_factory=ComfySceneSeeds)
     count: int = Field(1, ge=1, le=500)
@@ -595,13 +611,70 @@ def repaint_seed(seed: int, number: int) -> int:
     return (seed + number + 1) % (SEED_MAX + 1)
 
 
+def face_seed(seed: int, index: int) -> int:
+    return repaint_seed(seed, 10 + index)
+
+
 def reseed_repaint(graph: dict[str, Any], seed: int) -> None:
-    """Re-derive the repaint pass seeds of a compiled graph for one item's seed."""
+    """Re-derive the repaint pass and face detailer seeds of a graph for one item's seed."""
     for number in range(6):
         node = graph.get(str(REPAINT_SAMPLER_BASE + number))
         if node is None or node.get("class_type") not in ("KSampler", "RegionalSampler"):
             break
         node["inputs"]["seed"] = repaint_seed(seed, number)
+    for index in range(MAX_FIGURES):
+        node = graph.get(str(FACE_BASE + 10 * index + 4))
+        if node is None or node.get("class_type") != "DetailerForEach":
+            break
+        node["inputs"]["seed"] = face_seed(seed, index)
+
+
+def figure_detail_texts(scene: ComfyScene, presets: dict[str, CharacterPreset],
+                        index: int) -> tuple[str, str]:
+    """One figure's own prompt (img2img / face detailer): LoRA trigger first."""
+    figure = scene.figures[index]
+    preset = _preset_for(figure, presets)
+    trigger = preset.trigger if preset is not None and preset.lora_name else ""
+    base = ", ".join(split_tags(scene.base_prompt.replace(_POSITIONS, "")))
+    positive = _join(trigger, scene.style.trigger, scene.quality, figure.prompt, base)
+    negative = _join(scene.negative, *figure_negatives(scene, presets, index))
+    return positive, negative
+
+
+def face_detail(graph: _Graph, scene: ComfyScene, seed: int, image: list, clip: list,
+                vae: list, figures: list[tuple[list, str, str]],
+                regions: list[ComfySceneRegion | None]) -> list:
+    """Detect faces once, then re-draw them left to right with the matching figure.
+
+    ``figures`` holds (model, positive, negative) per figure; faces are sorted by their
+    left edge and paired with the figures sorted by region centre. A single figure
+    re-draws every detected face.
+    """
+    settings = scene.face_detail
+    graph.add(FACE_DETECTOR, "UltralyticsDetectorProvider", "人脸检测", model_name=FACE_MODEL)
+    segs = graph.add(FACE_SEGS, "BboxDetectorSEGS", bbox_detector=[FACE_DETECTOR, 0],
+                     image=image, threshold=_round(settings.threshold), dilation=10,
+                     crop_factor=3.0, drop_size=10, labels="all")
+    order = sorted(range(len(figures)),
+                   key=lambda i: (regions[i].x + regions[i].w / 2) if regions[i] else 0.5)
+    for rank, index in enumerate(order):
+        figure_model, positive, negative = figures[index]
+        b = FACE_BASE + 10 * rank
+        figure_segs = segs
+        if len(figures) > 1:
+            figure_segs = graph.add(str(b + 1), "ImpactSEGSOrderedFilter", segs=segs,
+                                    target="x1", order=False, take_start=rank, take_count=1)
+        image = graph.add(
+            str(b + 4), "DetailerForEach", f"脸部细化 {index + 1}", image=image,
+            segs=figure_segs, model=figure_model, clip=clip, vae=vae, guide_size=512,
+            guide_size_for=True, max_size=1024, seed=face_seed(seed, rank),
+            steps=settings.steps, cfg=_round(scene.sampler.cfg),
+            sampler_name=scene.sampler.name, scheduler=scene.sampler.scheduler,
+            positive=_text(graph, str(b + 2), clip, positive),
+            negative=_text(graph, str(b + 3), clip, negative),
+            denoise=_round(settings.denoise), feather=5, noise_mask=True, force_inpaint=True,
+            wildcard="", cycle=1)
+    return image
 
 
 def base_regions(figures: list[ComfySceneFigure]) -> list[ComfySceneRegion]:
@@ -646,17 +719,14 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
     def figure_parts(index: int) -> tuple[list, str, str]:
         figure, preset = figures[index], resolved[index]
         figure_model = model
-        trigger = ""
         if preset is not None and preset.lora_name:
             strength = figure.lora_strength if figure.lora_strength is not None \
                 else preset.strength
             figure_model = graph.add(str(1001 + index), "LoraLoaderModelOnly",
                                      lora_name=preset.lora_name,
                                      strength_model=_round(strength), model=model)
-            trigger = preset.trigger
             loras.append(preset.lora_name)
-        positive = _join(trigger, scene.style.trigger, scene.quality, figure.prompt, base)
-        negative = _join(scene.negative, *figure_negatives(scene, presets, index))
+        positive, negative = figure_detail_texts(scene, presets, index)
         return figure_model, positive, negative
 
     def regional(node_id: str, samples: list, denoise: float, node_seed: int,
@@ -714,8 +784,10 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
         upscaled = graph.add(ENCODE, "VAEEncode", pixels=[UPSCALE, 0], vae=vae)
         samples = regional(str(REPAINT_SAMPLER_BASE), upscaled, scene.base.upscale_denoise,
                            repaint_seed(seed, 0), "u")
-    graph.add(DECODE, "VAEDecode", samples=samples, vae=vae)
-    graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=[DECODE, 0])
+    final = graph.add(DECODE, "VAEDecode", samples=samples, vae=vae)
+    if scene.face_detail.enabled:
+        final = face_detail(graph, scene, seed, final, clip, vae, parts, regions)
+    graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=final)
     return CompiledScene(graph=graph.nodes, pose_png=None, pose_sha256=None,
                          outputs={SAVE: "final"}, seed_node=FIRST_SAMPLER,
                          loras=list(dict.fromkeys(loras)), warnings=warnings,
@@ -881,8 +953,25 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
                                steps=scene.repaint.steps, denoise=denoise, model=r_model,
                                positive=r_positive, negative=r_negative, latent=samples)
         final_samples = samples
-    graph.add(DECODE, "VAEDecode", samples=final_samples, vae=vae)
-    graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=[DECODE, 0])
+    final = graph.add(DECODE, "VAEDecode", samples=final_samples, vae=vae)
+    if scene.face_detail.enabled:
+        # Each figure's own character LoRA on the style model (no NegPiP / coupling).
+        face_model = [STYLE, 0] if scene.style.lora else [CKPT, 0]
+        face_clip = [STYLE, 1] if scene.style.lora else [CKPT, 1]
+        detail_figures = []
+        for index, figure in enumerate(figures):
+            preset, figure_model = resolved[index], face_model
+            if preset is not None and preset.lora_name:
+                strength = figure.lora_strength if figure.lora_strength is not None \
+                    else preset.strength
+                figure_model = graph.add(str(FACE_BASE + 10 * index + 5), "LoraLoaderModelOnly",
+                                         lora_name=preset.lora_name,
+                                         strength_model=_round(strength), model=face_model)
+            detail_figures.append((figure_model, *figure_detail_texts(scene, presets, index)))
+        if detail_figures:
+            final = face_detail(graph, scene, seed, final, face_clip, vae, detail_figures,
+                                regions)
+    graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=final)
     loras = [name for name in [scene.style.lora, *(p.lora_name for _i, p, _s in lora_figures)]
              if name]
     return CompiledScene(graph=graph.nodes, pose_png=pose_png, pose_sha256=pose_sha,

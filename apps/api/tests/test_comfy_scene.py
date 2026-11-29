@@ -470,3 +470,71 @@ def test_novelai_base_single_figure_uses_plain_img2img_and_requires_the_image() 
     regional = {"88": {"class_type": "RegionalSampler", "inputs": {"seed": 0}}}
     reseed_repaint(regional, 10)
     assert regional["88"]["inputs"]["seed"] == repaint_seed(10, 0)
+
+
+def _base_duo(**face) -> ComfyScene:
+    return ComfyScene.model_validate({
+        "canvas": {"w": 1216, "h": 832}, "style": {"lora": "aoqistyle.safetensors"},
+        "base": {"generation_id": "00000000-0000-4000-8000-0000000000aa"},
+        "face_detail": {"enabled": True, **face},
+        "figures": [
+            {"joints": [None] * 18, "character_preset": HEILONG, "prompt": "1girl, smile",
+             "region": {"x": 0.5, "y": 0, "w": 0.5, "h": 1}},
+            {"joints": [None] * 18, "character_preset": BAILONG, "prompt": "1girl, wink",
+             "region": {"x": 0, "y": 0, "w": 0.5, "h": 1}}]})
+
+
+def test_face_detail_is_off_by_default_and_keeps_the_graph() -> None:
+    scene = _base_duo()
+    off = scene.model_copy(update={"face_detail": scene.face_detail.model_copy(
+        update={"enabled": False})})
+    graph = compile_scene(off, PRESETS, 5, "ab" * 32).graph
+    assert "300" not in graph and graph["9"]["inputs"]["images"] == ["8", 0]
+    assert ComfyScene().face_detail.enabled is False
+
+
+def test_face_detail_pairs_faces_left_to_right_with_figure_loras() -> None:
+    from novelai_api.comfy.scene import face_seed, reseed_repaint
+
+    compiled = compile_scene(_base_duo(denoise=0.35, threshold=0.5), PRESETS, 5, "ab" * 32)
+    graph = compiled.graph
+    assert graph["300"]["inputs"]["model_name"] == "bbox/face_yolov8m.pt"
+    assert graph["301"]["inputs"]["image"] == ["8", 0]
+    assert graph["301"]["inputs"]["threshold"] == 0.5
+    # Figure 2 owns the left half, so it takes the leftmost face (rank 0).
+    left, right = graph["3004"]["inputs"], graph["3014"]["inputs"]
+    assert graph["3001"]["inputs"]["take_start"] == 0
+    assert graph["3011"]["inputs"]["take_start"] == 1
+    assert left["model"] == ["1002", 0] and right["model"] == ["1001", 0]
+    assert PRESETS[BAILONG].trigger in graph["3002"]["inputs"]["text"]
+    assert "wink" in graph["3002"]["inputs"]["text"]
+    assert PRESETS[HEILONG].trigger in graph["3012"]["inputs"]["text"]
+    assert left["image"] == ["8", 0] and right["image"] == ["3004", 0]
+    assert graph["9"]["inputs"]["images"] == ["3014", 0]
+    assert left["denoise"] == 0.35 and left["seed"] == face_seed(5, 0)
+    reseed_repaint(graph, 77)
+    assert graph["3004"]["inputs"]["seed"] == face_seed(77, 0)
+    assert graph["3014"]["inputs"]["seed"] == face_seed(77, 1)
+    assert graph["88"]["inputs"]["seed"] == repaint_seed(77, 0)
+
+
+def test_face_detail_on_skeleton_scenes_uses_each_figure_lora() -> None:
+    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG],
+                            face_detail={"enabled": True})
+    graph = compile_scene(scene, PRESETS, SEED).graph
+    order = sorted(range(2), key=lambda i: scene.figures[i].region.x)
+    for rank, index in enumerate(order):
+        detailer = graph[str(3004 + 10 * rank)]["inputs"]
+        lora = graph[str(3005 + 10 * index)]["inputs"]
+        assert detailer["model"] == [str(3005 + 10 * index), 0]
+        assert lora["model"] == ["11", 0]
+        assert lora["lora_name"] == PRESETS[(HEILONG, BAILONG)[index]].lora_name
+    assert graph["301"]["inputs"]["image"] == ["8", 0]
+    assert graph["9"]["inputs"]["images"] == ["3014", 0]
+    # A single figure re-draws every detected face without a filter.
+    single = ComfyScene.model_validate({"figures": [{"joints": [None] * 18,
+                                                     "character_preset": MIYA}],
+                                        "face_detail": {"enabled": True}})
+    single_graph = compile_scene(single, PRESETS, 1).graph
+    assert "3001" not in single_graph
+    assert single_graph["3004"]["inputs"]["segs"] == ["301", 0]

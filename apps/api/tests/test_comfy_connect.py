@@ -206,7 +206,8 @@ def test_connect_confirms_unknown_key_detects_custom_image_and_provisions(
         assert steps == [
             ("base", "https://github.com/Comfy-Org/ComfyUI.git"),
             ("node", "ComfyUI-ppm"), ("node", "ComfyUI-Impact-Pack"),
-            ("model", "checkpoints"), ("model", "controlnet"),
+            ("node", "ComfyUI-Impact-Subpack"),
+            ("model", "checkpoints"), ("model", "controlnet"), ("model", "ultralytics/bbox"),
             ("lora_check", "aoqiheilong_v2.safetensors"),
             ("lora_finalize", "aoqiheilong_v2.safetensors"),
             ("lora_check", "aoqistyle.safetensors"), ("lora_finalize", "aoqistyle.safetensors"),

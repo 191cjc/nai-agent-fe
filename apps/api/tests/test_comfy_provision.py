@@ -127,7 +127,9 @@ def test_profile_validation_presets_and_url_resolution(database: Database) -> No
             "noobai-eps-1.1", "noobai-eps-vpred", "noobai-multi", "custom-image"]
         custom = presets[3]["definition"]
         assert [n["name"] for n in custom["custom_nodes"]] == [
-            "ComfyUI-ppm", "ComfyUI-Impact-Pack"]
+            "ComfyUI-ppm", "ComfyUI-Impact-Pack", "ComfyUI-Impact-Subpack"]
+        assert custom["models"][-1]["folder"] == "ultralytics/bbox"
+        assert custom["models"][-1]["file_name"] == "face_yolov8m.pt"
         multi = presets[2]["definition"]
         assert [n["name"] for n in multi["custom_nodes"]] == ["ComfyUI-ppm"]
         assert {m["folder"] for m in multi["models"]} == {"checkpoints", "controlnet"}

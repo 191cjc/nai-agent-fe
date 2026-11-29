@@ -29,6 +29,7 @@ from .servers import ComfyFailure, ServerStore, remote_failure
 from .ssh import RemoteConnector, RemoteError
 from .templates import (
     MODEL_INPUTS,
+    NAMED_MODEL_LOADERS,
     SEED_MAX,
     ComfyBinding,
     ComfyBoundValue,
@@ -1064,7 +1065,7 @@ async def check_requirements(session, rendered: dict[str, Any]) -> ComfyRequirem
         inputs = definition.get("input") or {}
         for name, value in node["inputs"].items():
             if name not in MODEL_INPUTS and not (
-                    name == "model_name" and node["class_type"] == "UpscaleModelLoader"):
+                    name == "model_name" and node["class_type"] in NAMED_MODEL_LOADERS):
                 continue
             spec = (inputs.get("required") or {}).get(name) or (inputs.get("optional") or {}).get(
                 name)

@@ -18,7 +18,7 @@ DEFAULT_TORCH_INDEX = "https://download.pytorch.org/whl/cu128"
 DEFAULT_HF_ENDPOINT = "https://hf-mirror.com"
 MODEL_FOLDERS = (
     "checkpoints", "loras", "vae", "embeddings", "upscale_models", "controlnet", "clip",
-    "clip_vision", "unet", "diffusion_models", "text_encoders",
+    "clip_vision", "unet", "diffusion_models", "text_encoders", "ultralytics/bbox",
 )
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
@@ -252,11 +252,22 @@ PPM_NODE = ComfyCustomNode(
 IMPACT_NODE = ComfyCustomNode(
     name="ComfyUI-Impact-Pack", git_url="https://github.com/ltdrdata/ComfyUI-Impact-Pack",
 )
+# UltralyticsDetectorProvider (face detailer) lives in the Subpack; needs ultralytics.
+IMPACT_SUBPACK_NODE = ComfyCustomNode(
+    name="ComfyUI-Impact-Subpack", git_url="https://github.com/ltdrdata/ComfyUI-Impact-Subpack",
+)
+FACE_YOLO = ComfyModelFile(
+    folder="ultralytics/bbox", file_name="face_yolov8m.pt",
+    source="hf:Bingsu/adetailer/face_yolov8m.pt",
+    sha256="717923c19b3f4bbf5250b728f1fa6b2cb72a33aed1d236ea9caf0e21ad943e5f",
+    size=52026019,
+)
 CUSTOM_IMAGE_DIR = "/root/comfyui-nai"
 # The operator's rental image (ComfyUI under /root/comfyui-nai): every step only
 # verifies what is already there and fills in anything missing.
-CUSTOM_IMAGE = ComfyProfileDefinition(models=[NOOBAI_EPS, NOOB_OPENPOSE],
-                                      custom_nodes=[PPM_NODE, IMPACT_NODE])
+CUSTOM_IMAGE = ComfyProfileDefinition(models=[NOOBAI_EPS, NOOB_OPENPOSE, FACE_YOLO],
+                                      custom_nodes=[PPM_NODE, IMPACT_NODE,
+                                                    IMPACT_SUBPACK_NODE])
 PRESETS = (
     ComfyProfilePreset(
         key="noobai-eps-1.1", name="NoobAI-XL eps v1.1",
@@ -283,7 +294,8 @@ PRESETS = (
         key="custom-image", name="自定义镜像（场景编辑器）",
         description=(
             "一键连接使用：校验 /root/comfyui-nai 中的 NoobAI v1.1、openpose ControlNet、"
-            "ComfyUI-ppm 与 Impact Pack，缺什么补什么，并上传角色预设引用的 LoRA"
+            "人脸检测模型、ComfyUI-ppm 与 Impact Pack/Subpack，缺什么补什么，"
+            "并上传角色预设引用的 LoRA"
         ),
         definition=CUSTOM_IMAGE,
     ),

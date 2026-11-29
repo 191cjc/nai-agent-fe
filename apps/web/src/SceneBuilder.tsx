@@ -284,6 +284,18 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
       </div>
       <label className="field"><span>底模</span><input value={d.sampler.checkpoint} maxLength={200} onChange={event => { const value = event.target.value.trim(); set(draft => { draft.sampler.checkpoint = value }, 'checkpoint') }} /></label>
     </details>
+    <section className="scene-section" aria-label="脸部细化">
+      <h3>脸部细化</h3>
+      <Check label="检测每张脸，用对应人物的角色 LoRA 和提示词重画（改善多人图眼睛模糊）" checked={d.face_detail.enabled} onChange={value => set(draft => { draft.face_detail.enabled = value })} />
+      {d.face_detail.enabled && <>
+        <div className="scene-grid2">
+          <NumberField label="细化强度" value={d.face_detail.denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { draft.face_detail.denoise = value ?? 0.4 }, 'face-denoise')} />
+          <NumberField label="细化步数" value={d.face_detail.steps} min={1} max={150} integer onChange={value => set(draft => { draft.face_detail.steps = value ?? 20 }, 'face-steps')} />
+          <NumberField label="检测阈值" value={d.face_detail.threshold} min={0.05} max={0.95} step={0.05} onChange={value => set(draft => { draft.face_detail.threshold = value ?? 0.4 }, 'face-threshold')} />
+        </div>
+        <p className="subtle">脸按从左到右的顺序对应人物区域（中心从左到右）；漏检或多出背景人脸时可能配错，可调检测阈值。需要服务器装有 Impact Subpack 和 face_yolov8m 人脸模型（自定义镜像一键连接会自动补齐）。</p>
+      </>}
+    </section>
     {!base && <section className="scene-section" aria-label="修复">
       <h3>修复</h3>
       <label className="field"><span>修复方式</span><select value={repaint.mode} onChange={event => { const value = event.target.value as typeof repaint.mode; set(draft => { draft.repaint.mode = value }) }}>
