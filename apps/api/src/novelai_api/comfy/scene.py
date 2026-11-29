@@ -90,6 +90,9 @@ BASE_IMAGE, BASE_ENCODE = "20", "21"
 # own character LoRA as 3000 + 10 * i + 5.
 FACE_DETECTOR, FACE_SEGS, FACE_BASE = "300", "301", 3000
 FACE_MODEL = "bbox/face_yolov8m.pt"
+# Inpaint composite: empty canvas mask 4000, scaled base 4001; repainted figure i (0-based
+# among the ticked ones) uses 4010 + 10 * i (+0 box, +1 feather, +2 placed mask, +3 paste).
+INPAINT_ZERO, INPAINT_BASE_SCALE, INPAINT_BASE = "4000", "4001", 4010
 
 
 class SceneError(ValueError):
@@ -226,6 +229,7 @@ class ComfySceneFigure(BaseModel):
     lora_strength: float | None = Field(None, ge=-4, le=4)  # null = preset default
     prompt: str = Field("", max_length=MAX_TEXT)
     extra_negative: str = Field("", max_length=MAX_TEXT)
+    repaint: bool = True  # inpaint bases: false = keep this figure exactly as in the base
 
     @field_validator("joints")
     @classmethod
@@ -261,11 +265,14 @@ class ComfySceneRepaint(BaseModel):
 
 
 class ComfySceneBase(BaseModel):
-    """A stored NovelAI result used as the img2img base (the NovelAI-base workflow)."""
+    """The img2img base: a stored NovelAI result or a ComfyUI gallery image (refining)."""
 
     model_config = ConfigDict(extra="forbid")
-    generation_id: uuid.UUID
+    generation_id: uuid.UUID | None = None
     image_index: int = Field(0, ge=0, le=7)
+    # Refining: a ComfyUI gallery image of this owner; source_run_id only links back to it.
+    comfy_image_id: uuid.UUID | None = None
+    source_run_id: uuid.UUID | None = None
     denoise: float = Field(0.65, ge=0.05, le=1)
     # 1 = no second pass; otherwise upscale by this factor and repaint at upscale_denoise
     upscale: float = Field(1.5, ge=1, le=2)
@@ -273,6 +280,16 @@ class ComfySceneBase(BaseModel):
     # faces = re-split the figure regions between the faces detected on the base image
     # (left to right) when their count matches; position = keep the regions as sent.
     regions: Literal["faces", "position"] = "faces"
+    # Inpaint: only figures with ``repaint`` are redrawn, inside their region boxes; the
+    # result is composited back onto the base so everything outside stays identical.
+    inpaint: bool = False
+    feather: float = Field(0.03, ge=0, le=0.2)  # mask edge, fraction of the shorter side
+
+    @model_validator(mode="after")
+    def _one_source(self) -> ComfySceneBase:
+        if (self.generation_id is None) == (self.comfy_image_id is None):
+            raise ValueError("Base needs exactly one of generation_id or comfy_image_id")
+        return self
 
 
 NOVELAI_BASE_MODELS = ("nai-diffusion-5-full", "nai-diffusion-5-curated",
@@ -685,31 +702,100 @@ def face_detail(graph: _Graph, scene: ComfyScene, seed: int, image: list, clip: 
     left edge and paired with the figures sorted by region centre. A single figure
     re-draws every detected face.
     """
-    settings = scene.face_detail
-    graph.add(FACE_DETECTOR, "UltralyticsDetectorProvider", "人脸检测", model_name=FACE_MODEL)
-    segs = graph.add(FACE_SEGS, "BboxDetectorSEGS", bbox_detector=[FACE_DETECTOR, 0],
-                     image=image, threshold=_round(settings.threshold), dilation=10,
-                     crop_factor=3.0, drop_size=10, labels="all")
+    segs = _face_segs(graph, scene, image)
     order = sorted(range(len(figures)),
                    key=lambda i: (regions[i].x + regions[i].w / 2) if regions[i] else 0.5)
     for rank, index in enumerate(order):
-        figure_model, positive, negative = figures[index]
         b = FACE_BASE + 10 * rank
         figure_segs = segs
         if len(figures) > 1:
             figure_segs = graph.add(str(b + 1), "ImpactSEGSOrderedFilter", segs=segs,
                                     target="x1", order=False, take_start=rank, take_count=1)
-        image = graph.add(
-            str(b + 4), "DetailerForEach", f"脸部细化 {index + 1}", image=image,
-            segs=figure_segs, model=figure_model, clip=clip, vae=vae, guide_size=512,
-            guide_size_for=True, max_size=1024, seed=face_seed(seed, rank),
-            steps=settings.steps, cfg=_round(scene.sampler.cfg),
-            sampler_name=scene.sampler.name, scheduler=scene.sampler.scheduler,
-            positive=_text(graph, str(b + 2), clip, positive),
-            negative=_text(graph, str(b + 3), clip, negative),
-            denoise=_round(settings.denoise), feather=5, noise_mask=True, force_inpaint=True,
-            wildcard="", cycle=1)
+        image = _detailer(graph, scene, seed, rank, f"脸部细化 {index + 1}", image,
+                          figure_segs, clip, vae, figures[index])
     return image
+
+
+def _face_segs(graph: _Graph, scene: ComfyScene, image: list) -> list:
+    graph.add(FACE_DETECTOR, "UltralyticsDetectorProvider", "人脸检测", model_name=FACE_MODEL)
+    return graph.add(FACE_SEGS, "BboxDetectorSEGS", bbox_detector=[FACE_DETECTOR, 0],
+                     image=image, threshold=_round(scene.face_detail.threshold), dilation=10,
+                     crop_factor=3.0, drop_size=10, labels="all")
+
+
+def _detailer(graph: _Graph, scene: ComfyScene, seed: int, rank: int, title: str,
+              image: list, segs: list, clip: list, vae: list,
+              part: tuple[list, str, str]) -> list:
+    """Face detailer ``rank`` (node 3000 + 10 * rank + 4; texts +2/+3)."""
+    settings = scene.face_detail
+    figure_model, positive, negative = part
+    b = FACE_BASE + 10 * rank
+    return graph.add(
+        str(b + 4), "DetailerForEach", title, image=image,
+        segs=segs, model=figure_model, clip=clip, vae=vae, guide_size=512,
+        guide_size_for=True, max_size=1024, seed=face_seed(seed, rank),
+        steps=settings.steps, cfg=_round(scene.sampler.cfg),
+        sampler_name=scene.sampler.name, scheduler=scene.sampler.scheduler,
+        positive=_text(graph, str(b + 2), clip, positive),
+        negative=_text(graph, str(b + 3), clip, negative),
+        denoise=_round(settings.denoise), feather=5, noise_mask=True, force_inpaint=True,
+        wildcard="", cycle=1)
+
+
+def box_mask_pixels(canvas: ComfySceneCanvas, region: ComfySceneRegion,
+                    feather: float) -> tuple[int, int, int, int, tuple[int, int, int, int]]:
+    """Pixel box (x, y, w, h) of a region and its feather (left, top, right, bottom).
+
+    Edges on the canvas border are not feathered so the mask reaches the image edge.
+    """
+    width, height = canvas.w, canvas.h
+    x = min(width - 1, max(0, round(region.x * width)))
+    y = min(height - 1, max(0, round(region.y * height)))
+    w = max(1, min(width - x, round(region.w * width)))
+    h = max(1, min(height - y, round(region.h * height)))
+    size = min(round(feather * min(width, height)), w // 2, h // 2)
+    edges = (size if x > 0 else 0, size if y > 0 else 0,
+             size if x + w < width else 0, size if y + h < height else 0)
+    return x, y, w, h, edges
+
+
+def inpaint_composite(graph: _Graph, scene: ComfyScene, seed: int, base_image: list,
+                      repainted: list, clip: list, vae: list,
+                      parts: list[tuple[list, str, str]],
+                      regions: list[ComfySceneRegion]) -> list:
+    """Paste each repainted figure back onto the base through its feathered box mask.
+
+    With face detail, every detected face is re-drawn once per repainted figure with that
+    figure's LoRA; only the faces inside its own box survive the composite, so faces of
+    figures that are kept (or of other figures) never change.
+    """
+    assert scene.base is not None
+    canvas = scene.canvas
+    destination = base_image
+    if scene.base.upscale > 1:
+        destination = graph.add(INPAINT_BASE_SCALE, "ImageScaleBy", "原图放大（贴回用）",
+                                image=base_image, upscale_method=scene.repaint.upscale_method,
+                                scale_by=_round(scene.base.upscale))
+    segs = _face_segs(graph, scene, repainted) if scene.face_detail.enabled else None
+    zero = graph.add(INPAINT_ZERO, "SolidMask", value=0.0, width=canvas.w, height=canvas.h)
+    for rank, (part, region) in enumerate(zip(parts, regions, strict=True)):
+        source = repainted
+        if segs is not None:
+            source = _detailer(graph, scene, seed, rank, f"脸部细化 {rank + 1}", repainted,
+                               segs, clip, vae, part)
+        x, y, w, h, edges = box_mask_pixels(canvas, region, scene.base.feather)
+        b = INPAINT_BASE + 10 * rank
+        mask = graph.add(str(b), "SolidMask", value=1.0, width=w, height=h)
+        if any(edges):
+            left, top, right, bottom = edges
+            mask = graph.add(str(b + 1), "FeatherMask", mask=mask, left=left, top=top,
+                             right=right, bottom=bottom)
+        mask = graph.add(str(b + 2), "MaskComposite", f"区域 {rank + 1}", destination=zero,
+                         source=mask, x=x, y=y, operation="add")
+        destination = graph.add(str(b + 3), "ImageCompositeMasked", f"贴回区域 {rank + 1}",
+                                destination=destination, source=source, x=0, y=0,
+                                resize_source=False, mask=mask)
+    return destination
 
 
 def base_regions(figures: list[ComfySceneFigure]) -> list[ComfySceneRegion]:
@@ -728,7 +814,7 @@ def face_regions(scene: ComfyScene, faces: list[tuple[float, float, float, float
     sent and explains why.
     """
     count = len(scene.figures)
-    if scene.base is None or scene.base.regions != "faces" or count < 2:
+    if scene.base is None or scene.base.regions != "faces" or scene.base.inpaint or count < 2:
         return scene, None
     if faces is None:
         return scene, "人脸检测不可用，按 NovelAI 人物位置划分重绘区域"
@@ -772,6 +858,13 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
     if not figures:
         raise SceneError("comfy_scene_figures_required", "Add at least one figure")
     resolved = [_preset_for(figure, presets) for figure in figures]
+    inpaint = scene.base.inpaint
+    active = [index for index, figure in enumerate(figures) if figure.repaint or not inpaint]
+    if not active:
+        raise SceneError("comfy_scene_inpaint_figures", "Tick at least one figure to repaint")
+    if inpaint and any(figures[index].region is None for index in active):
+        raise SceneError("comfy_scene_inpaint_region",
+                         "Each repainted figure needs its own region box")
     graph.add(CKPT, "CheckpointLoaderSimple", "底模", ckpt_name=scene.sampler.checkpoint)
     model, clip, vae = [CKPT, 0], [CKPT, 1], [CKPT, 2]
     if scene.style.lora:
@@ -779,7 +872,8 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
                   strength_model=_round(scene.style.strength),
                   strength_clip=_round(scene.style.strength), model=model, clip=clip)
         model, clip = [STYLE, 0], [STYLE, 1]
-    image = graph.add(BASE_IMAGE, "LoadImage", "NovelAI 底图",
+    image = graph.add(BASE_IMAGE, "LoadImage",
+                      "NovelAI 底图" if scene.base.comfy_image_id is None else "精修底图",
                       image=f"base-{base_sha256}.png")
     latent = graph.add(BASE_ENCODE, "VAEEncode", pixels=image, vae=vae)
     base = ", ".join(split_tags(scene.base_prompt.replace(_POSITIONS, "")))
@@ -803,7 +897,7 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
 
     def regional(node_id: str, samples: list, denoise: float, node_seed: int,
                  suffix: str) -> list:
-        if len(figures) == 1:
+        if len(parts) == 1:
             figure_model, positive, negative = parts[0]
             return graph.add(node_id, "KSampler", seed=node_seed, steps=scene.sampler.steps,
                              cfg=_round(scene.sampler.cfg), sampler_name=sampler,
@@ -845,8 +939,9 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
                          additional_mode="ratio between", additional_sampler="AUTO",
                          additional_sigma_ratio=0.3)
 
-    regions = base_regions(figures)
-    parts = [figure_parts(index) for index in range(len(figures))]
+    every_region = base_regions(figures)
+    regions = [every_region[index] for index in active]
+    parts = [figure_parts(index) for index in active]
     samples = regional(FIRST_SAMPLER, latent, scene.base.denoise, seed, "")
     if scene.base.upscale > 1:
         decoded = graph.add(FIRST_DECODE, "VAEDecode", samples=samples, vae=vae)
@@ -857,7 +952,9 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
         samples = regional(str(REPAINT_SAMPLER_BASE), upscaled, scene.base.upscale_denoise,
                            repaint_seed(seed, 0), "u")
     final = graph.add(DECODE, "VAEDecode", samples=samples, vae=vae)
-    if scene.face_detail.enabled:
+    if inpaint:
+        final = inpaint_composite(graph, scene, seed, image, final, clip, vae, parts, regions)
+    elif scene.face_detail.enabled:
         final = face_detail(graph, scene, seed, final, clip, vae, parts, regions)
     graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=final)
     return CompiledScene(graph=graph.nodes, pose_png=None, pose_sha256=None,

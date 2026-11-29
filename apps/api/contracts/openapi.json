@@ -3288,8 +3288,20 @@
       },
       "ComfySceneBase": {
         "additionalProperties": false,
-        "description": "A stored NovelAI result used as the img2img base (the NovelAI-base workflow).",
+        "description": "The img2img base: a stored NovelAI result or a ComfyUI gallery image (refining).",
         "properties": {
+          "comfy_image_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comfy Image Id"
+          },
           "denoise": {
             "default": 0.65,
             "maximum": 1.0,
@@ -3297,10 +3309,24 @@
             "title": "Denoise",
             "type": "number"
           },
+          "feather": {
+            "default": 0.03,
+            "maximum": 0.2,
+            "minimum": 0.0,
+            "title": "Feather",
+            "type": "number"
+          },
           "generation_id": {
-            "format": "uuid",
-            "title": "Generation Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Id"
           },
           "image_index": {
             "default": 0,
@@ -3308,6 +3334,11 @@
             "minimum": 0.0,
             "title": "Image Index",
             "type": "integer"
+          },
+          "inpaint": {
+            "default": false,
+            "title": "Inpaint",
+            "type": "boolean"
           },
           "regions": {
             "default": "faces",
@@ -3317,6 +3348,18 @@
             ],
             "title": "Regions",
             "type": "string"
+          },
+          "source_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Id"
           },
           "upscale": {
             "default": 1.5,
@@ -3333,9 +3376,6 @@
             "type": "number"
           }
         },
-        "required": [
-          "generation_id"
-        ],
         "title": "ComfySceneBase",
         "type": "object"
       },
@@ -3678,6 +3718,11 @@
                 "type": "null"
               }
             ]
+          },
+          "repaint": {
+            "default": true,
+            "title": "Repaint",
+            "type": "boolean"
           }
         },
         "required": [

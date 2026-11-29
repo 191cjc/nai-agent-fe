@@ -1,7 +1,7 @@
 import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import { observer } from 'mobx-react-lite'
 import {
-  LIMBS, figureRegion, jointColor, limbColor, limbPolygon, lineWidthPx,
+  LIMBS, baseImagePath, figureRegion, jointColor, limbColor, limbPolygon, lineWidthPx,
   type Joint, type Point, type Region, type SceneDraft,
 } from './scene-geometry'
 import { webPath } from './api'
@@ -111,7 +111,7 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
       onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={() => { if (drag.current) { drag.current = null; scene.endGesture() } }}
       onPointerDown={event => { if (event.target === event.currentTarget || (event.target as Element).classList.contains('scene-background')) scene.select(null) }}>
       <rect className="scene-background" width={w} height={h} fill="#000" />
-      {scene.draft.base && <image className="scene-background" href={webPath(`/api/generation-results/${scene.draft.base.generation_id}/images/${scene.draft.base.image_index}`)}
+      {scene.draft.base && <image className="scene-background" href={webPath(baseImagePath(scene.draft.base))}
         width={w} height={h} preserveAspectRatio="none" />}
       {figures.map(figure => <g key={figure.id} opacity={(scene.draft.base ? 0.3 : 1) * (selected && selected.id !== figure.id ? 0.75 : 1)}>
         <PoseShapes joints={figure.joints} w={w} h={h} stroke={stroke}

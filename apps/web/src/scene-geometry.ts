@@ -14,11 +14,28 @@ export interface SceneFigure {
   lora_strength: number | null
   prompt: string
   extra_negative: string
+  /** Inpaint bases only: false = keep this figure exactly as in the base (absent = true). */
+  repaint?: boolean
 }
 
 export type RepaintMode = 't4' | 'regional' | 'off'
-/** A stored NovelAI result repainted with character LoRAs instead of drawing from the skeleton. */
-export interface SceneBase { generation_id: string; image_index: number; denoise: number; upscale: number; upscale_denoise: number; regions: 'faces' | 'position' }
+/**
+ * The img2img base: a stored NovelAI result (`generation_id`) or a ComfyUI gallery image
+ * (`comfy_image_id`, refining; `source_run_id` links back to its run). `inpaint` = only the
+ * ticked figures are redrawn inside their boxes, everything else stays as in the base.
+ */
+export interface SceneBase {
+  generation_id: string | null; image_index: number; denoise: number; upscale: number; upscale_denoise: number; regions: 'faces' | 'position'
+  comfy_image_id?: string | null; source_run_id?: string | null; inpaint?: boolean; feather?: number
+}
+export const DEFAULT_REFINE_DENOISE = 0.45
+export const DEFAULT_FEATHER = 0.03
+/** API path of a base image (full size or thumbnail), relative to the web base path. */
+export function baseImagePath(base: SceneBase, thumbnail = false): string {
+  const path = base.comfy_image_id ? `/api/comfy/images/${base.comfy_image_id}`
+    : `/api/generation-results/${base.generation_id}/images/${base.image_index}`
+  return thumbnail ? `${path}/thumbnail` : path
+}
 export const DEFAULT_BASE_DENOISE = 0.65
 /** Re-draw each detected face with its figure's character LoRA (left-to-right pairing). */
 export interface SceneFaceDetail { enabled: boolean; denoise: number; steps: number; threshold: number }
@@ -408,14 +425,30 @@ export function withBase(draft: SceneDraft, base: Pick<SceneBase, 'generation_id
   }
 }
 
+/**
+ * Refine a ComfyUI gallery image: canvas = image size, the scene's figures keep their
+ * presets/prompts/LoRA strengths and get explicit boxes (from the skeleton or equal strips),
+ * every figure is ticked for an inpaint repaint at a lower strength without a new upscale.
+ */
+export function withComfyBase(draft: SceneDraft, image: { id: string; width: number; height: number }, sourceRunId: string | null): SceneDraft {
+  const strips = stripRegions(Math.max(1, draft.figures.length))
+  const figures = draft.figures.map((figure, index) => ({ ...figure, region: figureRegion(figure) ?? strips[index], repaint: true }))
+  return {
+    ...draft, canvas: { ...draft.canvas, w: canvasSize(image.width), h: canvasSize(image.height) }, figures, novelai: null,
+    sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
+    base: { generation_id: null, image_index: 0, comfy_image_id: image.id, source_run_id: sourceRunId, denoise: DEFAULT_REFINE_DENOISE,
+      upscale: 1, upscale_denoise: draft.base?.upscale_denoise ?? 0.4, regions: 'position', inpaint: true, feather: DEFAULT_FEATHER },
+  }
+}
+
 /** The API scene (extra browser fields removed). */
 export function toScene(draft: SceneDraft): Scene {
   const copy = JSON.parse(JSON.stringify(draft)) as SceneDraft
   return {
     ...copy,
     seeds: { mode: copy.seeds.mode, value: copy.seeds.mode === 'random' ? null : copy.seeds.value },
-    figures: copy.figures.map(({ joints, region, character_preset, lora_strength, prompt, action, extra_negative }) =>
-      ({ joints, region, character_preset, lora_strength, prompt: joinPrompt(prompt, action), extra_negative })),
+    figures: copy.figures.map(({ joints, region, character_preset, lora_strength, prompt, action, extra_negative, repaint }) =>
+      ({ joints, region, character_preset, lora_strength, prompt: joinPrompt(prompt, action), extra_negative, ...(repaint === false ? { repaint } : {}) })),
   }
 }
 
@@ -434,11 +467,18 @@ const nullableNum = (value: unknown, low: number, high: number) =>
 export const canvasSize = (value: number) => clamp(Math.round(value / 8) * 8, 256, 4096)
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const uuidOrNull = (value: unknown) => typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : null
 function normalizeBase(value: unknown): SceneBase | null {
   const raw = obj(value)
-  if (typeof raw.generation_id !== 'string' || !UUID.test(raw.generation_id)) return null
-  return { generation_id: raw.generation_id.toLowerCase(), image_index: int(raw.image_index, 0, 0, 7), denoise: num(raw.denoise, DEFAULT_BASE_DENOISE, 0.05, 1),
-    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, 0.4, 0.05, 1), regions: pick(raw.regions, ['faces', 'position'] as const, 'faces') }
+  const generation = uuidOrNull(raw.generation_id), comfy = uuidOrNull(raw.comfy_image_id)
+  if (!generation === !comfy) return null
+  const common = { image_index: int(raw.image_index, 0, 0, 7), denoise: num(raw.denoise, comfy ? DEFAULT_REFINE_DENOISE : DEFAULT_BASE_DENOISE, 0.05, 1),
+    upscale: num(raw.upscale, comfy ? 1 : 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, 0.4, 0.05, 1), regions: pick(raw.regions, ['faces', 'position'] as const, 'faces'),
+    // Optional fields stay absent unless set, so older drafts keep their exact shape.
+    ...(typeof raw.inpaint === 'boolean' ? { inpaint: raw.inpaint } : {}),
+    ...(typeof raw.feather === 'number' ? { feather: num(raw.feather, DEFAULT_FEATHER, 0, 0.2) } : {}) }
+  return comfy ? { generation_id: null, comfy_image_id: comfy, source_run_id: uuidOrNull(raw.source_run_id), ...common }
+    : { generation_id: generation, ...common }
 }
 
 function normalizeNovelAi(value: unknown): SceneNovelAi | null {
@@ -487,6 +527,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
       character_preset: typeof figure.character_preset === 'string' && figure.character_preset ? figure.character_preset : null,
       lora_strength: nullableNum(figure.lora_strength, -4, 4),
       prompt: stripAction(str(figure.prompt, ''), str(figure.action, '', 2000)), extra_negative: str(figure.extra_negative, ''),
+      ...(figure.repaint === false ? { repaint: false } : {}),
     }
   }) : base.figures
   const seedValue = nullableNum(seeds.value, 0, Number.MAX_SAFE_INTEGER)

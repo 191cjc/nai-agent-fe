@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { ComfyCharacterPreset, ComfyPosePreset, ComfyPosePresetInput, ComfyRunDetail, ComfySceneDraft, ComfySceneDraftSave } from './comfy-api'
-import { JOINTS, defaultNovelAi, standingJoints, type Scene } from './scene-geometry.ts'
+import { JOINTS, defaultNovelAi, standingJoints, toScene, type Scene } from './scene-geometry.ts'
 import { DRAFT_KEY, SceneStore, type SceneClient } from './scene-store.ts'
 
 const character = (id: string, name: string, lora: string | null, positive: string): ComfyCharacterPreset => ({
@@ -510,4 +510,21 @@ test('full-auto NovelAI scenes are submitted as a chain, not a scene run', async
   assert.equal(store.autos[0].id, 'id-1')
   assert.match(store.notice, /NovelAI 正在生成 2 张底图/)
   store.reset()
+})
+
+test('refining a gallery image is undoable and inpaint boxes every figure', () => {
+  const { store } = makeStore()
+  store.addFigure()
+  const frozen = toScene(store.draft)
+  store.refineImage(frozen, { id: '00000000-0000-4000-8000-0000000000cc', width: 1824, height: 1248 }, null)
+  assert.equal(store.draft.base?.comfy_image_id, '00000000-0000-4000-8000-0000000000cc')
+  assert.equal(store.draft.base?.inpaint, true)
+  assert.equal(store.draft.canvas.w, 1824)
+  assert.ok(store.draft.figures.every(figure => figure.region !== null))
+  store.setInpaint(false)
+  store.update(draft => { draft.figures[1].region = null })
+  store.setInpaint(true)
+  assert.ok(store.draft.figures[1].region !== null)
+  for (let step = 0; step < 4; step++) store.undo()
+  assert.equal(store.draft.base, null)
 })

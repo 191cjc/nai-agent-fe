@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
-import { Download, Plus, Type, RefreshCw, Server, Square, Trash2, X } from 'lucide-react'
+import { Download, Plus, Type, RefreshCw, Server, Square, Trash2, Wand2, X } from 'lucide-react'
 import {
   MODEL_FOLDERS, failureText,
   TRAINING_ACTIVE, type ComfyCustomNode, type ComfyImage, type ComfyLora, type ComfyTrainingStatus, type ComfyLoraKind, type ComfyLoraLabels, type ComfyModelFile, type ComfyProfile,
@@ -117,8 +117,10 @@ const SceneSummary = observer(({ store, scene }: { store: ComfyStore; scene: Rec
     <SkeletonPreview className="scene-summary-thumb" scene={draft} />
     <div>
       <p className="subtle">{draft.canvas.w}×{draft.canvas.h} · {draft.figures.length} 人 · {repaint}{draft.style.lora ? ` · 画风 ${draft.style.lora} ${draft.style.strength}` : ''}</p>
+      {draft.base?.comfy_image_id && <p className="subtle">精修{draft.base.inpaint ? '（只重绘勾选人物）' : ''} · 强度 {draft.base.denoise}
+        {draft.base.source_run_id && <> · <button className="text-action" type="button" onClick={() => void store.openRun(draft.base?.source_run_id ?? '').catch(() => undefined)}>查看上一版</button></>}</p>}
       {draft.base_prompt && <p className="comfy-prompt">{draft.base_prompt}</p>}
-      {draft.figures.map((figure, index) => <p key={figure.id} className="comfy-prompt"><strong>人物 {index + 1}{figure.character_preset ? ` · ${store.scene.character(figure.character_preset)?.name ?? '角色预设'}` : ''}：</strong>{figure.prompt}</p>)}
+      {draft.figures.map((figure, index) => <p key={figure.id} className="comfy-prompt"><strong>人物 {index + 1}{figure.character_preset ? ` · ${store.scene.character(figure.character_preset)?.name ?? '角色预设'}` : ''}{draft.base?.inpaint && figure.repaint === false ? '（保持原样）' : ''}：</strong>{figure.prompt}</p>)}
     </div>
   </div>
 })
@@ -134,6 +136,8 @@ const ImageViewer = observer(({ store, run, image, onClose }: { store: ComfyStor
   return <div className="comfy-viewer" role="dialog" aria-label="查看图片" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
     <div className="comfy-viewer-bar"><span>#{image.ordinal}{image.role === 'first_pass' ? ' · 第一遍' : ''} · {image.width}×{image.height} · 种子 {item?.seed ?? '—'}</span>
       {url && <a className="text-action" href={url} download={`${baseName}.${extension}`}><Download size={14} aria-hidden="true" /> 下载原图</a>}
+      {run.source_kind === 'scene' && run.scene && <button className="text-action" type="button" title="用这张图做底图，只重绘勾选的人物（框外保持原样）"
+        onClick={() => { store.refineImage(run, image); onClose() }}><Wand2 size={14} aria-hidden="true" /> 精修</button>}
       <button className="text-action" type="button" disabled={!url} onClick={() => setLettering(true)}><Type size={14} aria-hidden="true" /> 镶字</button>
       <button className="text-action danger" type="button" onClick={() => { if (window.confirm('删除这张图片？')) { void store.deleteImage(run.id, image.id); onClose() } }}><Trash2 size={14} aria-hidden="true" /> 删除</button>
       <button className="icon-button" type="button" aria-label="关闭" autoFocus onClick={onClose}><X size={18} aria-hidden="true" /></button></div>

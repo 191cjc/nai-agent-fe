@@ -680,11 +680,21 @@ class RunService:
         return await asyncio.to_thread(self.store.get, user_id, run_id)
 
     def _base_image(self, user_id: str, scene: ComfyScene) -> tuple[bytes, str] | None:
-        """Metadata-free copy of the owner's NovelAI base image; checks it fits the canvas."""
+        """Metadata-free copy of the owner's base image (NovelAI result or ComfyUI gallery
+        image); checks it fits the canvas."""
         if scene.base is None:
             return None
-        data = self._base_reader(user_id, str(scene.base.generation_id),
-                                 scene.base.image_index) if self._base_reader else None
+        data: bytes | None = None
+        if scene.base.comfy_image_id is not None:
+            try:
+                row = self.store.image(user_id, str(scene.base.comfy_image_id))
+            except ComfyFailure:
+                row = None
+            if row is not None:
+                data = self.images.read(row["run_id"], row["file_name"])
+        elif self._base_reader:
+            data = self._base_reader(user_id, str(scene.base.generation_id),
+                                     scene.base.image_index)
         if data is None:
             raise ComfyFailure(404, "comfy_scene_base_unavailable",
                                "The base image is unavailable")
@@ -732,7 +742,7 @@ class RunService:
         notes: list[str] = []
         scene = payload.scene
         if base is not None and scene.base is not None and scene.base.regions == "faces" \
-                and len(scene.figures) > 1:
+                and not scene.base.inpaint and len(scene.figures) > 1:
             faces = await self._detect_faces(user_id, str(payload.server_id), base[0])
             scene, note = face_regions(scene, faces)
             payload = payload.model_copy(update={"scene": scene})

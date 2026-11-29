@@ -539,3 +539,69 @@ def test_novelai_base_scene_uploads_base_and_repaints_regionally(
                              json={**payload, "id": str(uuid.uuid4())})
         assert "数量不符" in single.json()["notes"][0]
         assert [figure["region"] for figure in single.json()["scene"]["figures"]] == [None, None]
+
+
+def test_refine_a_gallery_image_repaints_only_ticked_figures(
+    database: Database, private_key: Path, monkeypatch,  # noqa: F811
+) -> None:
+    import test_comfy_runs
+
+    original_png = test_comfy_runs.png
+    # Gallery outputs at the canvas size so they can be refined.
+    monkeypatch.setattr(test_comfy_runs, "png", lambda color, size=(512, 768):
+                        original_png(color, (512, 768)))
+    comfy = SceneComfy()
+    comfy.classes |= IMPACT | {"SolidMask", "FeatherMask", "MaskComposite",
+                               "ImageCompositeMasked"}
+    connector = SceneConnector(comfy)
+    generation_id = str(uuid.uuid4())
+
+    with make_client(database, connector) as client:
+        client.app.state.comfy_runs._base_reader = lambda *_: original_png("red", (512, 768))
+        login(client, database, "alice")
+        server_id = ready_server(client, database, connector, private_key)
+        presets = {p["name"]: p for p in client.get("/api/comfy/character-presets").json()[
+            "items"]}
+        scene = duo_scene(presets, canvas={"w": 512, "h": 768},
+                          base={"generation_id": generation_id, "upscale": 1,
+                                "regions": "position"})
+        first = client.post("/api/comfy/scene-runs", headers=ORIGIN, json={
+            "id": str(uuid.uuid4()), "server_id": server_id, "name": "v1", "scene": scene})
+        assert first.status_code == 202, first.text
+        source = wait_run(client, first.json()["id"])
+        image = source["items"][0]["images"][0]
+        stored = client.get(f"/api/comfy/images/{image['id']}").content
+
+        refine = {**scene, "base": {"comfy_image_id": image["id"], "source_run_id": source["id"],
+                                    "upscale": 1, "denoise": 0.45, "inpaint": True}}
+        refine["figures"] = [{**scene["figures"][0], "repaint": False},
+                             {**scene["figures"][1], "region": {"x": 0.5, "y": 0.25,
+                                                                "w": 0.5, "h": 0.5}}]
+        comfy.uploads.clear()
+        created = client.post("/api/comfy/scene-runs", headers=ORIGIN, json={
+            "id": str(uuid.uuid4()), "server_id": server_id, "name": "v2", "scene": refine})
+        assert created.status_code == 202, created.text
+        run = wait_run(client, created.json()["id"])
+        assert run["status"] == "completed", run
+        assert run["scene"]["base"]["source_run_id"] == source["id"]
+        assert comfy.uploads[0][1] == stored  # the gallery PNG is the new base
+        prompt = comfy.submitted[-1][1]
+        assert prompt["20"]["_meta"]["title"] == "精修底图"
+        assert "1001" not in prompt and prompt["1002"]["class_type"] == "LoraLoaderModelOnly"
+        assert prompt["3"]["class_type"] == "KSampler"  # one ticked figure: plain img2img
+        assert prompt["3"]["inputs"]["denoise"] == 0.45
+        placed = prompt["4012"]["inputs"]
+        assert (placed["x"], placed["y"], placed["operation"]) == (256, 192, "add")
+        assert prompt["4013"]["inputs"]["destination"] == ["20", 0]
+        assert prompt["9"]["inputs"]["images"] == ["4013", 0]
+        assert not any("脸" in note for note in run["notes"])  # no face re-splitting
+
+    # Another owner cannot refine alice's image.
+    with make_client(database, connector) as client:
+        login(client, database, "bob")
+        other = ready_server(client, database, connector, private_key)
+        stolen = client.post("/api/comfy/scene-runs", headers=ORIGIN, json={
+            "id": str(uuid.uuid4()), "server_id": other, "name": "x",
+            "scene": {**refine, "figures": [{**refine["figures"][1], "character_preset": None}]}})
+        assert stolen.status_code == 404
+        assert stolen.json()["code"] == "comfy_scene_base_unavailable"

@@ -3,7 +3,7 @@ import type { GenerationView, WorkspaceApi } from './api'
 import {
   ComfyApi, comfyErrorText,
   TRAINING_ACTIVE, type ComfyKey, type ComfyLora, type ComfyLoraLabels, type ComfyPreset, type ComfyTraining, type ComfyProfile, type ComfyProfileDefinition,
-  type ComfyProvisionJob, type ComfyRun, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
+  type ComfyImage, type ComfyProvisionJob, type ComfyRun, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
 } from './comfy-api'
 import { SceneStore, type DraftStorage } from './scene-store'
 import { isSavedCommand, localServerStorage, rememberedServerId, saveServerId, sshCommand, type ServerStorage } from './comfy-server-memory.ts'
@@ -342,6 +342,15 @@ export class ComfyStore {
     this.scene.openScene(run.scene)
     if (run.server_id && this.readyServers.some(server => server.id === run.server_id)) this.pickServer(run.server_id)
     this.notice = '已在编辑器中打开该场景（可撤销）。'
+  }
+
+  /** 精修: open a gallery image in the builder as the base of an inpaint refine. */
+  refineImage(run: ComfyRunDetail, image: ComfyImage): void {
+    if (!run.scene) { this.error = '这条记录没有保存场景，不能精修。'; return }
+    this.setTab('scene')
+    this.scene.refineImage(run.scene, image, run.id)
+    if (run.server_id && this.readyServers.some(server => server.id === run.server_id)) this.pickServer(run.server_id)
+    this.notice = '已载入这张图作为精修底图：只重绘勾选的人物，框外保持原样。调整框、角色强度或特征后点「开始作图」。'
   }
 
   // Gallery ----------------------------------------------------------------------------

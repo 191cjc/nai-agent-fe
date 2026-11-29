@@ -555,3 +555,63 @@ def test_face_regions_split_between_faces_and_fall_back() -> None:
     assert same is scene and "数量不符" in why
     kept = scene.model_copy(update={"base": scene.base.model_copy(update={"regions": "position"})})
     assert face_regions(kept, [(1, 1, 2, 2)]) == (kept, None)
+
+
+def _inpaint_duo(**base) -> ComfyScene:
+    from novelai_api.comfy.scene import ComfySceneRegion
+
+    scene = _base_duo(enabled=True)
+    figures = [scene.figures[0].model_copy(update={"repaint": False}),
+               scene.figures[1].model_copy(update={"region": ComfySceneRegion(
+                   x=0, y=0.25, w=0.5, h=0.5)})]
+    return scene.model_copy(update={"figures": figures, "base": scene.base.model_copy(
+        update={"inpaint": True, "upscale": 1, **base})})
+
+
+def test_inpaint_repaints_only_ticked_figures_and_pastes_through_feathered_boxes() -> None:
+    from novelai_api.comfy.scene import ComfySceneRegion, box_mask_pixels
+
+    graph = compile_scene(_inpaint_duo(), PRESETS, 5, "ab" * 32).graph
+    assert "1001" not in graph and graph["3"]["inputs"]["model"] == ["1002", 0]
+    assert graph["4000"]["inputs"] == {"value": 0.0, "width": 1216, "height": 832}
+    assert graph["4010"]["inputs"] == {"value": 1.0, "width": 608, "height": 416}
+    # The box touches the left border: no feather there.
+    feather = round(0.03 * 832)
+    assert graph["4011"]["inputs"] == {"mask": ["4010", 0], "left": 0, "top": feather,
+                                       "right": feather, "bottom": feather}
+    assert graph["4012"]["inputs"]["x"] == 0 and graph["4012"]["inputs"]["y"] == 208
+    paste = graph["4013"]["inputs"]
+    # Face detail ran on every face with figure 2's LoRA, before the paste.
+    assert paste["source"] == ["3004", 0] and paste["destination"] == ["20", 0]
+    assert graph["3004"]["inputs"]["segs"] == ["301", 0]
+    assert graph["3004"]["inputs"]["model"] == ["1002", 0]
+    assert "3001" not in graph and "3014" not in graph
+    assert graph["9"]["inputs"]["images"] == ["4013", 0]
+    # Upscaled refines paste onto the base scaled the same way.
+    scaled = compile_scene(_inpaint_duo(upscale=1.5), PRESETS, 5, "ab" * 32).graph
+    assert scaled["4001"]["inputs"]["image"] == ["20", 0]
+    assert scaled["4013"]["inputs"]["destination"] == ["4001", 0]
+    full = ComfySceneCanvas(w=1216, h=832)
+    assert box_mask_pixels(full, ComfySceneRegion(x=0, y=0, w=1, h=1), 0.05) == (
+        0, 0, 1216, 832, (0, 0, 0, 0))
+
+
+def test_inpaint_needs_a_ticked_figure_with_a_box_and_one_base_source() -> None:
+    scene = _inpaint_duo()
+    none = scene.model_copy(update={"figures": [figure.model_copy(update={"repaint": False})
+                                                for figure in scene.figures]})
+    with pytest.raises(SceneError) as error:
+        compile_scene(none, PRESETS, 5, "ab" * 32)
+    assert error.value.code == "comfy_scene_inpaint_figures"
+    boxless = scene.model_copy(update={"figures": [
+        scene.figures[0], scene.figures[1].model_copy(update={"region": None})]})
+    with pytest.raises(SceneError) as error:
+        compile_scene(boxless, PRESETS, 5, "ab" * 32)
+    assert error.value.code == "comfy_scene_inpaint_region"
+    # repaint=false is ignored without inpaint: every figure repaints as before.
+    whole = scene.model_copy(update={"base": scene.base.model_copy(update={"inpaint": False})})
+    assert "1001" in compile_scene(whole, PRESETS, 5, "ab" * 32).graph
+    for base in ({}, {"generation_id": "00000000-0000-4000-8000-0000000000aa",
+                      "comfy_image_id": "00000000-0000-4000-8000-0000000000bb"}):
+        with pytest.raises(ValidationError):
+            ComfyScene.model_validate({"base": base})

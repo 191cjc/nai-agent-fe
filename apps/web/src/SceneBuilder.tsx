@@ -6,7 +6,7 @@ import {
 import { webPath } from './api'
 import type { ComfyStore } from './comfy-store'
 import { ActiveRuns, ProvisionJobView } from './ComfyShared'
-import { CANVAS_PRESETS, JOINT_NAMES, MAX_FIGURES, NOVELAI_BASE_MODELS, UPSCALE_METHODS, canvasSize, defaultNovelAi, joinPrompt, splitActionTags, type DraftFigure, type SceneNovelAi } from './scene-geometry'
+import { CANVAS_PRESETS, DEFAULT_FEATHER, JOINT_NAMES, MAX_FIGURES, NOVELAI_BASE_MODELS, UPSCALE_METHODS, baseImagePath, canvasSize, defaultNovelAi, joinPrompt, splitActionTags, type DraftFigure, type SceneNovelAi } from './scene-geometry'
 import type { SceneStore } from './scene-store'
 import { CharacterPresetManager, PosePresetDrawer, loraLabel } from './ScenePresets'
 import { SkeletonEditor, figureColor } from './SkeletonEditor'
@@ -69,7 +69,7 @@ export const SceneTab = observer(({ store }: { store: ComfyStore }) => {
       {drawer === 'poses' && <PosePresetDrawer scene={scene} onClose={() => setDrawer(null)} />}
       {drawer === 'characters' && <CharacterPresetManager scene={scene} loras={store.loras} onClose={() => setDrawer(null)} />}
       <SkeletonEditor scene={scene} />
-      {scene.draft.base ? <p className="subtle">底图模式：背景是 NovelAI 原图（骨架已淡化）。选中人物，在左侧「区域框」选「手动」，然后拖动框或四角对准这个人，区域之间尽量不要重叠。手动框需要把右侧「重绘区域」设为「按 NovelAI 人物位置 / 手动框选」，选人脸自动划分时会被检测结果覆盖。</p> : <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物。「关节联动」开启时拖鼻子会带着双眼双耳一起移动，拖脖子带动整个头，拖肩/肘带动手臂，拖髋/膝带动腿；按住 Alt 只动单个关节，按住 Shift 绕上级关节转动（如歪头、抬手）。选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>}
+      {scene.draft.base ? <p className="subtle">底图模式：背景是底图原图（骨架已淡化）。选中人物，在左侧「区域框」选「手动」，然后拖动框或四角对准这个人，区域之间尽量不要重叠。手动框需要把右侧「重绘区域」设为「按 NovelAI 人物位置 / 手动框选」，选人脸自动划分时会被检测结果覆盖。</p> : <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物。「关节联动」开启时拖鼻子会带着双眼双耳一起移动，拖脖子带动整个头，拖肩/肘带动手臂，拖髋/膝带动腿；按住 Alt 只动单个关节，按住 Shift 绕上级关节转动（如歪头、抬手）。选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>}
       {!scene.draft.base && <PosePreview scene={scene} />}
     </div>
     <aside className="scene-column scene-right" aria-label="服务器与设置">
@@ -205,8 +205,10 @@ const FigurePanel = observer(({ scene, figure, index, onCharacters }: { scene: S
     <p className="subtle scene-final-prompt">最终提示词（触发词自动添加）：{joinPrompt(figure.prompt, figure.action)}</p>
     <label className="field comfy-text-field"><span>额外负向（NegPiP 负权重）</span>
       <textarea rows={2} maxLength={20000} value={figure.extra_negative} onChange={event => { const value = event.target.value; scene.updateFigure(figure.id, item => { item.extra_negative = value }, 'negative') }} /></label>
+    {scene.draft.base?.inpaint && <Check label="重绘这个人物（取消＝保持原样）" checked={figure.repaint !== false}
+      onChange={value => scene.updateFigure(figure.id, item => { item.repaint = value })} />}
     <fieldset className="scene-radio"><legend>区域框</legend>
-      <label><input type="radio" name={`region-${figure.id}`} checked={figure.region === null} onChange={() => scene.setRegionManual(figure.id, false)} /> 自动（随骨架）</label>
+      <label><input type="radio" name={`region-${figure.id}`} checked={figure.region === null} disabled={Boolean(scene.draft.base?.inpaint)} onChange={() => scene.setRegionManual(figure.id, false)} /> 自动（随骨架）</label>
       <label><input type="radio" name={`region-${figure.id}`} checked={figure.region !== null} onChange={() => scene.setRegionManual(figure.id, true)} /> 手动</label>
     </fieldset>
     <details className="scene-joints">
@@ -302,15 +304,20 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
   const repaint = d.repaint
   const base = d.base
   return <>
-    {base && <section className="scene-section scene-base" aria-label="NovelAI 底图">
-      <h3>NovelAI 底图</h3>
-      <img src={webPath(`/api/generation-results/${base.generation_id}/images/${base.image_index}/thumbnail`)} alt="NovelAI 底图" />
-      <p className="subtle">用这张图重绘：原图的场景提示词和人物提示词已带入，角色预设按特征自动匹配；每个人物只在自己的区域（按 NovelAI 人物位置从中间分开）用自己的角色 LoRA 和提示词重绘，再整体加画风。人物顺序 = 从左到右。</p>
+    {base && <section className="scene-section scene-base" aria-label={base.comfy_image_id ? '精修底图' : 'NovelAI 底图'}>
+      <h3>{base.comfy_image_id ? '精修底图' : 'NovelAI 底图'}</h3>
+      <img src={webPath(baseImagePath(base, true))} alt={base.comfy_image_id ? '精修底图' : 'NovelAI 底图'} />
+      {base.comfy_image_id
+        ? <p className="subtle">精修这张图：沿用原任务的人物、角色预设、LoRA 强度和提示词。勾选「只重绘勾选的人物」时，只在勾选人物的区域框里重绘，框外和未勾选的人物保持原样；在左侧选中人物可以取消勾选或调整框。</p>
+        : <p className="subtle">用这张图重绘：原图的场景提示词和人物提示词已带入，角色预设按特征自动匹配；每个人物只在自己的区域（按 NovelAI 人物位置从中间分开）用自己的角色 LoRA 和提示词重绘，再整体加画风。人物顺序 = 从左到右。</p>}
+      <Check label="只重绘勾选的人物（框外保持原图不变）" checked={Boolean(base.inpaint)} onChange={value => scene.setInpaint(value)} />
       <div className="scene-grid2">
         <NumberField label="重绘强度" value={base.denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.denoise = value ?? 0.65 }, 'base-denoise')} />
         <NumberField label="放大倍数（1＝不放大）" value={base.upscale} min={1} max={2} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.upscale = value ?? 1.5 }, 'base-upscale')} />
-        <label className="field"><span>重绘区域</span><select value={base.regions} onChange={event => { const value = event.target.value as typeof base.regions; set(draft => { if (draft.base) draft.base.regions = value }) }}>
-          <option value="faces">按检测到的人脸自动划分（推荐）</option><option value="position">按 NovelAI 人物位置 / 手动框选</option></select></label>
+        {base.inpaint
+          ? <NumberField label="框边缘羽化（占短边比例）" value={base.feather ?? DEFAULT_FEATHER} min={0} max={0.2} step={0.01} onChange={value => set(draft => { if (draft.base) draft.base.feather = value ?? DEFAULT_FEATHER }, 'base-feather')} />
+          : <label className="field"><span>重绘区域</span><select value={base.regions} onChange={event => { const value = event.target.value as typeof base.regions; set(draft => { if (draft.base) draft.base.regions = value }) }}>
+            <option value="faces">按检测到的人脸自动划分（推荐）</option><option value="position">按 NovelAI 人物位置 / 手动框选</option></select></label>}
         {base.upscale > 1 && <NumberField label="放大后重绘强度" value={base.upscale_denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.upscale_denoise = value ?? 0.4 }, 'base-upscale-denoise')} />}
       </div>
       <p className="subtle">重绘强度越低越像 NovelAI 原图，越高角色 LoRA 和画风越明显；放大后再重绘能让多人图的小脸和眼睛更清楚。</p>
