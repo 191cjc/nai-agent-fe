@@ -202,10 +202,14 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   ImageScaleBy "82" + VAEEncode "83" and a second regional pass "88" (suffix `u` on its
   nodes), reseeded like repaint passes. Verified on the AutoDL 4090 host 2026-11-28.
 - Web: 「送去 ComfyUI 角色重绘」 in the generation viewers calls
-  `ComfyStore.repaintFrom` → `SceneStore.useBase` (applied after the server draft loads):
-  canvas = image size, one figure per NovelAI character sorted by x, equal strips,
-  joints cleared, cross-negatives on, presets kept by position, face detail switched on
-  the first time a base is applied.
+  `ComfyStore.repaintFrom(job, index)` → `SceneStore.useBase` (loads presets, applied after
+  the server draft loads). `repaint-base.ts` `repaintSource`: scene prompt =
+  `positive_prompt`, figure prompts = character prompts (comments compiled when
+  `prompt_comments`), both via `novelaiToSd` (`w::tag::`, `{}`/`[]` → `(tag:w)`, negative
+  weights dropped); `matchPresets` assigns each preset once by share of its feature tags
+  (≥ 0.5, or its trigger present). `withBase`: canvas = image size, figures sorted by x,
+  regions = `midpointRegions` (split halfway between neighbouring centres, no overlap),
+  joints cleared, cross-negatives on, face detail switched on the first time.
 - `ComfyScene.face_detail = {enabled (False), denoise 0.05..1 (0.4), steps (20), threshold
   0.05..0.95 (0.4)}`, both scene kinds, after the final VAEDecode "8":
   UltralyticsDetectorProvider "300" (`bbox/face_yolov8m.pt`, Impact Subpack) →
