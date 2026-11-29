@@ -25,6 +25,11 @@ import { StylePresetBar } from './StylePresetBar'
 import type { NovelAiStyleSettings } from './comfy-api'
 
 
+const MODEL_LABELS: Record<typeof NATIVE_CHARACTER_MODELS[number], string> = {
+  'nai-diffusion-4-full': 'V4 Full', 'nai-diffusion-4-curated-preview': 'V4 Curated',
+  'nai-diffusion-4-5-full': 'V4.5 Full', 'nai-diffusion-4-5-curated': 'V4.5 Curated',
+  'nai-diffusion-5-full': 'V5 Full', 'nai-diffusion-5-curated': 'V5 Curated',
+}
 const clampNumber = (text: string, fallback: number, low: number, high: number) => {
   const value = Number(text)
   return Number.isFinite(value) && text.trim() !== '' ? Math.min(high, Math.max(low, value)) : fallback
@@ -221,8 +226,10 @@ function SidePanel({ id, title, hidden, onClose, children }: {
 
 const SettingsPanel = observer(({ store, hidden, onClose }: { store: AppStore; hidden: boolean; onClose: () => void }) => {
   const [manualSampler, setManualSampler] = useState(false)
+  const [manualModel, setManualModel] = useState(false)
   const generation = store.generation
   const draft = generation.draft
+  const showManualModel = manualModel || (draft.model !== '' && !(NATIVE_CHARACTER_MODELS as readonly string[]).includes(draft.model))
   const setNumeric = (name: keyof GenerationDraft, value: string) => generation.setField(name, value)
   const selectedResolution = RESOLUTION_PRESETS.find(preset => preset.width === draft.width && preset.height === draft.height)
   const selectedSampler = SAMPLER_PRESETS.find(preset => preset.id === draft.sampler)
@@ -231,10 +238,19 @@ const SettingsPanel = observer(({ store, hidden, onClose }: { store: AppStore; h
   return <SidePanel id="generation-settings" title="生成设置" hidden={hidden} onClose={onClose}>
       <section className="settings-section" aria-labelledby="model-settings-title">
         <h3 id="model-settings-title">模型与采样</h3>
-        <label className="field"><span>模型 ID <span className="required">*</span></span>
-          <input value={draft.model} maxLength={80} autoComplete="off" placeholder="输入模型 ID" list="native-character-models"
-            onChange={event => generation.setField('model', event.target.value)} /></label>
-        <datalist id="native-character-models">{NATIVE_CHARACTER_MODELS.map(model => <option key={model} value={model} />)}</datalist>
+        <label className="field"><span>模型 <span className="required">*</span></span>
+          <select value={showManualModel ? 'manual' : draft.model} onChange={event => {
+            const value = event.target.value
+            setManualModel(value === 'manual')
+            if (value !== 'manual') generation.setField('model', value)
+          }}>
+            <option value="" disabled>请选择模型</option>
+            {NATIVE_CHARACTER_MODELS.map(model => <option key={model} value={model}>{MODEL_LABELS[model]} · {model}</option>)}
+            <option value="manual">手动输入 ID</option>
+          </select></label>
+        {showManualModel && <label className="field"><span>手动模型 ID <span className="required">*</span></span>
+          <input value={draft.model} maxLength={80} autoComplete="off" placeholder="输入模型 ID"
+            onChange={event => { setManualModel(true); generation.setField('model', event.target.value) }} /></label>}
         <p className="prompt-hint">独立人物支持列表中的 V4 / V4.5 / V5 模型。</p>
         {draft.character_prompts.some(character => effectiveCharacterPrompt(character).trim()) && draft.model.trim() && !supportsNativeCharacters(draft.model)
           && <p className="model-hint" role="status">当前模型不支持独立人物，请选择列表中的模型。</p>}
