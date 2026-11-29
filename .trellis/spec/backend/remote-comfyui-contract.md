@@ -162,7 +162,11 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   node directory as installed (installs publish by atomic rename).
 
 - Web (`SceneBuilder.tsx`, `SkeletonEditor.tsx`, `ScenePresets.tsx`, `scene-store.ts`,
-  `scene-geometry.ts`): "场景" is the default ComfyUI tab. `scene-geometry.ts` mirrors
+  `scene-geometry.ts`): "场景" is the default ComfyUI tab. The scene-builder server
+  is remembered in `localStorage['comfy-scene-server']` (id only, `comfy-server-memory.ts`;
+  operator request 2026-11-29): reopening picks it while it is still `ready`, else the most
+  recently updated ready server, and prefills the connect box with that server's
+  `ssh [-p N] user@host` (a typed, unsaved command is never overwritten). `scene-geometry.ts` mirrors
   `LIMBS`/`COLORS`/`REGION_*`/line width and `auto_region` (Python `round` semantics);
   `src/test-fixtures/scene-parity.json` is generated from the Python functions (built-in
   poses + seeded random joints) and must be regenerated if those rules change. The draft

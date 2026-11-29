@@ -6,6 +6,7 @@ import {
   type ComfyProvisionJob, type ComfyRun, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
 } from './comfy-api'
 import { SceneStore, type DraftStorage } from './scene-store'
+import { isSavedCommand, localServerStorage, rememberedServerId, saveServerId, sshCommand, type ServerStorage } from './comfy-server-memory.ts'
 
 export type ComfyTab = 'scene' | 'gallery' | 'training' | 'servers' | 'profiles'
 const POLL_MS = 2000
@@ -43,11 +44,14 @@ export class ComfyStore {
   private timer: ReturnType<typeof setTimeout> | null = null
   private images = new Map<string, string>()
 
-  constructor(api: WorkspaceApi) {
+  private readonly storage: ServerStorage | null
+
+  constructor(api: WorkspaceApi, storage: ServerStorage | null = localServerStorage()) {
     this.client = new ComfyApi(api)
+    this.storage = storage
     this.scene = new SceneStore({ client: this.client, errorText: comfyErrorText, legacyStorage: localDraftStorage(), onRun: run => this.addRun(run) })
-    makeAutoObservable<ComfyStore, 'client' | 'epoch' | 'timer' | 'images'>(this,
-      { client: false, epoch: false, timer: false, images: false, scene: false }, { autoBind: true })
+    makeAutoObservable<ComfyStore, 'client' | 'epoch' | 'timer' | 'images' | 'storage'>(this,
+      { client: false, epoch: false, timer: false, images: false, scene: false, storage: false }, { autoBind: true })
   }
 
   get api(): ComfyApi { return this.client }
@@ -147,7 +151,8 @@ export class ComfyStore {
       if (epoch !== this.epoch) return
       runInAction(() => {
         this.loras = loras; this.keys = keys; this.servers = servers; this.profiles = profiles; this.presets = presets
-        if (!this.serverId || !servers.some(server => server.id === this.serverId)) this.serverId = servers.find(s => s.status === 'ready')?.id ?? ''
+        if (!this.serverId || !servers.some(server => server.id === this.serverId)) this.serverId = rememberedServerId(servers, this.storage)
+        this.restoreConnect()
       })
       await Promise.all([this.loadRuns(0, epoch), this.scene.loadPresets(), ...servers.map(server => this.loadProvision(server.id, epoch))])
     } catch (error) {
@@ -173,7 +178,7 @@ export class ComfyStore {
 
   async deleteServer(id: string): Promise<void> {
     const done = await this.guarded(async () => { await this.client.deleteServer(id); return true }, '服务器已删除。')
-    if (done) runInAction(() => { this.servers = this.servers.filter(server => server.id !== id); if (this.serverId === id) this.serverId = '' })
+    if (done) runInAction(() => { this.servers = this.servers.filter(server => server.id !== id); if (this.serverId === id) this.pickServer('') })
   }
 
   async scanHostKey(id: string): Promise<void> {
@@ -183,7 +188,7 @@ export class ComfyStore {
 
   async trustHostKey(id: string, fingerprint: string): Promise<void> {
     const server = await this.guarded(() => this.client.trustHostKey(id, fingerprint), '已信任主机密钥。')
-    if (server) runInAction(() => { this.replaceServer(server); if (!this.serverId) this.serverId = server.id })
+    if (server) runInAction(() => { this.replaceServer(server); if (!this.serverId) this.pickServer(server.id) })
   }
 
   async probe(id: string): Promise<void> {
@@ -211,7 +216,7 @@ export class ComfyStore {
       }
       this.connectConfirm = null
       if (result.job) this.provisionJobs[result.server.id] = result.job
-      if (result.server.status === 'ready') this.serverId = result.server.id
+      if (result.server.status === 'ready') this.pickServer(result.server.id)
       this.notice = `${result.auto_trusted ? '主机密钥与已信任的相同，已自动信任。' : '已连接。'}正在检查并补齐环境、启动 ComfyUI…`
     })
     this.schedule()
@@ -301,7 +306,27 @@ export class ComfyStore {
     return saved
   }
 
-  setServer(id: string): void { this.serverId = id }
+  setServer(id: string): void {
+    this.pickServer(id)
+    const server = this.servers.find(item => item.id === id)
+    // Show the picked server in the connect box unless a different command is being typed.
+    if (server && (!this.connectCommand.trim() || isSavedCommand(this.connectCommand, this.servers))) {
+      this.connectCommand = sshCommand(server); this.connectConfirm = null; this.connectServerId = server.id
+    }
+  }
+
+  private pickServer(id: string): void {
+    this.serverId = id
+    saveServerId(this.storage, id)
+  }
+
+  /** Prefill the connect box with the selected server so reopening needs no re-typing. */
+  private restoreConnect(): void {
+    const server = this.servers.find(item => item.id === this.serverId)
+    if (!server) return
+    if (!this.connectCommand.trim()) { this.connectCommand = sshCommand(server); this.connectConfirm = null }
+    if (!this.connectServerId) this.connectServerId = server.id
+  }
 
   addRun(run: ComfyRunDetail): void {
     this.runs = [run, ...this.runs.filter(item => item.id !== run.id)]
@@ -315,7 +340,7 @@ export class ComfyStore {
     // Tab first: a draft load it starts then sees the opened scene as a local edit.
     this.setTab('scene')
     this.scene.openScene(run.scene)
-    if (run.server_id && this.readyServers.some(server => server.id === run.server_id)) this.serverId = run.server_id
+    if (run.server_id && this.readyServers.some(server => server.id === run.server_id)) this.pickServer(run.server_id)
     this.notice = '已在编辑器中打开该场景（可撤销）。'
   }
 
