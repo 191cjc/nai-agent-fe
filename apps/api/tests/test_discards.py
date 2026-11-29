@@ -132,7 +132,8 @@ def test_migration_to_schema7_preserves_rows(tmp_path) -> None:
             connection.execute(f"DROP TABLE {scene_table}")
         connection.execute("DROP TABLE dataset_collection_members")
         connection.execute("DROP TABLE dataset_collections")
-        for comfy_table in ("comfy_trainings", "comfy_images", "comfy_run_items", "comfy_runs",
+        for comfy_table in (
+                "style_presets", "comfy_trainings", "comfy_images", "comfy_run_items", "comfy_runs",
                             "comfy_template_revisions", "comfy_templates", "comfy_provision_jobs",
                             "comfy_profiles", "comfy_servers"):
             connection.execute(f"DROP TABLE {comfy_table}")
@@ -149,7 +150,7 @@ def test_migration_to_schema7_preserves_rows(tmp_path) -> None:
         )
     upgraded.migrate()
     with sqlite3.connect(upgraded.path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 24
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 25
         assert connection.execute("SELECT COUNT(*) FROM generation_jobs").fetchone()[0] == 1
         assert connection.execute("SELECT COUNT(*) FROM discarded_images").fetchone()[0] == 0
     assert upgraded.check_ready()

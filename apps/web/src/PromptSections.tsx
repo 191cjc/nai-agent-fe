@@ -6,6 +6,7 @@ import type { AppStore, GenerationStore } from './store'
 import { MAX_CHARACTERS } from './store'
 import { CharacterPositions } from './CharacterPositions'
 import { PromptEditor } from './PromptEditor'
+import { ImportCharacterPreset } from './CharacterPresetImport'
 import { SectionAssistantButton, type OpenSectionAssistant } from './SectionAssistant'
 import {
   CHARACTER_SECTION_KEYS, SHARED_SECTION_KEYS, SECTION_LABELS, compatibleEntries, sectionAt, sectionReferenceKey,
@@ -13,7 +14,7 @@ import {
   type PromptSnapshotEntry, type PromptTextTarget, type SectionReference, type SnapshotImportMode,
 } from './prompt-sections'
 
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const closeRef = useRef(onClose)
   closeRef.current = onClose
@@ -243,8 +244,8 @@ const SectionEditor = observer(({ generation, reference, section, label, selecte
   </section>
 })
 
-function CharacterCard({ label, enabled, onToggle, onRemove, children }: {
-  label: string; enabled: boolean; onToggle: () => void; onRemove: () => void; children: ReactNode
+function CharacterCard({ label, enabled, onToggle, onPreset, onRemove, children }: {
+  label: string; enabled: boolean; onToggle: () => void; onPreset: () => void; onRemove: () => void; children: ReactNode
 }) {
   const [collapsed, setCollapsed] = useState(false)
   const bodyId = useId()
@@ -258,6 +259,7 @@ function CharacterCard({ label, enabled, onToggle, onRemove, children }: {
       {collapsed ? <ChevronRight size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
       {label}<span>{collapsed ? '展开' : '收起'}</span>
     </button></h4><div className="character-card-actions">
+      <button className="text-action" type="button" aria-label={`从角色预设填入${label}`} onClick={onPreset}>填入角色预设</button>
       <button className="text-action character-visibility-toggle" type="button" aria-pressed={!enabled}
         aria-label={`${enabled ? '隐藏' : '显示'}${label}`} onClick={onToggle}>{enabled ? '隐藏' : '显示'}</button>
       <button className="icon-button danger" type="button" aria-label={`移除${label}`} onClick={onRemove}>
@@ -273,7 +275,8 @@ export const PromptSectionsEditor = observer(({ store, assistantTarget, onAssist
   const generation = store.generation
   const draft = generation.draft
   const [selected, setSelected] = useState<SectionReference[]>([])
-  const [dialog, setDialog] = useState<{ mode: 'save'; entries: PromptSnapshotEntry[] } | { mode: 'import'; destination?: SectionReference } | null>(null)
+  const [dialog, setDialog] = useState<{ mode: 'save'; entries: PromptSnapshotEntry[] } | { mode: 'import'; destination?: SectionReference }
+    | { mode: 'preset'; characterId: string | null } | null>(null)
   const [error, setError] = useState('')
   const currentSelection = selected.filter(reference => sectionAt(draft, reference))
   const selectedKeys = new Set(currentSelection.map(sectionReferenceKey))
@@ -325,16 +328,20 @@ export const PromptSectionsEditor = observer(({ store, assistantTarget, onAssist
             const id = generation.addCharacter()
             if (id) requestAnimationFrame(() => document.getElementById(`prompt-section-character:${id}:character`)?.focus())
           }}><Plus size={15} aria-hidden="true" />添加人物</button>
+        <button className="text-action" type="button" disabled={draft.character_prompts.length >= MAX_CHARACTERS}
+          onClick={() => setDialog({ mode: 'preset', characterId: null })}><Download size={15} aria-hidden="true" />从角色预设导入</button>
       </div>
       <p className="prompt-hint">每个人物独立填写分区，可自动安排或手动定位。隐藏或没有启用文字的人物保留在草稿中，不参与生成。</p>
       <CharacterPositions generation={generation} />
       <div className="section-character-list">{draft.character_prompts.map((person, index) => <CharacterCard key={person.id} label={`人物 ${index + 1}`}
         enabled={person.enabled} onToggle={() => generation.setCharacterEnabled(person.id, !person.enabled)}
+        onPreset={() => setDialog({ mode: 'preset', characterId: person.id })}
         onRemove={() => { generation.removeCharacter(person.id); requestAnimationFrame(() => document.getElementById('add-character')?.focus()) }}>
         {CHARACTER_SECTION_KEYS.map(key => section({ scope: 'character', characterId: person.id, section: key }, `人物 ${index + 1} · ${SECTION_LABELS[key]}`))}
       </CharacterCard>)}</div>
     </section>
     {dialog?.mode === 'save' && <SaveSnapshot store={store} entries={dialog.entries} onClose={() => setDialog(null)} />}
+    {dialog?.mode === 'preset' && <ImportCharacterPreset store={store} characterId={dialog.characterId} onClose={() => setDialog(null)} />}
     {dialog?.mode === 'import' && <ImportSnapshots store={store} destination={dialog.destination} onClose={() => setDialog(null)} />}
   </div>
 })

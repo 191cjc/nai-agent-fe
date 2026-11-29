@@ -253,7 +253,7 @@ def test_schema19_upgrade_is_additive_atomic_retryable_and_metadata_only(
     assert database.check_ready()
     assert store.mirrored("synthetic-owner", [job_id]) == {job_id: []}
     with database.connect() as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 24
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 25
         assert [tuple(row) for row in connection.execute(
             "SELECT rowid,* FROM generation_jobs",
         )] == before

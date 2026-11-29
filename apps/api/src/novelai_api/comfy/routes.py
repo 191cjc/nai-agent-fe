@@ -2,7 +2,7 @@
 
 
 import asyncio
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, Query, Response
@@ -63,6 +63,7 @@ from .servers import (
     ServerService,
     key_views,
 )
+from .style_presets import StylePresetCreate, StylePresetList, StylePresetStore, StylePresetView
 from .templates import (
     ComfyAnalyzeRequest,
     ComfyRevisionList,
@@ -88,7 +89,8 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
                           runs: RunService, loras: LoraLibrary, *, require_user, error_model,
                           thumbnails, characters: CharacterPresetStore, poses: PosePresetStore,
                           connect: ConnectService, drafts: SceneDraftStore,
-                          training: TrainingService | None = None):
+                          training: TrainingService | None = None,
+                          styles: StylePresetStore | None = None):
     store = servers.store
     read_errors = {code: {"model": error_model} for code in (401, 404, 422, 503)}
     write_errors = {code: {"model": error_model} for code in (401, 403, 404, 409, 422, 503)}
@@ -294,6 +296,30 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
     def comfy_character_delete(preset_id: UUID, user: Annotated[object, Depends(require_user)]):
         characters.delete(user.id, str(preset_id))
         return Response(status_code=204)
+
+    if styles is not None:
+        @app.get("/api/style-presets", response_model=StylePresetList,
+                 responses={c: {"model": error_model} for c in (401, 422, 503)})
+        def style_presets(user: Annotated[object, Depends(require_user)],
+                          target: Literal["novelai", "comfy"] | None = None):
+            return StylePresetList(items=styles.list(user.id, target))
+
+        @app.post("/api/style-presets", status_code=201, response_model=StylePresetView,
+                  responses={c: {"model": error_model} for c in (401, 403, 409, 422, 503)})
+        def style_preset_create(payload: StylePresetCreate,
+                                user: Annotated[object, Depends(require_user)]):
+            return styles.create(user.id, payload)
+
+        @app.put("/api/style-presets/{preset_id}", response_model=StylePresetView,
+                 responses=write_errors)
+        def style_preset_update(preset_id: UUID, payload: StylePresetCreate,
+                                user: Annotated[object, Depends(require_user)]):
+            return styles.update(user.id, str(preset_id), payload)
+
+        @app.delete("/api/style-presets/{preset_id}", status_code=204, responses=write_errors)
+        def style_preset_delete(preset_id: UUID, user: Annotated[object, Depends(require_user)]):
+            styles.delete(user.id, str(preset_id))
+            return Response(status_code=204)
 
     @app.get("/api/comfy/pose-presets", response_model=ComfyPosePresetList,
              responses={c: {"model": error_model} for c in (401, 422, 503)})

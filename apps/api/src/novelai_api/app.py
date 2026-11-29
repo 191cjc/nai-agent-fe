@@ -41,6 +41,7 @@ from .comfy.routes import register_comfy_routes
 from .comfy.runs import RunService, RunStore
 from .comfy.servers import ComfyFailure, ServerService, ServerStore
 from .comfy.ssh import AsyncsshConnector, RemoteConnector
+from .comfy.style_presets import StylePresetStore
 from .comfy.templates import TemplateStore
 from .comfy.training import TrainingService
 from .config import Settings
@@ -1781,7 +1782,8 @@ def create_app(
                           comfy_templates, comfy_runs, comfy_loras, require_user=require_user,
                           error_model=ApiError, thumbnails=thumbnails,
                           characters=comfy_characters, poses=comfy_poses, connect=comfy_connect,
-                          drafts=comfy_drafts, training=comfy_training)
+                          drafts=comfy_drafts, training=comfy_training,
+                          styles=StylePresetStore(database))
     return app
 
 

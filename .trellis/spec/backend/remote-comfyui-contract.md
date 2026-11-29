@@ -220,6 +220,21 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   Requirement checks read `model_name` choices for `NAMED_MODEL_LOADERS`
   (UpscaleModelLoader, UltralyticsDetectorProvider). Verified on the 4090 2026-11-28/29.
 
+## Style presets (schema 25, 2026-11-29)
+
+- `comfy/style_presets.py`, routes `GET /api/style-presets[?target=]`, `POST` (201),
+  `PUT|DELETE /api/style-presets/{id}`; errors `style_preset_name_taken` 409,
+  `style_preset_limit` 409 (500 per owner), `style_preset_not_found` 404. Body
+  `{name ≤80, target, model (file/model id), settings}`; `settings.kind` must equal target:
+  `novelai {style_prompt, negative_prompt ≤3000, steps 1..50, cfg_scale 0..20, sampler,
+  quality}`, `comfy {lora, strength, trigger, quality, negative, steps, cfg, sampler,
+  scheduler}`.
+- Web `StylePresetBar` shows only presets of the current model (NovelAI page: `draft.model`;
+  scene page: `sampler.checkpoint`); applying on a NovelAI-base scene strips `_ancestral`.
+- Character import (web only): `CharacterPresetImport.tsx` fills a NovelAI character's
+  「角色」 section from a ComfyUI character preset via `novelaiFeatures` (drops the LoRA
+  trigger, `(tag:w)` → `w::tag::`); the text is editable and can be saved back to the preset.
+
 ## LoRA training (schema 24, 2026-11-27)
 
 - Routes: `GET|POST /api/comfy/trainings` (POST 202), `GET /api/comfy/trainings/{id}`,

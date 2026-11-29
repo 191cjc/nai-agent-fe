@@ -201,6 +201,10 @@ class PrivacyAndFilesystemTests(SyntheticTest):
         self.assertEqual(redeploy.active_counts(path)["comfy_trainings"], 2)
         with contextlib.closing(sqlite3.connect(path)) as connection:
             connection.execute("PRAGMA user_version=25")
+        # Schema 25 only adds style presets (no status table).
+        self.assertEqual(redeploy.active_counts(path)["comfy_trainings"], 2)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA user_version=26")
         with self.assertRaisesRegex(redeploy.DeployError, "Unsupported live schema"):
             redeploy.active_counts(path)
 

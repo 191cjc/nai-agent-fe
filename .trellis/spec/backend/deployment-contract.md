@@ -185,6 +185,8 @@ Captured provider requests use current schema5; see [Database](./database-guidel
   `comfy_trainings`; its `preparing|uploading|importing` rows are busy (local stages
   cannot resume), while `training` rows survive a restart (the remote trainer keeps
   running and is re-monitored). `deploy/redeploy.py` accepts live schemas 3..24.
+- Style presets (schema 25, `0025_style_presets.sql`) add no status table;
+  `deploy/redeploy.py` accepts live schemas 3..25.
 
 ## One-command Redeployment
 

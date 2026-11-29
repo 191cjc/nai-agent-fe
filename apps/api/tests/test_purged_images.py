@@ -323,7 +323,8 @@ def test_restore_racing_purge_is_serialized_and_migration_preserves_marks(databa
             connection.execute(f"DROP TABLE {scene_table}")
         connection.execute("DROP TABLE dataset_collection_members")
         connection.execute("DROP TABLE dataset_collections")
-        for comfy_table in ("comfy_trainings", "comfy_images", "comfy_run_items", "comfy_runs",
+        for comfy_table in (
+                "style_presets", "comfy_trainings", "comfy_images", "comfy_run_items", "comfy_runs",
                             "comfy_template_revisions", "comfy_templates", "comfy_provision_jobs",
                             "comfy_profiles", "comfy_servers"):
             connection.execute(f"DROP TABLE {comfy_table}")

@@ -9,6 +9,8 @@ import { CANVAS_PRESETS, JOINT_NAMES, MAX_FIGURES, UPSCALE_METHODS, canvasSize, 
 import type { SceneStore } from './scene-store'
 import { CharacterPresetManager, PosePresetDrawer, loraLabel } from './ScenePresets'
 import { SkeletonEditor, figureColor } from './SkeletonEditor'
+import { StylePresetBar } from './StylePresetBar'
+import type { ComfyStyleSettings } from './comfy-api'
 
 /** Number input that only commits valid in-range values (optionally only on blur/Enter). */
 function NumberField({ label, value, min, max, step = 1, integer = false, allowEmpty = false, placeholder, commitOnBlur = false, disabled, onChange }: {
@@ -263,6 +265,16 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
           onChange={event => { const value = event.target.value.trim() || null; set(draft => { draft.style.lora = value }, 'style-lora') }} /></label>
         <NumberField label="画风强度" value={d.style.strength} min={-4} max={4} step={0.05} onChange={value => set(draft => { draft.style.strength = value ?? 1 }, 'style-strength')} />
       </div>
+      <StylePresetBar<ComfyStyleSettings> client={store.client} target="comfy" model={d.sampler.checkpoint}
+        capture={() => ({ kind: 'comfy', lora: d.style.lora, strength: d.style.strength, trigger: d.style.trigger, quality: d.quality,
+          negative: d.negative, steps: d.sampler.steps, cfg: d.sampler.cfg, sampler: d.sampler.name, scheduler: d.sampler.scheduler })}
+        apply={settings => set(draft => {
+          draft.style = { lora: settings.lora, strength: settings.strength, trigger: settings.trigger }
+          draft.quality = settings.quality; draft.negative = settings.negative
+          draft.sampler.steps = settings.steps; draft.sampler.cfg = settings.cfg; draft.sampler.scheduler = settings.scheduler
+          // NovelAI-base repaints need a non-ancestral sampler (RegionalSampler).
+          draft.sampler.name = draft.base ? settings.sampler.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' : settings.sampler
+        })} />
       <datalist id="scene-style-loras">{store.loras.map(item => <option key={item.sha256} value={item.file_name} label={loraLabel(item)} />)}</datalist>
       <label className="field"><span>画风触发词</span><input value={d.style.trigger} maxLength={200} onChange={event => { const value = event.target.value; set(draft => { draft.style.trigger = value }, 'trigger') }} /></label>
       <label className="field comfy-text-field"><span>场景提示词（人数、背景等；可用 {'{positions}'} 指定位置提示插入处）</span>

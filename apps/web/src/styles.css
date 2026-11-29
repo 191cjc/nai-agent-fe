@@ -1233,3 +1233,9 @@ img.image-mirrored { transform: scaleX(-1); }
 .training-item { border-top: 1px solid var(--line); padding: 10px 0; }
 .training-item progress { width: 200px; vertical-align: middle; }
 .scene-base img { max-width: 100%; max-height: 220px; display: block; margin: 4px 0; border-radius: 4px; }
+
+/* Style presets (per model) */
+.style-preset-bar { display: grid; gap: 4px; margin-top: 8px; }
+.style-preset-bar .field { margin: 0; }
+.style-preset-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.style-preset-bar .prompt-hint { margin: 0; }

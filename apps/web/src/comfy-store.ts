@@ -38,7 +38,7 @@ export class ComfyStore {
   connectConfirm: { fingerprint: string; server: ComfyServer } | null = null
   connectServerId = ''
   readonly scene: SceneStore
-  private readonly client: ComfyApi
+  readonly client: ComfyApi
   private epoch = 0
   private timer: ReturnType<typeof setTimeout> | null = null
   private images = new Map<string, string>()

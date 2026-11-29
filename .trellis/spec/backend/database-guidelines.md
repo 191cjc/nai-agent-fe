@@ -121,6 +121,13 @@ artifact list JSON, imported LoRA/preset ids). It never stores captions or image
 Tests that simulate an older schema must drop `comfy_trainings` too. See
 [Remote ComfyUI](./remote-comfyui-contract.md#lora-training-schema-24-2026-11-27).
 
+Schema25 adds owner-scoped `style_presets(target novelai|comfy, model, name,
+settings_json)`, unique per (owner, target, model, name). Every migration file opens
+`BEGIN IMMEDIATE` and ends with `PRAGMA user_version = N; COMMIT;` (the runner does not
+set the version). Readiness checks `comfy_trainings` and `style_presets`; tests that
+simulate an older schema drop `style_presets` too. See
+[Remote ComfyUI](./remote-comfyui-contract.md#style-presets-schema-25-2026-11-29).
+
 ## Validation & Error Matrix
 
 | Input / condition | Expected behavior |

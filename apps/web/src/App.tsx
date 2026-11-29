@@ -6,7 +6,7 @@ import {
   Sparkles, Tags, Trash2, WandSparkles, X,
 } from 'lucide-react'
 import { ApiFailure, errorText } from './api'
-import type { GenerationDraft } from './store'
+import type { GenerationDraft, GenerationStore } from './store'
 import { AppStore, NATIVE_CHARACTER_MODELS, supportsNativeCharacters } from './store'
 import { PromptSectionsEditor } from './PromptSections'
 import { effectiveCharacterPrompt, promptTextTargetKey, type PromptTextTarget } from './prompt-sections'
@@ -21,7 +21,27 @@ import { AccountBalance } from './AccountBalance'
 import { ImageSaveButton, ImageSeedButton } from './ImageActions'
 import { characterXs } from './repaint-base'
 import { imageMirrored } from './result-images'
+import { StylePresetBar } from './StylePresetBar'
+import type { NovelAiStyleSettings } from './comfy-api'
 
+
+const clampNumber = (text: string, fallback: number, low: number, high: number) => {
+  const value = Number(text)
+  return Number.isFinite(value) && text.trim() !== '' ? Math.min(high, Math.max(low, value)) : fallback
+}
+function novelAiStyle(draft: GenerationDraft): NovelAiStyleSettings {
+  return { kind: 'novelai', style_prompt: draft.style_prompt.slice(0, 3000), negative_prompt: draft.negative_prompt.slice(0, 3000),
+    steps: Math.round(clampNumber(draft.steps, 28, 1, 50)), cfg_scale: clampNumber(draft.cfg_scale, 5, 0, 20),
+    sampler: draft.sampler.trim() || 'k_euler_ancestral', quality: draft.quality }
+}
+function applyNovelAiStyle(generation: GenerationStore, settings: NovelAiStyleSettings): void {
+  generation.setField('style_prompt', settings.style_prompt)
+  generation.setField('negative_prompt', settings.negative_prompt)
+  generation.setField('steps', String(settings.steps))
+  generation.setField('cfg_scale', String(settings.cfg_scale))
+  generation.setField('sampler', settings.sampler)
+  generation.setField('quality', settings.quality)
+}
 const SOURCE_URL = 'https://huggingface.co/spaces/SAkizuki/DanbooruSearch'
 const RESOLUTION_PRESETS = [
   { id: 'small-portrait', tier: '小图', label: '竖图', width: '512', height: '768' },
@@ -148,6 +168,8 @@ const Editor = observer(({ store, active }: { store: AppStore; active: boolean }
             <PromptEditor id="style-prompt" label="画风" value={draft.style_prompt} rows={2} placeholder="画风、媒介与画质标签"
               onFocus={() => generation.setPositiveTagTarget('style_prompt')}
               onChange={value => generation.setField('style_prompt', value)} />
+            <StylePresetBar<NovelAiStyleSettings> client={store.comfy.client} target="novelai" model={draft.model}
+              capture={() => novelAiStyle(draft)} apply={settings => applyNovelAiStyle(generation, settings)} />
             <StyleExperimentConfig generation={generation} hidden={!experimentOpen} />
             {datasetLoaded && <Suspense fallback={<p className="subtle" role="status">正在加载训练集提示词库...</p>}>
               <DatasetRunConfig generation={generation} api={store.api} hidden={!datasetOpen} onOpenWorkflow={() => void store.characterWorkflows.show()} /></Suspense>}</div>

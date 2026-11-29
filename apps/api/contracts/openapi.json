@@ -4136,6 +4136,82 @@
         "title": "ComfyServerView",
         "type": "object"
       },
+      "ComfyStyleSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "cfg": {
+            "default": 5,
+            "maximum": 30.0,
+            "minimum": 0.0,
+            "title": "Cfg",
+            "type": "number"
+          },
+          "kind": {
+            "const": "comfy",
+            "default": "comfy",
+            "title": "Kind",
+            "type": "string"
+          },
+          "lora": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lora"
+          },
+          "negative": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Negative",
+            "type": "string"
+          },
+          "quality": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Quality",
+            "type": "string"
+          },
+          "sampler": {
+            "default": "euler_ancestral",
+            "maxLength": 80,
+            "title": "Sampler",
+            "type": "string"
+          },
+          "scheduler": {
+            "default": "normal",
+            "maxLength": 80,
+            "title": "Scheduler",
+            "type": "string"
+          },
+          "steps": {
+            "default": 28,
+            "maximum": 150.0,
+            "minimum": 1.0,
+            "title": "Steps",
+            "type": "integer"
+          },
+          "strength": {
+            "default": 1,
+            "maximum": 4.0,
+            "minimum": -4.0,
+            "title": "Strength",
+            "type": "number"
+          },
+          "trigger": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "title": "ComfyStyleSettings",
+        "type": "object"
+      },
       "ComfyTemplateCreate": {
         "additionalProperties": false,
         "properties": {
@@ -6139,6 +6215,56 @@
           "next_offset"
         ],
         "title": "LaunchPage",
+        "type": "object"
+      },
+      "NovelAiStyleSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "cfg_scale": {
+            "default": 5,
+            "maximum": 20.0,
+            "minimum": 0.0,
+            "title": "Cfg Scale",
+            "type": "number"
+          },
+          "kind": {
+            "const": "novelai",
+            "default": "novelai",
+            "title": "Kind",
+            "type": "string"
+          },
+          "negative_prompt": {
+            "default": "",
+            "maxLength": 3000,
+            "title": "Negative Prompt",
+            "type": "string"
+          },
+          "quality": {
+            "default": true,
+            "title": "Quality",
+            "type": "boolean"
+          },
+          "sampler": {
+            "default": "k_euler_ancestral",
+            "maxLength": 80,
+            "title": "Sampler",
+            "type": "string"
+          },
+          "steps": {
+            "default": 28,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Steps",
+            "type": "integer"
+          },
+          "style_prompt": {
+            "default": "",
+            "maxLength": 3000,
+            "title": "Style Prompt",
+            "type": "string"
+          }
+        },
+        "title": "NovelAiStyleSettings",
         "type": "object"
       },
       "Option": {
@@ -8324,6 +8450,135 @@
           }
         },
         "title": "StyleEdits",
+        "type": "object"
+      },
+      "StylePresetCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "maxLength": 200,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          },
+          "settings": {
+            "discriminator": {
+              "mapping": {
+                "comfy": "#/components/schemas/ComfyStyleSettings",
+                "novelai": "#/components/schemas/NovelAiStyleSettings"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NovelAiStyleSettings"
+              },
+              {
+                "$ref": "#/components/schemas/ComfyStyleSettings"
+              }
+            ],
+            "title": "Settings"
+          },
+          "target": {
+            "enum": [
+              "novelai",
+              "comfy"
+            ],
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "target",
+          "model",
+          "settings"
+        ],
+        "title": "StylePresetCreate",
+        "type": "object"
+      },
+      "StylePresetList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StylePresetView"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "StylePresetList",
+        "type": "object"
+      },
+      "StylePresetView": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "model": {
+            "maxLength": 200,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          },
+          "settings": {
+            "discriminator": {
+              "mapping": {
+                "comfy": "#/components/schemas/ComfyStyleSettings",
+                "novelai": "#/components/schemas/NovelAiStyleSettings"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NovelAiStyleSettings"
+              },
+              {
+                "$ref": "#/components/schemas/ComfyStyleSettings"
+              }
+            ],
+            "title": "Settings"
+          },
+          "target": {
+            "enum": [
+              "novelai",
+              "comfy"
+            ],
+            "title": "Target",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "target",
+          "model",
+          "settings",
+          "id",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "StylePresetView",
         "type": "object"
       },
       "StyleTag": {
@@ -22125,6 +22380,399 @@
           }
         },
         "summary": "Rename Style Experiment"
+      }
+    },
+    "/api/style-presets": {
+      "get": {
+        "operationId": "style_presets_api_style_presets_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "target",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "novelai",
+                    "comfy"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Target"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StylePresetList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Style Presets"
+      },
+      "post": {
+        "operationId": "style_preset_create_api_style_presets_post",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StylePresetCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StylePresetView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Style Preset Create"
+      }
+    },
+    "/api/style-presets/{preset_id}": {
+      "delete": {
+        "operationId": "style_preset_delete_api_style_presets__preset_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Style Preset Delete"
+      },
+      "put": {
+        "operationId": "style_preset_update_api_style_presets__preset_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StylePresetCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StylePresetView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Style Preset Update"
       }
     },
     "/api/tags/search": {

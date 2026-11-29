@@ -403,8 +403,8 @@ def test_schema23_migration_keeps_template_runs_and_backs_up(
     import sqlite3
 
     with sqlite3.connect(database.path) as connection:
-        for table in ("comfy_trainings", "comfy_character_presets", "comfy_character_seeds",
-                      "comfy_pose_presets", "comfy_scene_drafts"):
+        for table in ("style_presets", "comfy_trainings", "comfy_character_presets",
+                      "comfy_character_seeds", "comfy_pose_presets", "comfy_scene_drafts"):
             connection.execute(f"DROP TABLE {table}")
         for column in ("source_kind", "scene_json", "compiled_json", "pose_png_sha256"):
             connection.execute(f"ALTER TABLE comfy_runs DROP COLUMN {column}")
@@ -425,7 +425,7 @@ def test_schema23_migration_keeps_template_runs_and_backs_up(
     database.migrate()
     assert database.check_ready()
     with sqlite3.connect(database.path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 24
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 25
         assert connection.execute(
             "SELECT source_kind, scene_json, compiled_json, pose_png_sha256, template_id, "
             "revision FROM comfy_runs").fetchall() == [("template", None, None, None, "t", 2)]

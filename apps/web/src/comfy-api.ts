@@ -116,6 +116,14 @@ export interface ComfyRequirementResult { ready: boolean; missing_nodes: string[
 
 const json = (value: unknown, method = 'POST'): RequestInit => ({ method, body: JSON.stringify(value) })
 
+/** Style presets are listed per target and model (the same look differs between models). */
+export interface NovelAiStyleSettings { kind: 'novelai'; style_prompt: string; negative_prompt: string; steps: number; cfg_scale: number; sampler: string; quality: boolean }
+export interface ComfyStyleSettings { kind: 'comfy'; lora: string | null; strength: number; trigger: string; quality: string; negative: string; steps: number; cfg: number; sampler: string; scheduler: string }
+export type StyleSettings = NovelAiStyleSettings | ComfyStyleSettings
+export type StyleTarget = StyleSettings['kind']
+export interface StylePresetInput { name: string; target: StyleTarget; model: string; settings: StyleSettings }
+export interface StylePreset extends StylePresetInput { id: string; created_at: number; updated_at: number }
+
 export class ComfyApi {
   constructor(private readonly api: WorkspaceApi) {}
 
@@ -198,6 +206,10 @@ export class ComfyApi {
   createSceneRun(body: { id: string; server_id: string; name: string | null; scene: Scene }) {
     return this.api.comfy<ComfyRunDetail>('/api/comfy/scene-runs', json(body))
   }
+  stylePresets(target: StyleTarget) { return this.api.comfy<{ items: StylePreset[] }>(`/api/style-presets?target=${target}`).then(page => page.items) }
+  createStylePreset(input: StylePresetInput) { return this.api.comfy<StylePreset>('/api/style-presets', json(input)) }
+  updateStylePreset(id: string, input: StylePresetInput) { return this.api.comfy<StylePreset>(`/api/style-presets/${id}`, json(input, 'PUT')) }
+  deleteStylePreset(id: string) { return this.api.comfy<void>(`/api/style-presets/${id}`, { method: 'DELETE' }) }
 }
 
 const MESSAGES: Record<string, string> = {
@@ -236,6 +248,9 @@ const MESSAGES: Record<string, string> = {
   comfy_ssh_command_invalid: '无法识别这条 ssh 命令，请粘贴形如 ssh -p 26130 root@i-2.gpushare.com 的命令。',
   comfy_character_not_found: '角色预设不存在或已删除。',
   comfy_character_name_taken: '角色预设名称已被使用。',
+  style_preset_name_taken: '这个模型下已有同名画风预设。',
+  style_preset_not_found: '画风预设不存在，可能已被删除。',
+  style_preset_limit: '画风预设太多了（最多 500 个）。',
   comfy_pose_not_found: '姿势预设不存在或已删除。',
   comfy_pose_name_taken: '姿势预设名称已被使用。',
   comfy_pose_builtin: '内置姿势不能修改或删除，可另存为自己的预设。',
