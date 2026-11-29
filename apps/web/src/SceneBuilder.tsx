@@ -249,7 +249,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
     {base && <section className="scene-section scene-base" aria-label="NovelAI 底图">
       <h3>NovelAI 底图</h3>
       <img src={`/api/generation-results/${base.generation_id}/images/${base.image_index}/thumbnail`} alt="NovelAI 底图" />
-      <p className="subtle">用这张图重绘：每个人物只在自己的区域（默认从左到右等分）用自己的角色 LoRA 和提示词，再整体加画风。人物顺序 = 从左到右。</p>
+      <p className="subtle">用这张图重绘：原图的场景提示词和人物提示词已带入，角色预设按特征自动匹配；每个人物只在自己的区域（按 NovelAI 人物位置从中间分开）用自己的角色 LoRA 和提示词重绘，再整体加画风。人物顺序 = 从左到右。</p>
       <div className="scene-grid2">
         <NumberField label="重绘强度" value={base.denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.denoise = value ?? 0.65 }, 'base-denoise')} />
         <NumberField label="放大倍数（1＝不放大）" value={base.upscale} min={1} max={2} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.upscale = value ?? 1.5 }, 'base-upscale')} />

@@ -358,22 +358,39 @@ export function stripRegions(count: number): Region[] {
   return Array.from({ length: count }, (_value, index) => ({ x: index / count, y: 0, w: 1 / count, h: 1 }))
 }
 
+/** Non-overlapping vertical strips split halfway between neighbouring character centres. */
+export function midpointRegions(xs: number[]): Region[] {
+  const cut = (value: number) => Math.round(value * 10000) / 10000
+  const edges = [0, ...xs.slice(1).map((x, index) => cut((xs[index] + x) / 2)), 1]
+  return xs.map((_x, index) => ({ x: edges[index], y: 0, w: cut(edges[index + 1] - edges[index]), h: 1 }))
+}
+
+/** A NovelAI character for the repaint: centre x (sorted), converted prompt, matched preset. */
+export interface BaseFigureSource { x: number; prompt?: string; preset?: string | null }
+
 /**
  * Turn a draft into a NovelAI-base repaint of one stored image: canvas = image size, one
- * figure per NovelAI character (sorted left to right, equal strips), joints cleared.
- * Presets already chosen are kept by position.
+ * figure per NovelAI character (sorted left to right), regions split halfway between the
+ * character centres, joints cleared. Characters with a prompt bring it and their matched
+ * preset; otherwise presets/prompts already chosen are kept by position.
  */
-export function withBase(draft: SceneDraft, base: Pick<SceneBase, 'generation_id' | 'image_index'>, w: number, h: number, characterXs: number[]): SceneDraft {
-  const count = Math.max(1, Math.min(MAX_FIGURES, characterXs.length))
-  const regions = stripRegions(count)
+export function withBase(draft: SceneDraft, base: Pick<SceneBase, 'generation_id' | 'image_index'>, w: number, h: number,
+  characters: BaseFigureSource[], basePrompt?: string): SceneDraft {
+  const sources = characters.slice(0, MAX_FIGURES)
+  const count = Math.max(1, sources.length)
+  const regions = sources.length > 1 ? midpointRegions(sources.map(item => item.x)) : stripRegions(count)
   const figures = Array.from({ length: count }, (_value, index) => {
     const previous = draft.figures[index]
+    const source = sources[index]
+    const fromNovelAi = source?.prompt !== undefined
     return { ...newFigure(w / h), joints: Array.from({ length: JOINTS }, () => null), region: count > 1 ? regions[index] : null,
-      character_preset: previous?.character_preset ?? null, lora_strength: previous?.lora_strength ?? null,
-      prompt: previous?.prompt ?? '', action: previous?.action ?? '', extra_negative: previous?.extra_negative ?? '' }
+      character_preset: fromNovelAi ? source.preset ?? null : previous?.character_preset ?? null,
+      lora_strength: fromNovelAi ? null : previous?.lora_strength ?? null,
+      prompt: fromNovelAi ? source.prompt ?? '' : previous?.prompt ?? '', action: fromNovelAi ? '' : previous?.action ?? '',
+      extra_negative: fromNovelAi ? '' : previous?.extra_negative ?? '' }
   })
   return {
-    ...draft, canvas: { ...draft.canvas, w: canvasSize(w), h: canvasSize(h) }, figures, cross_negatives: true,
+    ...draft, ...(basePrompt !== undefined ? { base_prompt: basePrompt } : {}), canvas: { ...draft.canvas, w: canvasSize(w), h: canvasSize(h) }, figures, cross_negatives: true,
     // Multi-figure NovelAI bases have small faces; detailing them was the verified fix (11-28).
     face_detail: { ...draft.face_detail, enabled: draft.base ? draft.face_detail.enabled : true },
     sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },

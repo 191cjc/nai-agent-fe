@@ -8,6 +8,8 @@ import {
   normalizeDraft, refitFigure, restoreJoint, rotateFigure, scaleFigure, toScene, translateFigure, withBase,
   type DraftFigure, type Point, type Scene, type SceneDraft,
 } from './scene-geometry.ts'
+import { repaintSource, type RepaintSource } from './repaint-base.ts'
+import type { GenerationView } from './api'
 
 export type SceneClient = Pick<ComfyApi, 'characterPresets' | 'createCharacterPreset' | 'updateCharacterPreset' | 'deleteCharacterPreset'
   | 'posePresets' | 'createPosePreset' | 'updatePosePreset' | 'deletePosePreset' | 'compileScene' | 'poseImage' | 'createSceneRun'
@@ -64,7 +66,7 @@ export class SceneStore {
   future: string[] = []
   // Server draft sync
   loaded = false
-  private pendingBase: { base: { generation_id: string; image_index: number }; w: number; h: number; xs: number[] } | null = null
+  private pendingBase: { base: { generation_id: string; image_index: number }; w: number; h: number; source: RepaintSource } | null = null
   loadingDraft = false
   saving = false
   syncError = ''
@@ -579,20 +581,34 @@ export class SceneStore {
    * Repaint a stored NovelAI image: canvas = image size, one figure per NovelAI character
    * (left to right). Applied after the server draft has loaded so it is not overwritten.
    */
-  useBase(base: { generation_id: string; image_index: number }, w: number, h: number, xs: number[]): void {
-    this.pendingBase = { base, w, h, xs }
-    if (this.loaded && !this.loadingDraft) this.applyBase()
+  /**
+   * Repaint a stored NovelAI image: its scene prompt and character prompts come along,
+   * each character gets the best-matching character preset and a region around its
+   * position (presets are loaded first so matching can run).
+   */
+  async useBase(job: GenerationView, imageIndex: number): Promise<void> {
+    if (!this.characters.length) {
+      try { await this.loadPresets() } catch { /* match nothing; the user picks presets */ }
+    }
+    runInAction(() => {
+      const source = repaintSource(job, this.characters)
+      this.pendingBase = { base: { generation_id: job.id, image_index: imageIndex }, w: job.parameters.width, h: job.parameters.height, source }
+      if (this.loaded && !this.loadingDraft) this.applyBase()
+    })
   }
 
   private applyBase(): void {
     const pending = this.pendingBase
     this.pendingBase = null
     if (!pending) return
-    const draft = withBase(this.draft, pending.base, pending.w, pending.h, pending.xs)
+    const { characters, basePrompt } = pending.source
+    const draft = withBase(this.draft, pending.base, pending.w, pending.h, characters, basePrompt)
     this.checkpoint()
     this.replace(draft)
     this.selectedId = draft.figures[0]?.id ?? null
-    this.notice = '已载入 NovelAI 底图：给每个人物选角色预设（从左到右），再点「开始作图」。'
+    const missing = characters.map((item, index) => item.preset ? null : index + 1).filter(item => item !== null)
+    this.notice = `已载入 NovelAI 底图和原提示词，重绘区域按人物位置自动划分。${missing.length
+      ? `人物 ${missing.join('、')} 没有匹配到角色预设，请手动选择。` : '每个人物都已自动匹配角色预设，确认后点「开始作图」。'}`
   }
 
   /** Back to drawing from the skeleton: standing poses spread across the canvas. */

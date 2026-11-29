@@ -19,7 +19,6 @@ import { GenerationParameters } from './GenerationParameters'
 import { SavedExperimentList, SavedResultViewer } from './SavedResults'
 import { AccountBalance } from './AccountBalance'
 import { ImageSaveButton, ImageSeedButton } from './ImageActions'
-import { characterXs } from './repaint-base'
 import { imageMirrored } from './result-images'
 import { StylePresetBar } from './StylePresetBar'
 import type { NovelAiStyleSettings } from './comfy-api'
@@ -377,7 +376,7 @@ const Result = observer(({ store, hidden }: { store: AppStore; hidden: boolean }
         <span aria-live="polite" aria-atomic="true">{image && job ? `图像 ${image.index + 1} / ${job.image_count}`
           : job ? `实际种子 ${job.effective_seed}` : '图像画布'}</span>
         {image && job && !hidden && <button className="text-action" type="button" title="在 ComfyUI 场景页用角色 LoRA + 画风重绘这张图"
-          onClick={() => void store.comfy.repaintFrom(job.id, image.index, job.parameters.width, job.parameters.height, characterXs(job))}>送去 ComfyUI 角色重绘</button>}
+          onClick={() => void store.comfy.repaintFrom(job, image.index)}>送去 ComfyUI 角色重绘</button>}
         {image && job && !hidden && <ImageSaveButton key={image.url} url={image.url} filename={image.filename} mirrored={mirrored}
           isCurrent={() => store.auth.status === 'ready' && !store.auth.loggingOut && store.savedResults.selection === null
             && generation.job?.id === job.id && imageMirrored(generation.job, image.index) === mirrored
@@ -655,7 +654,7 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
               onUseSeed={seed => store.generation.setField('seed', String(seed))}
               canSave={() => store.auth.status === 'ready' && !store.auth.loggingOut}
               onRerunQueued={run => store.generation.runs.track(run)}
-              onRepaint={(job, index) => void store.comfy.repaintFrom(job.id, index, job.parameters.width, job.parameters.height, characterXs(job))} />
+              onRepaint={(job, index) => void store.comfy.repaintFrom(job, index)} />
           </div>
           <section className="prompt-dock" aria-label="提示词抽屉">
             <button ref={promptToggleRef} className="prompt-drawer-toggle" id="prompt-drawer-toggle" type="button"

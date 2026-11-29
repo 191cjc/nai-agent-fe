@@ -277,7 +277,7 @@ test('T4 character LoRA ratio defaults to 0.35, keeps saved values and clamps', 
 test('withBase sizes the canvas to the image and splits figures left to right', () => {
   const draft = defaultDraft()
   draft.figures[0].character_preset = 'preset-a'
-  const based = withBase(draft, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1 }, 1216, 832, [0.3, 0.7])
+  const based = withBase(draft, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1 }, 1216, 832, [{ x: 0.3 }, { x: 0.7 }])
   assert.deepEqual([based.canvas.w, based.canvas.h], [1216, 832])
   assert.equal(based.figures.length, 2)
   assert.deepEqual(based.figures.map(figure => figure.region), [{ x: 0, y: 0, w: 0.5, h: 1 }, { x: 0.5, y: 0, w: 0.5, h: 1 }])
@@ -293,10 +293,10 @@ test('withBase sizes the canvas to the image and splits figures left to right', 
 test('face detail defaults off, turns on with a NovelAI base and survives normalization', () => {
   const draft = defaultDraft()
   assert.equal(draft.face_detail.enabled, false)
-  const based = withBase(draft, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 0 }, 1216, 832, [0.3, 0.7])
+  const based = withBase(draft, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 0 }, 1216, 832, [{ x: 0.3 }, { x: 0.7 }])
   assert.equal(based.face_detail.enabled, true)
   const kept = withBase({ ...based, face_detail: { ...based.face_detail, enabled: false } },
-    { generation_id: '00000000-0000-4000-8000-0000000000bb', image_index: 0 }, 1216, 832, [0.5])
+    { generation_id: '00000000-0000-4000-8000-0000000000bb', image_index: 0 }, 1216, 832, [{ x: 0.5 }])
   assert.equal(kept.face_detail.enabled, false)
   assert.deepEqual(normalizeDraft({ face_detail: { enabled: true, denoise: 9, steps: 'x' } }).face_detail,
     { enabled: true, denoise: 1, steps: 20, threshold: 0.4 })

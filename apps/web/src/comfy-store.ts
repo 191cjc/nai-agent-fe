@@ -1,5 +1,5 @@
 import { makeAutoObservable, runInAction } from 'mobx'
-import type { WorkspaceApi } from './api'
+import type { GenerationView, WorkspaceApi } from './api'
 import {
   ComfyApi, comfyErrorText,
   TRAINING_ACTIVE, type ComfyKey, type ComfyLora, type ComfyLoraLabels, type ComfyPreset, type ComfyTraining, type ComfyProfile, type ComfyProfileDefinition,
@@ -66,9 +66,10 @@ export class ComfyStore {
   }
 
   /** Open the scene tab with a stored NovelAI image as the repaint base. */
-  async repaintFrom(generationId: string, imageIndex: number, w: number, h: number, characterXs: number[]): Promise<void> {
-    this.scene.useBase({ generation_id: generationId, image_index: imageIndex }, w, h, characterXs)
-    await this.show('scene')
+  async repaintFrom(job: GenerationView, imageIndex: number): Promise<void> {
+    const shown = this.show('scene')
+    await this.scene.useBase(job, imageIndex)
+    await shown
   }
 
   close(): void {
