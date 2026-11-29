@@ -4,6 +4,7 @@ import {
   LIMBS, figureRegion, jointColor, limbColor, limbPolygon, lineWidthPx,
   type Joint, type Point, type Region, type SceneDraft,
 } from './scene-geometry'
+import { webPath } from './api'
 import type { RegionHandle, SceneStore } from './scene-store'
 
 export const FIGURE_COLORS = ['#f5c26b', '#7dd3fc', '#f9a8d4', '#86efac', '#c4b5fd', '#fca5a5', '#fde68a', '#99f6e4']
@@ -110,9 +111,9 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
       onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={() => { if (drag.current) { drag.current = null; scene.endGesture() } }}
       onPointerDown={event => { if (event.target === event.currentTarget || (event.target as Element).classList.contains('scene-background')) scene.select(null) }}>
       <rect className="scene-background" width={w} height={h} fill="#000" />
-      {scene.draft.base && <image className="scene-background" href={`/api/generation-results/${scene.draft.base.generation_id}/images/${scene.draft.base.image_index}`}
-        width={w} height={h} preserveAspectRatio="none" opacity={0.85} />}
-      {figures.map(figure => <g key={figure.id} opacity={selected && selected.id !== figure.id ? 0.75 : 1}>
+      {scene.draft.base && <image className="scene-background" href={webPath(`/api/generation-results/${scene.draft.base.generation_id}/images/${scene.draft.base.image_index}`)}
+        width={w} height={h} preserveAspectRatio="none" />}
+      {figures.map(figure => <g key={figure.id} opacity={(scene.draft.base ? 0.3 : 1) * (selected && selected.id !== figure.id ? 0.75 : 1)}>
         <PoseShapes joints={figure.joints} w={w} h={h} stroke={stroke}
           onLimbDown={event => { const start = toCanvas(event); if (start) begin(event, { kind: 'figure', id: figure.id, start }) }} />
       </g>)}

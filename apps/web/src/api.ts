@@ -474,6 +474,9 @@ function checkedWorkflowLaunch(value: WorkflowLaunch, workflowId: string, operat
   return value
 }
 
+/** Same-origin URL under the deployed base path (e.g. `/novelai`) for raw `src`/`href` use. */
+export const webPath = (path: string): string => `${import.meta.env.BASE_URL.replace(/\/$/, '')}${path}`
+
 export class ApiFailure extends Error {
   constructor(
     readonly status: number,

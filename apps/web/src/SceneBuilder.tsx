@@ -3,6 +3,7 @@ import { observer } from 'mobx-react-lite'
 import {
   Copy, FlipHorizontal2, Image as ImageIcon, Link2, Play, Plus, Redo2, RotateCcw, RotateCw, Trash2, Undo2, Users, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
+import { webPath } from './api'
 import type { ComfyStore } from './comfy-store'
 import { ActiveRuns, ProvisionJobView } from './ComfyShared'
 import { CANVAS_PRESETS, JOINT_NAMES, MAX_FIGURES, NOVELAI_BASE_MODELS, UPSCALE_METHODS, canvasSize, defaultNovelAi, joinPrompt, splitActionTags, type DraftFigure, type SceneNovelAi } from './scene-geometry'
@@ -68,7 +69,7 @@ export const SceneTab = observer(({ store }: { store: ComfyStore }) => {
       {drawer === 'poses' && <PosePresetDrawer scene={scene} onClose={() => setDrawer(null)} />}
       {drawer === 'characters' && <CharacterPresetManager scene={scene} loras={store.loras} onClose={() => setDrawer(null)} />}
       <SkeletonEditor scene={scene} />
-      {scene.draft.base ? <p className="subtle">底图模式：选中人物后可以拖动它的区域框（或四角）调整范围，区域之间尽量不要重叠。</p> : <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物。「关节联动」开启时拖鼻子会带着双眼双耳一起移动，拖脖子带动整个头，拖肩/肘带动手臂，拖髋/膝带动腿；按住 Alt 只动单个关节，按住 Shift 绕上级关节转动（如歪头、抬手）。选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>}
+      {scene.draft.base ? <p className="subtle">底图模式：背景是 NovelAI 原图（骨架已淡化）。选中人物，在左侧「区域框」选「手动」，然后拖动框或四角对准这个人，区域之间尽量不要重叠。手动框需要把右侧「重绘区域」设为「按 NovelAI 人物位置 / 手动框选」，选人脸自动划分时会被检测结果覆盖。</p> : <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物。「关节联动」开启时拖鼻子会带着双眼双耳一起移动，拖脖子带动整个头，拖肩/肘带动手臂，拖髋/膝带动腿；按住 Alt 只动单个关节，按住 Shift 绕上级关节转动（如歪头、抬手）。选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>}
       {!scene.draft.base && <PosePreview scene={scene} />}
     </div>
     <aside className="scene-column scene-right" aria-label="服务器与设置">
@@ -303,7 +304,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
   return <>
     {base && <section className="scene-section scene-base" aria-label="NovelAI 底图">
       <h3>NovelAI 底图</h3>
-      <img src={`/api/generation-results/${base.generation_id}/images/${base.image_index}/thumbnail`} alt="NovelAI 底图" />
+      <img src={webPath(`/api/generation-results/${base.generation_id}/images/${base.image_index}/thumbnail`)} alt="NovelAI 底图" />
       <p className="subtle">用这张图重绘：原图的场景提示词和人物提示词已带入，角色预设按特征自动匹配；每个人物只在自己的区域（按 NovelAI 人物位置从中间分开）用自己的角色 LoRA 和提示词重绘，再整体加画风。人物顺序 = 从左到右。</p>
       <div className="scene-grid2">
         <NumberField label="重绘强度" value={base.denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.denoise = value ?? 0.65 }, 'base-denoise')} />
