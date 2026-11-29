@@ -725,6 +725,9 @@ class RunService:
         return None
 
     async def create_scene(self, user_id: str, payload: ComfySceneRunCreate) -> ComfyRunDetail:
+        if payload.scene.novelai is not None and payload.scene.base is None:
+            raise ComfyFailure(422, "comfy_scene_auto_required",
+                               "Start full-auto NovelAI scenes through /api/comfy/scene-autos")
         base = await asyncio.to_thread(self._base_image, user_id, payload.scene)
         notes: list[str] = []
         scene = payload.scene

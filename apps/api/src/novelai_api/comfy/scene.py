@@ -275,6 +275,37 @@ class ComfySceneBase(BaseModel):
     regions: Literal["faces", "position"] = "faces"
 
 
+NOVELAI_BASE_MODELS = ("nai-diffusion-5-full", "nai-diffusion-5-curated",
+                      "nai-diffusion-4-5-full", "nai-diffusion-4-5-curated")
+
+
+class ComfySceneNovelAi(BaseModel):
+    """Full-auto mode: draw the base with NovelAI first, then repaint it (one run per image).
+
+    Character prompts come from the figures (feature tags, LoRA triggers removed) at the
+    centres of their regions; the scene prompt is the NovelAI base prompt.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    model: Literal[NOVELAI_BASE_MODELS] = "nai-diffusion-5-full"  # type: ignore[valid-type]
+    style_prompt: str = Field("", max_length=3000)
+    negative_prompt: str = Field("", max_length=3000)
+    steps: int = Field(28, ge=1, le=50)
+    cfg_scale: float = Field(5, ge=0, le=20)
+    sampler: str = Field("k_euler_ancestral", pattern=r"^[A-Za-z0-9_+.-]{1,80}$")
+    quality: bool = True
+    sample_count: int = Field(1, ge=1, le=4)
+    denoise: float = Field(0.65, ge=0.05, le=1)
+    upscale: float = Field(1.5, ge=1, le=2)
+    upscale_denoise: float = Field(0.4, ge=0.05, le=1)
+    regions: Literal["faces", "position"] = "faces"
+
+    @field_validator("style_prompt", "negative_prompt")
+    @classmethod
+    def check_text(cls, value: str) -> str:
+        return _clean_text(value)
+
+
 class ComfySceneFaceDetail(BaseModel):
     """Re-draw each detected face with its figure's character LoRA (Impact FaceDetailer)."""
 
@@ -310,6 +341,7 @@ class ComfyScene(BaseModel):
     repaint: ComfySceneRepaint = Field(default_factory=ComfySceneRepaint)
     base: ComfySceneBase | None = None  # set = repaint this NovelAI image instead of drawing
     face_detail: ComfySceneFaceDetail = Field(default_factory=ComfySceneFaceDetail)
+    novelai: ComfySceneNovelAi | None = None  # set (without base) = full-auto NovelAI base
     keep_first_pass: bool = False
     seeds: ComfySceneSeeds = Field(default_factory=ComfySceneSeeds)
     count: int = Field(1, ge=1, le=500)

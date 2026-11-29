@@ -29,6 +29,7 @@ from .advice import (
 from .auth import current_user, issue_session, revoke_session
 from .character_workflows import WorkflowFailure, WorkflowService, WorkflowStore
 from .codex_advice import CodexAdviceRunner
+from .comfy.auto_base import AutoBaseService
 from .comfy.connect import ConnectService
 from .comfy.drafts import SceneDraftStore
 from .comfy.images import IMAGE_DIRECTORY, ComfyImageStore
@@ -264,6 +265,7 @@ def create_app(
     comfy_connect = ConnectService(comfy_servers, comfy_keys, comfy_provisioning,
                                    comfy_characters, comfy_loras)
 
+    comfy_autos = AutoBaseService(manager, comfy_runs, comfy_characters)
     comfy_training = TrainingService(
         database, comfy_servers.store, comfy_connector, comfy_loras, comfy_characters,
         comfy_provisioning, read_owner_image,
@@ -282,6 +284,7 @@ def create_app(
             yield
         finally:
             await comfy_training.stop()
+            await comfy_autos.stop()
             await comfy_runs.stop()
             await comfy_provisioning.stop()
             await workflow_service.stop()
@@ -1783,7 +1786,7 @@ def create_app(
                           error_model=ApiError, thumbnails=thumbnails,
                           characters=comfy_characters, poses=comfy_poses, connect=comfy_connect,
                           drafts=comfy_drafts, training=comfy_training,
-                          styles=StylePresetStore(database))
+                          styles=StylePresetStore(database), autos=comfy_autos)
     return app
 
 

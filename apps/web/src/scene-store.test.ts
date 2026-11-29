@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { ComfyCharacterPreset, ComfyPosePreset, ComfyPosePresetInput, ComfyRunDetail, ComfySceneDraft, ComfySceneDraftSave } from './comfy-api'
-import { JOINTS, standingJoints, type Scene } from './scene-geometry.ts'
+import { JOINTS, defaultNovelAi, standingJoints, type Scene } from './scene-geometry.ts'
 import { DRAFT_KEY, SceneStore, type SceneClient } from './scene-store.ts'
 
 const character = (id: string, name: string, lora: string | null, positive: string): ComfyCharacterPreset => ({
@@ -491,4 +491,23 @@ test('check workflow keeps compile warnings; opening a frozen scene is undoable'
   assert.equal(store.selectedId, null)
   store.undo()
   assert.equal(store.draft.figures.length, 1)
+})
+
+test('full-auto NovelAI scenes are submitted as a chain, not a scene run', async () => {
+  const calls: string[] = []
+  const chain = { id: 'id-1', name: 'x', server_id: 'server-1', status: 'generating' as const, generation_id: 'g', image_count: 2,
+    run_ids: [], error_code: null, error_message: null, created_at: 1, updated_at: 1 }
+  const fake = fakeClient({
+    createSceneAuto: body => { calls.push(`auto:${(body.scene.novelai as { sample_count: number }).sample_count}`); return Promise.resolve(chain) },
+    sceneAutos: () => Promise.resolve([]),
+  })
+  const { store } = makeStore({ client: fake.client })
+  await store.loadPresets()
+  store.update(draft => { draft.novelai = { ...defaultNovelAi(), sample_count: 2 } })
+  await store.run('server-1')
+  assert.deepEqual(calls, ['auto:2'])
+  assert.ok(!fake.calls.some(call => call.method === 'createSceneRun'))
+  assert.equal(store.autos[0].id, 'id-1')
+  assert.match(store.notice, /NovelAI 正在生成 2 张底图/)
+  store.reset()
 })

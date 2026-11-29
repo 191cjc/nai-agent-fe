@@ -233,6 +233,26 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   Requirement checks read `model_name` choices for `NAMED_MODEL_LOADERS`
   (UpscaleModelLoader, UltralyticsDetectorProvider). Verified on the 4090 2026-11-28/29.
 
+## Full-auto NovelAI base scenes (2026-11-29)
+
+- `ComfyScene.novelai {model V5/V4.5 full|curated, style_prompt, negative_prompt, steps,
+  cfg_scale, sampler, quality, sample_count 1..4, denoise, upscale, upscale_denoise,
+  regions}`; with `novelai` set and no `base`, `POST /api/comfy/scene-runs` answers 422
+  `comfy_scene_auto_required`; such scenes go to `POST /api/comfy/scene-autos {id,
+  server_id, name, scene}` (202, idempotent by id) / `GET /api/comfy/scene-autos`.
+- `comfy/auto_base.py` `novelai_request`: canvas must be multiples of 64 ≤ 2048
+  (`comfy_scene_auto_size`), 1..6 figures, character prompt = figure prompt or preset
+  positive via `sd_to_novelai` (`(tag:w)` → `w::tag::`, preset triggers dropped,
+  `comfy_scene_auto_prompt` when empty) at the figure region / auto-region centre clamped
+  to 0.1..0.9 (single figure 0.5); scene prompt = base prompt. Submitted with
+  `GenerationManager.submit` (`novelai_paused` 503 when the lane is paused, `queue_full`
+  429). A task polls `store.get` / `is_inflight`; each image i becomes a scene run
+  `uuid5(chain id, i)` named `<name> #i` with `base` from the settings, joints cleared and
+  regions = `centre_strips` (split between figure centres), then face re-split as usual.
+- Chains are in memory (`generating|repainting|completed|failed`, kept 6 h after the end,
+  20 unfinished per owner); a restart interrupts the NovelAI job as well. The web polls
+  every 3 s while a chain works and adds created runs via `GET /api/comfy/runs/{id}`.
+
 ## Style presets (schema 25, 2026-11-29)
 
 - `comfy/style_presets.py`, routes `GET /api/comfy/style-presets[?target=]`, `POST` (201),

@@ -3099,6 +3099,16 @@
             "title": "Negative",
             "type": "string"
           },
+          "novelai": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComfySceneNovelAi"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "position_hints": {
             "default": true,
             "title": "Position Hints",
@@ -3130,6 +3140,150 @@
           }
         },
         "title": "ComfyScene",
+        "type": "object"
+      },
+      "ComfySceneAutoCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "scene": {
+            "$ref": "#/components/schemas/ComfyScene"
+          },
+          "server_id": {
+            "format": "uuid",
+            "title": "Server Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "server_id",
+          "scene"
+        ],
+        "title": "ComfySceneAutoCreate",
+        "type": "object"
+      },
+      "ComfySceneAutoList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ComfySceneAutoView"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ComfySceneAutoList",
+        "type": "object"
+      },
+      "ComfySceneAutoView": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "generation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "image_count": {
+            "title": "Image Count",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "run_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Run Ids",
+            "type": "array"
+          },
+          "server_id": {
+            "title": "Server Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "generating",
+              "repainting",
+              "completed",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "server_id",
+          "status",
+          "generation_id",
+          "image_count",
+          "run_ids",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ComfySceneAutoView",
         "type": "object"
       },
       "ComfySceneBase": {
@@ -3530,6 +3684,99 @@
           "joints"
         ],
         "title": "ComfySceneFigure",
+        "type": "object"
+      },
+      "ComfySceneNovelAi": {
+        "additionalProperties": false,
+        "description": "Full-auto mode: draw the base with NovelAI first, then repaint it (one run per image).\n\nCharacter prompts come from the figures (feature tags, LoRA triggers removed) at the\ncentres of their regions; the scene prompt is the NovelAI base prompt.",
+        "properties": {
+          "cfg_scale": {
+            "default": 5,
+            "maximum": 20.0,
+            "minimum": 0.0,
+            "title": "Cfg Scale",
+            "type": "number"
+          },
+          "denoise": {
+            "default": 0.65,
+            "maximum": 1.0,
+            "minimum": 0.05,
+            "title": "Denoise",
+            "type": "number"
+          },
+          "model": {
+            "default": "nai-diffusion-5-full",
+            "enum": [
+              "nai-diffusion-5-full",
+              "nai-diffusion-5-curated",
+              "nai-diffusion-4-5-full",
+              "nai-diffusion-4-5-curated"
+            ],
+            "title": "Model",
+            "type": "string"
+          },
+          "negative_prompt": {
+            "default": "",
+            "maxLength": 3000,
+            "title": "Negative Prompt",
+            "type": "string"
+          },
+          "quality": {
+            "default": true,
+            "title": "Quality",
+            "type": "boolean"
+          },
+          "regions": {
+            "default": "faces",
+            "enum": [
+              "faces",
+              "position"
+            ],
+            "title": "Regions",
+            "type": "string"
+          },
+          "sample_count": {
+            "default": 1,
+            "maximum": 4.0,
+            "minimum": 1.0,
+            "title": "Sample Count",
+            "type": "integer"
+          },
+          "sampler": {
+            "default": "k_euler_ancestral",
+            "pattern": "^[A-Za-z0-9_+.-]{1,80}$",
+            "title": "Sampler",
+            "type": "string"
+          },
+          "steps": {
+            "default": 28,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Steps",
+            "type": "integer"
+          },
+          "style_prompt": {
+            "default": "",
+            "maxLength": 3000,
+            "title": "Style Prompt",
+            "type": "string"
+          },
+          "upscale": {
+            "default": 1.5,
+            "maximum": 2.0,
+            "minimum": 1.0,
+            "title": "Upscale",
+            "type": "number"
+          },
+          "upscale_denoise": {
+            "default": 0.4,
+            "maximum": 1.0,
+            "minimum": 0.05,
+            "title": "Upscale Denoise",
+            "type": "number"
+          }
+        },
+        "title": "ComfySceneNovelAi",
         "type": "object"
       },
       "ComfySceneRegion": {
@@ -14790,6 +15037,186 @@
           }
         },
         "summary": "Comfy Run Stop"
+      }
+    },
+    "/api/comfy/scene-autos": {
+      "get": {
+        "operationId": "comfy_scene_autos_api_comfy_scene_autos_get",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfySceneAutoList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Scene Autos"
+      },
+      "post": {
+        "operationId": "comfy_scene_auto_create_api_comfy_scene_autos_post",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComfySceneAutoCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfySceneAutoView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Scene Auto Create"
       }
     },
     "/api/comfy/scene-draft": {

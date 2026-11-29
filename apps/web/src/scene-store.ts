@@ -1,7 +1,7 @@
 import { makeAutoObservable, reaction, runInAction } from 'mobx'
 import type {
   ComfyApi, ComfyCharacterPreset, ComfyCharacterPresetInput, ComfyPosePreset, ComfyPosePresetInput, ComfyRunDetail,
-  ComfySceneCompileResult, ComfySceneDraft,
+  ComfySceneAuto, ComfySceneCompileResult, ComfySceneDraft,
 } from './comfy-api'
 import {
   MAX_FIGURES, applyPosePreset, dragJointPose, splitActionTags, type JointDragMode, autoRegion, defaultDraft, featurePrompt, dragRegion, freeSlot, mirrorFigure, newFigure,
@@ -13,7 +13,7 @@ import type { GenerationView } from './api'
 
 export type SceneClient = Pick<ComfyApi, 'characterPresets' | 'createCharacterPreset' | 'updateCharacterPreset' | 'deleteCharacterPreset'
   | 'posePresets' | 'createPosePreset' | 'updatePosePreset' | 'deletePosePreset' | 'compileScene' | 'poseImage' | 'createSceneRun'
-  | 'sceneDraft' | 'saveSceneDraft'>
+  | 'sceneDraft' | 'saveSceneDraft'> & Partial<Pick<ComfyApi, 'createSceneAuto' | 'sceneAutos' | 'run'>>
 export type DraftStorage = Pick<Storage, 'getItem' | 'removeItem'>
 export type DraftSyncStatus = 'loading' | 'load_error' | 'conflict' | 'saving' | 'error' | 'unsaved' | 'saved'
 export type RegionHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se'
@@ -57,6 +57,10 @@ export class SceneStore {
   /** Dragging a joint also moves its children (face with the nose, hand with the elbow...). */
   linkJoints = true
   characters: ComfyCharacterPreset[] = []
+  /** Full-auto NovelAI chains of this session's owner (server memory, newest first). */
+  autos: ComfySceneAuto[] = []
+  private autoTimer: ReturnType<typeof setTimeout> | null = null
+  private announced = new Set<string>()
   poses: ComfyPosePreset[] = []
   acting = false
   error = ''
@@ -87,8 +91,9 @@ export class SceneStore {
     this.draft = defaultDraft()
     this.selectedId = this.draft.figures[0]?.id ?? null
     // Lookups used inside computed values stay plain functions so their reads are tracked.
-    makeAutoObservable<SceneStore, 'options' | 'lastKey' | 'lastAt' | 'gesture' | 'persistence' | 'epoch' | 'saveAgain'>(this,
+    makeAutoObservable<SceneStore, 'options' | 'lastKey' | 'lastAt' | 'gesture' | 'persistence' | 'epoch' | 'saveAgain' | 'autoTimer' | 'announced'>(this,
       { options: false, lastKey: false, lastAt: false, gesture: false, persistence: false, epoch: false, saveAgain: false,
+        autoTimer: false, announced: false,
         character: false, isPromptAuto: false, poseInput: false },
       { autoBind: true })
     const stop = reaction(() => this.payload, () => { void this.save() }, { delay: SAVE_DELAY_MS })
@@ -480,6 +485,9 @@ export class SceneStore {
   async loadPresets(): Promise<void> {
     const [characters, poses] = await Promise.all([this.options.client.characterPresets(), this.options.client.posePresets()])
     runInAction(() => { this.characters = characters; this.poses = poses })
+    void this.loadAutos().then(() => {
+      if (this.autos.some(chain => chain.status === 'generating' || chain.status === 'repainting')) this.pollAutos()
+    })
   }
 
   async saveCharacter(input: ComfyCharacterPresetInput, id?: string): Promise<ComfyCharacterPreset | undefined> {
@@ -644,6 +652,15 @@ export class SceneStore {
     const problems = this.problems
     if (problems.length) { this.error = problems[0]; return undefined }
     const body = { id: this.newKey(), server_id: serverId, name: this.runName, scene: this.scene }
+    if (this.draft.novelai && !this.draft.base && this.options.client.createSceneAuto) {
+      const create = this.options.client.createSceneAuto
+      const count = this.draft.novelai.sample_count
+      const chain = await this.guarded(() => create(body),
+        `NovelAI 正在生成 ${count} 张底图，完成后会自动加入 ComfyUI 重绘队列（可关闭页面）。`)
+      if (chain) runInAction(() => { this.autos = [chain, ...this.autos.filter(item => item.id !== chain.id)] })
+      this.pollAutos()
+      return undefined
+    }
     const run = await this.guarded(() => this.options.client.createSceneRun(body), '已加入队列，可在下方或图库查看进度。')
     if (run) {
       if (run.notes?.length) runInAction(() => { this.notice = `已加入队列。${run.notes!.join('；')}。` })
@@ -652,8 +669,40 @@ export class SceneStore {
     return run
   }
 
+  /** Refresh the full-auto chains; keeps polling while one is still working. */
+  async loadAutos(): Promise<void> {
+    const list = this.options.client.sceneAutos
+    if (!list) return
+    const epoch = this.epoch
+    let items: ComfySceneAuto[]
+    try { items = await list() } catch { return }
+    if (epoch !== this.epoch) return
+    runInAction(() => { this.autos = items })
+    // Newly created repaint runs show up in the run list like any other scene run.
+    const fetch = this.options.client.run
+    for (const chain of items) {
+      for (const runId of chain.run_ids) {
+        if (this.announced.has(runId) || !fetch) continue
+        this.announced.add(runId)
+        try { this.options.onRun?.(await fetch(runId)) } catch { this.announced.delete(runId) }
+      }
+    }
+  }
+
+  pollAutos(): void {
+    if (this.autoTimer) clearTimeout(this.autoTimer)
+    this.autoTimer = setTimeout(() => {
+      this.autoTimer = null
+      void this.loadAutos().then(() => {
+        if (this.autos.some(chain => chain.status === 'generating' || chain.status === 'repainting')) this.pollAutos()
+      })
+    }, 3000)
+  }
+
   /** Session cleanup: drop server data and the in-memory draft (nothing is kept locally). */
   reset(): void {
+    if (this.autoTimer) { clearTimeout(this.autoTimer); this.autoTimer = null }
+    this.autos = []; this.announced.clear()
     this.epoch += 1
     this.characters = []; this.poses = []; this.compiled = null
     this.error = ''; this.notice = ''; this.acting = false

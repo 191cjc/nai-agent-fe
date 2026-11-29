@@ -22,6 +22,14 @@ export interface SceneBase { generation_id: string; image_index: number; denoise
 export const DEFAULT_BASE_DENOISE = 0.65
 /** Re-draw each detected face with its figure's character LoRA (left-to-right pairing). */
 export interface SceneFaceDetail { enabled: boolean; denoise: number; steps: number; threshold: number }
+/** Full-auto mode: NovelAI draws the base first (one repaint run per image). */
+export const NOVELAI_BASE_MODELS = ['nai-diffusion-5-full', 'nai-diffusion-5-curated', 'nai-diffusion-4-5-full', 'nai-diffusion-4-5-curated'] as const
+export interface SceneNovelAi {
+  model: typeof NOVELAI_BASE_MODELS[number]; style_prompt: string; negative_prompt: string; steps: number; cfg_scale: number; sampler: string
+  quality: boolean; sample_count: number; denoise: number; upscale: number; upscale_denoise: number; regions: 'faces' | 'position'
+}
+export const defaultNovelAi = (): SceneNovelAi => ({ model: 'nai-diffusion-5-full', style_prompt: '', negative_prompt: '', steps: 28, cfg_scale: 5,
+  sampler: 'k_euler_ancestral', quality: true, sample_count: 1, denoise: DEFAULT_BASE_DENOISE, upscale: 1.5, upscale_denoise: 0.4, regions: 'faces' })
 export const defaultFaceDetail = (): SceneFaceDetail => ({ enabled: false, denoise: 0.4, steps: 20, threshold: 0.4 })
 export type SceneSeedMode = 'random' | 'fixed' | 'increment'
 export const UPSCALE_METHODS = ['lanczos', 'bicubic', 'bilinear', 'nearest-exact', 'area'] as const
@@ -42,6 +50,7 @@ export interface Scene {
   repaint: { mode: RepaintMode; scale: number; passes: number[]; steps: number; regional_lora_scale: number; character_lora_scale: number; upscale_method: typeof UPSCALE_METHODS[number] }
   base: SceneBase | null
   face_detail: SceneFaceDetail
+  novelai: SceneNovelAi | null
   keep_first_pass: boolean
   seeds: { mode: SceneSeedMode; value: number | null }
   count: number
@@ -349,7 +358,7 @@ export function defaultDraft(): SceneDraft {
     sampler: { checkpoint: DEFAULT_CHECKPOINT, steps: 28, cfg: 5, name: 'euler_ancestral', scheduler: 'normal' },
     coupling: { base: 0.3, region: 0.7 }, figures: [newFigure(1216 / 832)], cross_negatives: false,
     repaint: { mode: 't4', scale: 1.5, passes: [0.4, 0.35, 0.3], steps: 20, regional_lora_scale: 0.5, character_lora_scale: DEFAULT_CHARACTER_LORA_SCALE, upscale_method: 'lanczos' },
-    base: null, face_detail: defaultFaceDetail(), keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
+    base: null, face_detail: defaultFaceDetail(), novelai: null, keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
   }
 }
 
@@ -432,6 +441,18 @@ function normalizeBase(value: unknown): SceneBase | null {
     upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, 0.4, 0.05, 1), regions: pick(raw.regions, ['faces', 'position'] as const, 'faces') }
 }
 
+function normalizeNovelAi(value: unknown): SceneNovelAi | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = obj(value), base = defaultNovelAi()
+  const sampler = str(raw.sampler, base.sampler, 80).trim()
+  return { model: pick(raw.model, NOVELAI_BASE_MODELS, base.model), style_prompt: str(raw.style_prompt, '', 3000),
+    negative_prompt: str(raw.negative_prompt, '', 3000), steps: int(raw.steps, 28, 1, 50), cfg_scale: num(raw.cfg_scale, 5, 0, 20),
+    sampler: /^[A-Za-z0-9_+.-]{1,80}$/.test(sampler) ? sampler : base.sampler, quality: bool(raw.quality, true),
+    sample_count: int(raw.sample_count, 1, 1, 4), denoise: num(raw.denoise, DEFAULT_BASE_DENOISE, 0.05, 1),
+    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, 0.4, 0.05, 1),
+    regions: pick(raw.regions, ['faces', 'position'] as const, 'faces') }
+}
+
 function normalizeRegion(value: unknown): Region | null {
   if (!value || typeof value !== 'object') return null
   const raw = obj(value)
@@ -490,6 +511,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
       character_lora_scale: num(repaint.character_lora_scale, DEFAULT_CHARACTER_LORA_SCALE, 0, 1),
       upscale_method: pick(repaint.upscale_method, UPSCALE_METHODS, 'lanczos') },
     base: normalizeBase(raw.base),
+    novelai: normalizeNovelAi(raw.novelai),
     face_detail: { enabled: bool(face.enabled, false), denoise: num(face.denoise, 0.4, 0.05, 1), steps: int(face.steps, 20, 1, 150),
       threshold: num(face.threshold, 0.4, 0.05, 0.95) },
     keep_first_pass: bool(raw.keep_first_pass, false),

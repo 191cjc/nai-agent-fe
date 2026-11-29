@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import Depends, Query, Response
 
 from ..thumbnails import ThumbnailBusy
+from .auto_base import AutoBaseService, ComfySceneAutoCreate, ComfySceneAutoList, ComfySceneAutoView
 from .connect import ComfyConnectRequest, ComfyConnectResult, ConnectService
 from .drafts import (
     ComfySceneDraftSave,
@@ -90,7 +91,8 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
                           thumbnails, characters: CharacterPresetStore, poses: PosePresetStore,
                           connect: ConnectService, drafts: SceneDraftStore,
                           training: TrainingService | None = None,
-                          styles: StylePresetStore | None = None):
+                          styles: StylePresetStore | None = None,
+                          autos: AutoBaseService | None = None):
     store = servers.store
     read_errors = {code: {"model": error_model} for code in (401, 404, 422, 503)}
     write_errors = {code: {"model": error_model} for code in (401, 403, 404, 409, 422, 503)}
@@ -385,6 +387,19 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
     async def comfy_scene_run_create(payload: ComfySceneRunCreate,
                                      user: Annotated[object, Depends(require_user)]):
         return await runs.create_scene(user.id, payload)
+
+    if autos is not None:
+        @app.post("/api/comfy/scene-autos", status_code=202, response_model=ComfySceneAutoView,
+                  responses={c: {"model": error_model}
+                             for c in (401, 403, 404, 409, 422, 429, 503)})
+        async def comfy_scene_auto_create(payload: ComfySceneAutoCreate,
+                                          user: Annotated[object, Depends(require_user)]):
+            return await autos.create(user.id, payload)
+
+        @app.get("/api/comfy/scene-autos", response_model=ComfySceneAutoList,
+                 responses={c: {"model": error_model} for c in (401, 422, 503)})
+        def comfy_scene_autos(user: Annotated[object, Depends(require_user)]):
+            return ComfySceneAutoList(items=autos.list(user.id))
 
     @app.post("/api/comfy/templates/analyze", response_model=ComfyWorkflowAnalysis,
               responses={c: {"model": error_model} for c in (401, 403, 422, 503)})

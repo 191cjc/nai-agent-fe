@@ -5,12 +5,12 @@ import {
 } from 'lucide-react'
 import type { ComfyStore } from './comfy-store'
 import { ActiveRuns, ProvisionJobView } from './ComfyShared'
-import { CANVAS_PRESETS, JOINT_NAMES, MAX_FIGURES, UPSCALE_METHODS, canvasSize, joinPrompt, splitActionTags, type DraftFigure } from './scene-geometry'
+import { CANVAS_PRESETS, JOINT_NAMES, MAX_FIGURES, NOVELAI_BASE_MODELS, UPSCALE_METHODS, canvasSize, defaultNovelAi, joinPrompt, splitActionTags, type DraftFigure, type SceneNovelAi } from './scene-geometry'
 import type { SceneStore } from './scene-store'
 import { CharacterPresetManager, PosePresetDrawer, loraLabel } from './ScenePresets'
 import { SkeletonEditor, figureColor } from './SkeletonEditor'
 import { StylePresetBar } from './StylePresetBar'
-import type { ComfyStyleSettings } from './comfy-api'
+import type { ComfySceneAuto, ComfyStyleSettings, NovelAiStyleSettings } from './comfy-api'
 
 /** Number input that only commits valid in-range values (optionally only on blur/Enter). */
 function NumberField({ label, value, min, max, step = 1, integer = false, allowEmpty = false, placeholder, commitOnBlur = false, disabled, onChange }: {
@@ -239,6 +239,61 @@ const ConnectBox = observer(({ store }: { store: ComfyStore }) => {
   </section>
 })
 
+// NovelAI full-auto -----------------------------------------------------------------------
+const NOVELAI_MODEL_LABELS: Record<typeof NOVELAI_BASE_MODELS[number], string> = {
+  'nai-diffusion-5-full': 'V5 Full', 'nai-diffusion-5-curated': 'V5 Curated',
+  'nai-diffusion-4-5-full': 'V4.5 Full', 'nai-diffusion-4-5-curated': 'V4.5 Curated',
+}
+
+const NovelAiSettings = observer(({ store, scene }: { store: ComfyStore; scene: SceneStore }) => {
+  const nai = scene.draft.novelai
+  const set = scene.update
+  if (!nai) return null
+  const edit = (change: (value: SceneNovelAi) => void, key?: string) => set(draft => { if (draft.novelai) change(draft.novelai) }, key)
+  const sizeOk = scene.draft.canvas.w % 64 === 0 && scene.draft.canvas.h % 64 === 0
+  return <>
+    <p className="subtle">人物提示词用每个人物的提示词（角色特征），位置取骨架/区域的中心；场景提示词作为公共提示词。LoRA 触发词会自动去掉。生成完每张底图各建一个重绘任务，可以关闭页面。</p>
+    {!sizeOk && <p className="scene-warning">⚠ 画布宽高需要是 64 的倍数（例如 1216×832、832×1216）。</p>}
+    <div className="scene-grid2">
+      <label className="field"><span>NovelAI 模型</span><select value={nai.model} onChange={event => { const value = event.target.value as SceneNovelAi['model']; edit(n => { n.model = value }) }}>
+        {NOVELAI_BASE_MODELS.map(model => <option key={model} value={model}>{NOVELAI_MODEL_LABELS[model]} · {model}</option>)}</select></label>
+      <NumberField label="底图张数" value={nai.sample_count} min={1} max={4} integer onChange={value => edit(n => { n.sample_count = value ?? 1 }, 'nai-count')} />
+      <NumberField label="步数" value={nai.steps} min={1} max={50} integer onChange={value => edit(n => { n.steps = value ?? 28 }, 'nai-steps')} />
+      <NumberField label="CFG" value={nai.cfg_scale} min={0} max={20} step={0.5} onChange={value => edit(n => { n.cfg_scale = value ?? 5 }, 'nai-cfg')} />
+      <label className="field"><span>采样器</span><input value={nai.sampler} maxLength={80} onChange={event => { const value = event.target.value.trim(); edit(n => { n.sampler = value }, 'nai-sampler') }} /></label>
+    </div>
+    <StylePresetBar<NovelAiStyleSettings> client={store.client} target="novelai" model={nai.model}
+      capture={() => ({ kind: 'novelai', style_prompt: nai.style_prompt, negative_prompt: nai.negative_prompt, steps: nai.steps, cfg_scale: nai.cfg_scale, sampler: nai.sampler, quality: nai.quality })}
+      apply={settings => edit(n => { n.style_prompt = settings.style_prompt; n.negative_prompt = settings.negative_prompt; n.steps = settings.steps; n.cfg_scale = settings.cfg_scale; n.sampler = settings.sampler; n.quality = settings.quality })} />
+    <label className="field comfy-text-field"><span>NovelAI 画风</span>
+      <textarea rows={2} maxLength={3000} value={nai.style_prompt} onChange={event => { const value = event.target.value; edit(n => { n.style_prompt = value }, 'nai-style') }} /></label>
+    <label className="field comfy-text-field"><span>NovelAI 负面提示词</span>
+      <textarea rows={2} maxLength={3000} value={nai.negative_prompt} onChange={event => { const value = event.target.value; edit(n => { n.negative_prompt = value }, 'nai-negative') }} /></label>
+    <Check label="NovelAI 质量标签" checked={nai.quality} onChange={value => edit(n => { n.quality = value })} />
+    <div className="scene-grid2">
+      <NumberField label="重绘强度" value={nai.denoise} min={0.05} max={1} step={0.05} onChange={value => edit(n => { n.denoise = value ?? 0.65 }, 'nai-denoise')} />
+      <NumberField label="放大倍数（1＝不放大）" value={nai.upscale} min={1} max={2} step={0.05} onChange={value => edit(n => { n.upscale = value ?? 1.5 }, 'nai-upscale')} />
+      {nai.upscale > 1 && <NumberField label="放大后重绘强度" value={nai.upscale_denoise} min={0.05} max={1} step={0.05} onChange={value => edit(n => { n.upscale_denoise = value ?? 0.4 }, 'nai-upscale-denoise')} />}
+      <label className="field"><span>重绘区域</span><select value={nai.regions} onChange={event => { const value = event.target.value as SceneNovelAi['regions']; edit(n => { n.regions = value }) }}>
+        <option value="faces">按检测到的人脸自动划分（推荐）</option><option value="position">按人物位置</option></select></label>
+    </div>
+  </>
+})
+
+const AUTO_STATUS: Record<ComfySceneAuto['status'], string> = {
+  generating: 'NovelAI 生成底图中…', repainting: '正在加入 ComfyUI 队列…', completed: '已加入 ComfyUI 队列', failed: '失败',
+}
+
+const AutoChains = observer(({ scene }: { scene: SceneStore }) => {
+  const recent = scene.autos.slice(0, 5)
+  if (!recent.length) return null
+  return <ul className="scene-autos" aria-label="NovelAI 自动底图任务">{recent.map(chain => <li key={chain.id}>
+    <strong>{chain.name}</strong> · {AUTO_STATUS[chain.status]}
+    {chain.status === 'completed' && `（${chain.run_ids.length} 个重绘任务）`}
+    {chain.status === 'failed' && chain.error_message && `：${chain.error_message}${chain.error_code ? `（${chain.error_code}）` : ''}`}
+  </li>)}</ul>
+})
+
 // Settings and run -------------------------------------------------------------------------
 const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: SceneStore }) => {
   const d = scene.draft
@@ -259,6 +314,12 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
       </div>
       <p className="subtle">重绘强度越低越像 NovelAI 原图，越高角色 LoRA 和画风越明显；放大后再重绘能让多人图的小脸和眼睛更清楚。</p>
       <button className="text-action" type="button" onClick={() => { if (window.confirm('移除底图，回到按骨架作图？')) scene.clearBase() }}>移除底图</button>
+    </section>}
+    {!base && <section className="scene-section" aria-label="NovelAI 自动底图">
+      <h3>NovelAI 自动底图</h3>
+      <Check label="先用 NovelAI 按人物和位置生成底图，再自动用角色 LoRA 重绘" checked={d.novelai !== null}
+        onChange={value => set(draft => { draft.novelai = value ? draft.novelai ?? defaultNovelAi() : null; if (value) draft.face_detail.enabled = true })} />
+      {d.novelai && <NovelAiSettings store={store} scene={scene} />}
     </section>}
     <section className="scene-section" aria-label="画风与提示词">
       <h3>画风与提示词</h3>
@@ -310,7 +371,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
         <p className="subtle">脸按从左到右的顺序对应人物区域（中心从左到右）；漏检或多出背景人脸时可能配错，可调检测阈值。需要服务器装有 Impact Subpack 和 face_yolov8m 人脸模型（自定义镜像一键连接会自动补齐）。</p>
       </>}
     </section>
-    {!base && <section className="scene-section" aria-label="修复">
+    {!base && !d.novelai && <section className="scene-section" aria-label="修复">
       <h3>修复</h3>
       <label className="field"><span>修复方式</span><select value={repaint.mode} onChange={event => { const value = event.target.value as typeof repaint.mode; set(draft => { draft.repaint.mode = value }) }}>
         <option value="t4">T4 画风重绘（放大 + 画风多遍，可保留少量角色 LoRA）</option><option value="regional">区域重绘（保留减弱的角色 LoRA）</option><option value="off">关闭</option></select></label>
@@ -353,6 +414,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
         <button className="text-action danger" type="button" onClick={() => { if (window.confirm('清空场景，恢复全部默认设置？（可撤销）')) scene.resetDraft() }}>恢复默认</button>
       </div>
       {!store.serverId && <p className="subtle">先连接或选择一台就绪的服务器。</p>}
+      <AutoChains scene={scene} />
       <ActiveRuns store={store} />
     </section>
   </>

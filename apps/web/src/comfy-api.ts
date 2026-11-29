@@ -121,6 +121,11 @@ export interface NovelAiStyleSettings { kind: 'novelai'; style_prompt: string; n
 export interface ComfyStyleSettings { kind: 'comfy'; lora: string | null; strength: number; trigger: string; quality: string; negative: string; steps: number; cfg: number; sampler: string; scheduler: string }
 export type StyleSettings = NovelAiStyleSettings | ComfyStyleSettings
 export type StyleTarget = StyleSettings['kind']
+export interface ComfySceneAuto {
+  id: string; name: string; server_id: string; status: 'generating' | 'repainting' | 'completed' | 'failed'
+  generation_id: string | null; image_count: number; run_ids: string[]; error_code: string | null; error_message: string | null
+  created_at: number; updated_at: number
+}
 export interface StylePresetInput { name: string; target: StyleTarget; model: string; settings: StyleSettings }
 export interface StylePreset extends StylePresetInput { id: string; created_at: number; updated_at: number }
 
@@ -206,6 +211,10 @@ export class ComfyApi {
   createSceneRun(body: { id: string; server_id: string; name: string | null; scene: Scene }) {
     return this.api.comfy<ComfyRunDetail>('/api/comfy/scene-runs', json(body))
   }
+  createSceneAuto(body: { id: string; server_id: string; name: string | null; scene: Scene }) {
+    return this.api.comfy<ComfySceneAuto>('/api/comfy/scene-autos', json(body))
+  }
+  sceneAutos() { return this.api.comfy<{ items: ComfySceneAuto[] }>('/api/comfy/scene-autos').then(page => page.items) }
   stylePresets(target: StyleTarget) { return this.api.comfy<{ items: StylePreset[] }>(`/api/comfy/style-presets?target=${target}`).then(page => page.items) }
   createStylePreset(input: StylePresetInput) { return this.api.comfy<StylePreset>('/api/comfy/style-presets', json(input)) }
   updateStylePreset(id: string, input: StylePresetInput) { return this.api.comfy<StylePreset>(`/api/comfy/style-presets/${id}`, json(input, 'PUT')) }
@@ -248,6 +257,13 @@ const MESSAGES: Record<string, string> = {
   comfy_ssh_command_invalid: '无法识别这条 ssh 命令，请粘贴形如 ssh -p 26130 root@i-2.gpushare.com 的命令。',
   comfy_character_not_found: '角色预设不存在或已删除。',
   comfy_character_name_taken: '角色预设名称已被使用。',
+  comfy_scene_auto_size: 'NovelAI 底图的宽高必须是 64 的倍数且不超过 2048，请调整画布尺寸。',
+  comfy_scene_auto_prompt: '有人物既没有提示词也没有角色预设特征。',
+  comfy_scene_auto_figures: 'NovelAI 自动底图需要 1-6 个人物。',
+  comfy_scene_auto_required: '这个场景开启了 NovelAI 自动底图，请用「开始作图」提交。',
+  novelai_paused: 'NovelAI 暂时不可用，请稍后再试。',
+  queue_full: 'NovelAI 队列已满，请稍后再试。',
+  generation_not_configured: 'NovelAI 生成服务未配置。',
   style_preset_name_taken: '这个模型下已有同名画风预设。',
   style_preset_not_found: '画风预设不存在，可能已被删除。',
   style_preset_limit: '画风预设太多了（最多 500 个）。',
