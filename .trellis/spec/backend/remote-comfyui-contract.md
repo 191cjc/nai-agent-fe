@@ -222,8 +222,8 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 
 ## Style presets (schema 25, 2026-11-29)
 
-- `comfy/style_presets.py`, routes `GET /api/style-presets[?target=]`, `POST` (201),
-  `PUT|DELETE /api/style-presets/{id}`; errors `style_preset_name_taken` 409,
+- `comfy/style_presets.py`, routes `GET /api/comfy/style-presets[?target=]`, `POST` (201),
+  `PUT|DELETE /api/comfy/style-presets/{id}`; errors `style_preset_name_taken` 409,
   `style_preset_limit` 409 (500 per owner), `style_preset_not_found` 404. Body
   `{name ≤80, target, model (file/model id), settings}`; `settings.kind` must equal target:
   `novelai {style_prompt, negative_prompt ≤3000, steps 1..50, cfg_scale 0..20, sampler,

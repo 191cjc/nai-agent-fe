@@ -298,25 +298,25 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
         return Response(status_code=204)
 
     if styles is not None:
-        @app.get("/api/style-presets", response_model=StylePresetList,
+        @app.get("/api/comfy/style-presets", response_model=StylePresetList,
                  responses={c: {"model": error_model} for c in (401, 422, 503)})
         def style_presets(user: Annotated[object, Depends(require_user)],
                           target: Literal["novelai", "comfy"] | None = None):
             return StylePresetList(items=styles.list(user.id, target))
 
-        @app.post("/api/style-presets", status_code=201, response_model=StylePresetView,
+        @app.post("/api/comfy/style-presets", status_code=201, response_model=StylePresetView,
                   responses={c: {"model": error_model} for c in (401, 403, 409, 422, 503)})
         def style_preset_create(payload: StylePresetCreate,
                                 user: Annotated[object, Depends(require_user)]):
             return styles.create(user.id, payload)
 
-        @app.put("/api/style-presets/{preset_id}", response_model=StylePresetView,
+        @app.put("/api/comfy/style-presets/{preset_id}", response_model=StylePresetView,
                  responses=write_errors)
         def style_preset_update(preset_id: UUID, payload: StylePresetCreate,
                                 user: Annotated[object, Depends(require_user)]):
             return styles.update(user.id, str(preset_id), payload)
 
-        @app.delete("/api/style-presets/{preset_id}", status_code=204, responses=write_errors)
+        @app.delete("/api/comfy/style-presets/{preset_id}", status_code=204, responses=write_errors)
         def style_preset_delete(preset_id: UUID, user: Annotated[object, Depends(require_user)]):
             styles.delete(user.id, str(preset_id))
             return Response(status_code=204)

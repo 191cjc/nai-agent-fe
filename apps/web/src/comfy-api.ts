@@ -206,10 +206,10 @@ export class ComfyApi {
   createSceneRun(body: { id: string; server_id: string; name: string | null; scene: Scene }) {
     return this.api.comfy<ComfyRunDetail>('/api/comfy/scene-runs', json(body))
   }
-  stylePresets(target: StyleTarget) { return this.api.comfy<{ items: StylePreset[] }>(`/api/style-presets?target=${target}`).then(page => page.items) }
-  createStylePreset(input: StylePresetInput) { return this.api.comfy<StylePreset>('/api/style-presets', json(input)) }
-  updateStylePreset(id: string, input: StylePresetInput) { return this.api.comfy<StylePreset>(`/api/style-presets/${id}`, json(input, 'PUT')) }
-  deleteStylePreset(id: string) { return this.api.comfy<void>(`/api/style-presets/${id}`, { method: 'DELETE' }) }
+  stylePresets(target: StyleTarget) { return this.api.comfy<{ items: StylePreset[] }>(`/api/comfy/style-presets?target=${target}`).then(page => page.items) }
+  createStylePreset(input: StylePresetInput) { return this.api.comfy<StylePreset>('/api/comfy/style-presets', json(input)) }
+  updateStylePreset(id: string, input: StylePresetInput) { return this.api.comfy<StylePreset>(`/api/comfy/style-presets/${id}`, json(input, 'PUT')) }
+  deleteStylePreset(id: string) { return this.api.comfy<void>(`/api/comfy/style-presets/${id}`, { method: 'DELETE' }) }
 }
 
 const MESSAGES: Record<string, string> = {
