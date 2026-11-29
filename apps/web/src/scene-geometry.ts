@@ -18,7 +18,7 @@ export interface SceneFigure {
 
 export type RepaintMode = 't4' | 'regional' | 'off'
 /** A stored NovelAI result repainted with character LoRAs instead of drawing from the skeleton. */
-export interface SceneBase { generation_id: string; image_index: number; denoise: number; upscale: number; upscale_denoise: number }
+export interface SceneBase { generation_id: string; image_index: number; denoise: number; upscale: number; upscale_denoise: number; regions: 'faces' | 'position' }
 export const DEFAULT_BASE_DENOISE = 0.65
 /** Re-draw each detected face with its figure's character LoRA (left-to-right pairing). */
 export interface SceneFaceDetail { enabled: boolean; denoise: number; steps: number; threshold: number }
@@ -395,7 +395,7 @@ export function withBase(draft: SceneDraft, base: Pick<SceneBase, 'generation_id
     face_detail: { ...draft.face_detail, enabled: draft.base ? draft.face_detail.enabled : true },
     sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
     base: { generation_id: base.generation_id, image_index: base.image_index, denoise: draft.base?.denoise ?? DEFAULT_BASE_DENOISE,
-      upscale: draft.base?.upscale ?? 1.5, upscale_denoise: draft.base?.upscale_denoise ?? 0.4 },
+      upscale: draft.base?.upscale ?? 1.5, upscale_denoise: draft.base?.upscale_denoise ?? 0.4, regions: draft.base?.regions ?? 'faces' },
   }
 }
 
@@ -429,7 +429,7 @@ function normalizeBase(value: unknown): SceneBase | null {
   const raw = obj(value)
   if (typeof raw.generation_id !== 'string' || !UUID.test(raw.generation_id)) return null
   return { generation_id: raw.generation_id.toLowerCase(), image_index: int(raw.image_index, 0, 0, 7), denoise: num(raw.denoise, DEFAULT_BASE_DENOISE, 0.05, 1),
-    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, 0.4, 0.05, 1) }
+    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, 0.4, 0.05, 1), regions: pick(raw.regions, ['faces', 'position'] as const, 'faces') }
 }
 
 function normalizeRegion(value: unknown): Region | null {

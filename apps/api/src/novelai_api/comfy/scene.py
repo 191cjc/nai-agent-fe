@@ -270,6 +270,9 @@ class ComfySceneBase(BaseModel):
     # 1 = no second pass; otherwise upscale by this factor and repaint at upscale_denoise
     upscale: float = Field(1.5, ge=1, le=2)
     upscale_denoise: float = Field(0.4, ge=0.05, le=1)
+    # faces = re-split the figure regions between the faces detected on the base image
+    # (left to right) when their count matches; position = keep the regions as sent.
+    regions: Literal["faces", "position"] = "faces"
 
 
 class ComfySceneFaceDetail(BaseModel):
@@ -682,6 +685,43 @@ def base_regions(figures: list[ComfySceneFigure]) -> list[ComfySceneRegion]:
     count = len(figures)
     return [figure.region or ComfySceneRegion(x=index / count, y=0, w=1 / count, h=1)
             for index, figure in enumerate(figures)]
+
+
+def face_regions(scene: ComfyScene, faces: list[tuple[float, float, float, float]] | None
+                 ) -> tuple[ComfyScene, str | None]:
+    """Split the base-scene figure regions halfway between detected faces.
+
+    Faces (pixel boxes) are sorted by centre and paired with the figures sorted by their
+    current region centre. Any count mismatch or missing detection keeps the regions as
+    sent and explains why.
+    """
+    count = len(scene.figures)
+    if scene.base is None or scene.base.regions != "faces" or count < 2:
+        return scene, None
+    if faces is None:
+        return scene, "人脸检测不可用，按 NovelAI 人物位置划分重绘区域"
+    if len(faces) != count:
+        return scene, (f"检测到 {len(faces)} 张脸、{count} 个人物，数量不符，"
+                       "按 NovelAI 人物位置划分重绘区域")
+    width = scene.canvas.w
+    centres = sorted(min(1.0, max(0.0, (box[0] + box[2]) / 2 / width)) for box in faces)
+    middles = [round((left + right) / 2, 4)
+               for left, right in zip(centres, centres[1:], strict=False)]
+    edges = [0.0, *middles, 1.0]
+    current = base_regions(scene.figures)
+    order = sorted(range(count), key=lambda i: _centre(current[i]))
+    figures = list(scene.figures)
+    for rank, index in enumerate(order):
+        region = ComfySceneRegion(x=edges[rank], y=0, w=round(edges[rank + 1] - edges[rank], 4),
+                                  h=1)
+        figures[index] = figures[index].model_copy(update={"region": region})
+    split = "、".join(f"{edge:.0%}" for edge in edges[1:-1])
+    note = f"按检测到的 {count} 张脸划分重绘区域（分界 {split}）"
+    return scene.model_copy(update={"figures": figures}), note
+
+
+def _centre(region: ComfySceneRegion | None) -> float:
+    return region.x + region.w / 2 if region is not None else 0.5
 
 
 def _plain_sampler(name: str) -> str:

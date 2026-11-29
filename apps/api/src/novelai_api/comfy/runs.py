@@ -10,6 +10,7 @@ ordinal; an unreachable host pauses the server lane with backoff.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -24,7 +25,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..db import Database
 from .images import FORMATS, ComfyImageStore, InvalidImage, StorageUnavailable, inspect_image
-from .scene import ComfyScene, SceneError, compile_scene, render_pose, reseed_repaint
+from .profiles import CUSTOM_IMAGE_DIR
+from .scene import (
+    FACE_MODEL,
+    ComfyScene,
+    SceneError,
+    compile_scene,
+    face_regions,
+    render_pose,
+    reseed_repaint,
+)
 from .servers import ComfyFailure, ServerStore, remote_failure
 from .ssh import RemoteConnector, RemoteError
 from .templates import (
@@ -54,6 +64,16 @@ RunStatus = Literal["running", "stopping", "completed", "stopped", "failed"]
 ItemStatus = Literal["submitting", "running", "succeeded", "failed", "outcome_unknown",
                      "stopped"]
 
+
+# Prints "FACES [[x1, y1, x2, y2], ...]" for the base64 PNG on stdin (CPU: no VRAM).
+FACE_DETECT_SCRIPT = r"""
+import base64, io, json, sys
+from PIL import Image
+from ultralytics import YOLO
+image = Image.open(io.BytesIO(base64.b64decode(sys.stdin.read()))).convert("RGB")
+result = YOLO(sys.argv[1])(image, conf=0.4, device="cpu", verbose=False)[0]
+print("FACES " + json.dumps([[round(v, 1) for v in box] for box in result.boxes.xyxy.tolist()]))
+"""
 
 class ComfyRunCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -155,6 +175,7 @@ class ComfyRunView(BaseModel):
 class ComfyRunDetail(ComfyRunView):
     items: list[ComfyItemView]
     scene: dict[str, Any] | None = None  # frozen scene spec of scene runs
+    notes: list[str] = Field(default_factory=list)  # compile / region notes of scene runs
 
 
 class ComfyRunPage(BaseModel):
@@ -243,7 +264,8 @@ class RunStore:
         return run_id
 
     def create_scene(self, user_id: str, payload: ComfySceneRunCreate,
-                     characters, base_sha256: str | None = None) -> tuple[str, bytes | None]:
+                     characters, base_sha256: str | None = None,
+                     notes: list[str] | None = None) -> tuple[str, bytes | None]:
         """Compile and freeze a scene run. Returns (run_id, pose PNG if newly created)."""
         server = self._servers.get(user_id, str(payload.server_id))
         scene = payload.scene
@@ -276,7 +298,7 @@ class RunStore:
         meta = {
             "outputs": compiled.outputs, "pose_image": compiled.pose_image_name,
             "base_image": compiled.base_image_name,
-            "loras": compiled.loras, "warnings": compiled.warnings,
+            "loras": compiled.loras, "warnings": [*(notes or []), *compiled.warnings],
             "presets": {key: vars(value) for key, value in sorted(presets.items())},
         }
         now = _now()
@@ -379,7 +401,8 @@ class RunStore:
         for image in images:
             by_ordinal.setdefault(image["ordinal"], []).append(_image_view(image))
         scene = json.loads(row["scene_json"]) if row["scene_json"] else None
-        return ComfyRunDetail(**view.model_dump(), scene=scene, items=[ComfyItemView(
+        notes = json.loads(row["compiled_json"] or "{}").get("warnings", []) if scene else []
+        return ComfyRunDetail(**view.model_dump(), scene=scene, notes=notes, items=[ComfyItemView(
             ordinal=item["ordinal"], status=item["status"], seed=item["seed"],
             error_code=item["error_code"], error_message=item["error_message"],
             images=by_ordinal.get(item["ordinal"], []), started_at=item["started_at"],
@@ -676,10 +699,45 @@ class RunService:
         png = output.getvalue()
         return png, hashlib.sha256(png).hexdigest()
 
+    async def _detect_faces(self, user_id: str, server_id: str,
+                            png: bytes) -> list[tuple[float, float, float, float]] | None:
+        """Face boxes on the base image, detected on the GPU host's CPU; None = unavailable."""
+        try:
+            server = await asyncio.to_thread(self._servers.get, user_id, server_id)
+            target = await asyncio.to_thread(self._servers.target, user_id, server_id)
+            directory = server.install_dir or CUSTOM_IMAGE_DIR
+            async with self._connector.session(target) as session:
+                result = await session.run(
+                    [f"{directory}/venv/bin/python", "-I", "-c", FACE_DETECT_SCRIPT,
+                     f"{directory}/ComfyUI/models/ultralytics/{FACE_MODEL}"],
+                    timeout=90, stdin=base64.b64encode(png).decode())
+        except (RemoteError, ComfyFailure):
+            return None
+        if result.exit_status != 0:
+            return None
+        for line in reversed(result.stdout.splitlines()):
+            if line.startswith("FACES "):
+                try:
+                    boxes = json.loads(line[6:])
+                    return [tuple(float(value) for value in box[:4]) for box in boxes]
+                except (ValueError, TypeError):
+                    return None
+        return None
+
     async def create_scene(self, user_id: str, payload: ComfySceneRunCreate) -> ComfyRunDetail:
         base = await asyncio.to_thread(self._base_image, user_id, payload.scene)
+        notes: list[str] = []
+        scene = payload.scene
+        if base is not None and scene.base is not None and scene.base.regions == "faces" \
+                and len(scene.figures) > 1:
+            faces = await self._detect_faces(user_id, str(payload.server_id), base[0])
+            scene, note = face_regions(scene, faces)
+            payload = payload.model_copy(update={"scene": scene})
+            if note:
+                notes.append(note)
         run_id, pose_png = await asyncio.to_thread(self.store.create_scene, user_id, payload,
-                                                   self.characters, base[1] if base else None)
+                                                   self.characters, base[1] if base else None,
+                                                   notes)
         files = [(POSE_FILE, pose_png)] if pose_png is not None else []
         if base is not None:
             files.append((BASE_FILE, base[0]))

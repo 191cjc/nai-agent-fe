@@ -645,7 +645,10 @@ export class SceneStore {
     if (problems.length) { this.error = problems[0]; return undefined }
     const body = { id: this.newKey(), server_id: serverId, name: this.runName, scene: this.scene }
     const run = await this.guarded(() => this.options.client.createSceneRun(body), '已加入队列，可在下方或图库查看进度。')
-    if (run) this.options.onRun?.(run)
+    if (run) {
+      if (run.notes?.length) runInAction(() => { this.notice = `已加入队列。${run.notes!.join('；')}。` })
+      this.options.onRun?.(run)
+    }
     return run
   }
 

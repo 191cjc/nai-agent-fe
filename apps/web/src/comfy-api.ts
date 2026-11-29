@@ -98,7 +98,7 @@ export interface ComfyRun {
   error_code: string | null; error_message: string | null; cover_image_id: string | null
   created_at: number; updated_at: number; finished_at: number | null
 }
-export interface ComfyRunDetail extends ComfyRun { items: ComfyItem[]; scene?: Record<string, unknown> | null }
+export interface ComfyRunDetail extends ComfyRun { items: ComfyItem[]; scene?: Record<string, unknown> | null; notes?: string[] }
 
 export interface ComfyCharacterPresetInput { name: string; lora_name: string | null; trigger: string; strength: number; positive: string; negative: string }
 export interface ComfyCharacterPreset extends ComfyCharacterPresetInput { id: string; created_at: number; updated_at: number }

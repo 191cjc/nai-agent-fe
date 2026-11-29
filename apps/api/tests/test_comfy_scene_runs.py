@@ -23,7 +23,7 @@ from test_generations import login
 from novelai_api.comfy.keys import KeyStore, key_root
 from novelai_api.comfy.presets import builtin_poses
 from novelai_api.comfy.scene import ComfyScene, ComfySceneCanvas, render_pose
-from novelai_api.comfy.ssh import HttpResult
+from novelai_api.comfy.ssh import CommandResult, HttpResult
 from novelai_api.db import Database
 
 SCENE_CLASSES = {
@@ -81,6 +81,14 @@ class SceneSession(ComfySession):
             return HttpResult(self.comfy.upload_status, "application/json",
                               _json({"name": name, "subfolder": "", "type": "input"}))
         return await super().comfy_http(method, path, json=json, params=params, **kwargs)
+
+    async def run(self, argv, *, timeout, stdin=None):
+        """Face detection on the base image (FACE_DETECT_SCRIPT); ``comfy.faces`` = boxes."""
+        self.comfy.commands = [*getattr(self.comfy, "commands", []), list(argv)]
+        faces = getattr(self.comfy, "faces", None)
+        if faces is None:
+            return CommandResult(1, "", "No module named ultralytics")
+        return CommandResult(0, "Ultralytics settings ...\nFACES " + _json(faces).decode(), "")
 
 
 class SceneConnector(ComfyConnector):
@@ -510,3 +518,24 @@ def test_novelai_base_scene_uploads_base_and_repaints_regionally(
         assert "(" not in prompt["2102"]["inputs"]["text"].split(",")[-1]
         run_dir = database.path.parent / "comfy-images" / run["id"]
         assert (run_dir / ".base.png").read_bytes() == content
+        assert run["notes"][0].startswith("人脸检测不可用")
+        command = comfy.commands[0]
+        assert command[0].endswith("/venv/bin/python") and command[-1].endswith(
+            "/ComfyUI/models/ultralytics/bbox/face_yolov8m.pt")
+
+        # Two faces found: the split follows them (centres 0.25 and 0.75 -> 0.5 moves
+        # to halfway between 0.2 and 0.6 = 0.4).
+        comfy.faces = [[256.0, 10.0, 358.4, 90.0], [51.2, 12.0, 153.6, 95.0]]
+        faced = client.post("/api/comfy/scene-runs", headers=ORIGIN,
+                            json={**payload, "id": str(uuid.uuid4())})
+        assert faced.status_code == 202, faced.text
+        assert faced.json()["notes"][0] == "按检测到的 2 张脸划分重绘区域（分界 40%）"
+        frozen = [figure["region"] for figure in faced.json()["scene"]["figures"]]
+        assert frozen == [{"x": 0.0, "y": 0.0, "w": 0.4, "h": 1.0},
+                          {"x": 0.4, "y": 0.0, "w": 0.6, "h": 1.0}]
+        # A count mismatch keeps the regions as sent.
+        comfy.faces = [[256.0, 10.0, 358.4, 90.0]]
+        single = client.post("/api/comfy/scene-runs", headers=ORIGIN,
+                             json={**payload, "id": str(uuid.uuid4())})
+        assert "数量不符" in single.json()["notes"][0]
+        assert [figure["region"] for figure in single.json()["scene"]["figures"]] == [None, None]

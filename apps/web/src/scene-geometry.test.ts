@@ -284,7 +284,7 @@ test('withBase sizes the canvas to the image and splits figures left to right', 
   assert.equal(based.figures[0].character_preset, 'preset-a')
   assert.ok(based.figures.every(figure => figure.joints.every(joint => joint === null)))
   assert.equal(based.sampler.name, 'euler')
-  assert.deepEqual(based.base, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1, denoise: 0.65, upscale: 1.5, upscale_denoise: 0.4 })
+  assert.deepEqual(based.base, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1, denoise: 0.65, upscale: 1.5, upscale_denoise: 0.4, regions: 'faces' })
   const restored = normalizeDraft(JSON.parse(JSON.stringify(toScene(based))))
   assert.deepEqual(restored.base, based.base)
   assert.equal(normalizeDraft({ ...toScene(based), base: { generation_id: 'not-a-uuid' } }).base, null)

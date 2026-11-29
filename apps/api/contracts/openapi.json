@@ -2588,6 +2588,13 @@
             "title": "Items",
             "type": "array"
           },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
           "phase": {
             "anyOf": [
               {
@@ -3147,6 +3154,15 @@
             "minimum": 0.0,
             "title": "Image Index",
             "type": "integer"
+          },
+          "regions": {
+            "default": "faces",
+            "enum": [
+              "faces",
+              "position"
+            ],
+            "title": "Regions",
+            "type": "string"
           },
           "upscale": {
             "default": 1.5,

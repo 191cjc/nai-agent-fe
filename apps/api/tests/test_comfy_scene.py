@@ -538,3 +538,20 @@ def test_face_detail_on_skeleton_scenes_uses_each_figure_lora() -> None:
     single_graph = compile_scene(single, PRESETS, 1).graph
     assert "3001" not in single_graph
     assert single_graph["3004"]["inputs"]["segs"] == ["301", 0]
+
+
+def test_face_regions_split_between_faces_and_fall_back() -> None:
+    from novelai_api.comfy.scene import face_regions
+
+    scene = _base_duo()  # figure 1 owns the right half, figure 2 the left half
+    split, note = face_regions(scene, [(100, 0, 200, 50), (500, 0, 600, 60)])
+    assert note == "按检测到的 2 张脸划分重绘区域（分界 29%）"
+    # Faces centred at 150 and 550 px of 1216 -> split at 350 / 1216 = 0.2878.
+    assert (split.figures[1].region.x, split.figures[1].region.w) == (0.0, 0.2878)
+    assert (split.figures[0].region.x, split.figures[0].region.w) == (0.2878, 0.7122)
+    same, why = face_regions(scene, None)
+    assert same is scene and why.startswith("人脸检测不可用")
+    same, why = face_regions(scene, [(100, 0, 200, 50)])
+    assert same is scene and "数量不符" in why
+    kept = scene.model_copy(update={"base": scene.base.model_copy(update={"regions": "position"})})
+    assert face_regions(kept, [(1, 1, 2, 2)]) == (kept, None)

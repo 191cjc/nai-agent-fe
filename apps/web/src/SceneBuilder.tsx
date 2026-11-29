@@ -253,6 +253,8 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
       <div className="scene-grid2">
         <NumberField label="重绘强度" value={base.denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.denoise = value ?? 0.65 }, 'base-denoise')} />
         <NumberField label="放大倍数（1＝不放大）" value={base.upscale} min={1} max={2} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.upscale = value ?? 1.5 }, 'base-upscale')} />
+        <label className="field"><span>重绘区域</span><select value={base.regions} onChange={event => { const value = event.target.value as typeof base.regions; set(draft => { if (draft.base) draft.base.regions = value }) }}>
+          <option value="faces">按检测到的人脸自动划分（推荐）</option><option value="position">按 NovelAI 人物位置 / 手动框选</option></select></label>
         {base.upscale > 1 && <NumberField label="放大后重绘强度" value={base.upscale_denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.upscale_denoise = value ?? 0.4 }, 'base-upscale-denoise')} />}
       </div>
       <p className="subtle">重绘强度越低越像 NovelAI 原图，越高角色 LoRA 和画风越明显；放大后再重绘能让多人图的小脸和眼睛更清楚。</p>

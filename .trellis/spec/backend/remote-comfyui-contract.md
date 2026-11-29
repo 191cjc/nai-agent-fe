@@ -210,6 +210,15 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   (≥ 0.5, or its trigger present). `withBase`: canvas = image size, figures sorted by x,
   regions = `midpointRegions` (split halfway between neighbouring centres, no overlap),
   joints cleared, cross-negatives on, face detail switched on the first time.
+- `ComfySceneBase.regions` `faces` (default) | `position`. With `faces` and ≥ 2 figures,
+  `RunService.create_scene` runs `FACE_DETECT_SCRIPT` over SSH on the GPU host
+  (`<install_dir>/venv/bin/python -I -c`, base PNG base64 on stdin, `face_yolov8m` on CPU,
+  last stdout line `FACES [[x1,y1,x2,y2],…]`, timeout 90 s) and `face_regions` re-splits the
+  figure regions halfway between the face centres (figures paired by current region centre);
+  unavailable detection or a count mismatch keeps the regions. The resulting note is stored
+  with the compile warnings and returned as `ComfyRunDetail.notes`; the frozen scene holds
+  the final regions. Person segmentation (`person_yolov8m-seg`) was rejected: 0/12 correct
+  person counts on two-girl NovelAI bases vs 12/12 faces (2026-11-29).
 - `ComfyScene.face_detail = {enabled (False), denoise 0.05..1 (0.4), steps (20), threshold
   0.05..0.95 (0.4)}`, both scene kinds, after the final VAEDecode "8":
   UltralyticsDetectorProvider "300" (`bbox/face_yolov8m.pt`, Impact Subpack) →
