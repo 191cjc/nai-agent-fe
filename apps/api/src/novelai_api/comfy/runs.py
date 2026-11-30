@@ -268,7 +268,8 @@ class RunStore:
     def create_scene(self, user_id: str, payload: ComfySceneRunCreate,
                      characters, base_sha256: str | None = None,
                      notes: list[str] | None = None,
-                     compile_as: ComfyScene | None = None) -> tuple[str, bytes | None]:
+                     compile_as: ComfyScene | None = None,
+                     ) -> tuple[str, bytes | None, dict[str, bytes]]:
         """Compile and freeze a scene run. Returns (run_id, pose PNG if newly created)."""
         server = self._servers.get(user_id, str(payload.server_id))
         scene = payload.scene
@@ -285,7 +286,7 @@ class RunStore:
             ).fetchone()
         if existing is not None:
             if existing["user_id"] == user_id and existing["definition_json"] == definition:
-                return run_id, None
+                return run_id, None, {}
             raise ComfyFailure(409, "comfy_run_conflict", "Run id already used")
         presets = characters.resolve(user_id, {
             str(figure.character_preset) for figure in scene.figures
@@ -302,7 +303,7 @@ class RunStore:
                                node_id=compiled.seed_node, input="seed")
         meta = {
             "outputs": compiled.outputs, "pose_image": compiled.pose_image_name,
-            "base_image": compiled.base_image_name,
+            "base_image": compiled.base_image_name, "mask_images": compiled.mask_image_names,
             "loras": compiled.loras, "warnings": [*(notes or []), *compiled.warnings],
             "presets": {key: vars(value) for key, value in sorted(presets.items())},
         }
@@ -313,7 +314,7 @@ class RunStore:
             ).fetchone()
             if existing is not None:
                 if existing["user_id"] == user_id and existing["definition_json"] == definition:
-                    return run_id, None
+                    return run_id, None, {}
                 raise ComfyFailure(409, "comfy_run_conflict", "Run id already used")
             active = connection.execute(
                 "SELECT COUNT(*) FROM comfy_runs WHERE user_id = ? AND status IN (?, ?)",
@@ -335,7 +336,7 @@ class RunStore:
                  str(base_seed), now, now, scene_json, json.dumps(meta, ensure_ascii=False),
                  compiled.pose_sha256),
             )
-        return run_id, compiled.pose_png
+        return run_id, compiled.pose_png, compiled.masks
 
     def discard_new_run(self, run_id: str) -> None:
         with self._database.connect(write=True) as connection:
@@ -743,12 +744,13 @@ class RunService:
             scene, note = face_regions(scene, faces)
             if note:
                 notes.append(note)
-        run_id, pose_png = await asyncio.to_thread(self.store.create_scene, user_id, payload,
+        run_id, pose_png, masks = await asyncio.to_thread(self.store.create_scene, user_id, payload,
                                                    self.characters, base[1] if base else None,
                                                    notes, scene)
         files = [(POSE_FILE, pose_png)] if pose_png is not None else []
         if base is not None:
             files.append((BASE_FILE, base[0]))
+        files.extend((f".{name}", data) for name, data in masks.items())
         for name, data in files:
             try:
                 await asyncio.to_thread(self.images.put, run_id, name, data)
@@ -885,6 +887,19 @@ class RunService:
         data = await asyncio.to_thread(self.images.read, run["id"], BASE_FILE)
         if data is None or f"base-{hashlib.sha256(data).hexdigest()}.png" != name:
             return "comfy_scene_base_unavailable"
+        uploads = [(name, data)]
+        for mask in meta.get("mask_images") or []:
+            mask_data = await asyncio.to_thread(self.images.read, run["id"], f".{mask}")
+            if mask_data is None or f"mask-{hashlib.sha256(mask_data).hexdigest()}.png" != mask:
+                return "comfy_scene_base_unavailable"
+            uploads.append((mask, mask_data))
+        for name, data in uploads:
+            error = await self._upload_input(session, name, data)
+            if error:
+                return error
+        return None
+
+    async def _upload_input(self, session, name: str, data: bytes) -> str | None:
         response = await session.comfy_http(
             "POST", "/upload/image", timeout=300, max_bytes=64 * 1024,
             files={"image": (name, data, "image/png")},

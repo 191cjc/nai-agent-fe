@@ -14,6 +14,8 @@ export interface SceneFigure {
   lora_strength: number | null
   prompt: string
   extra_negative: string
+  /** Brush region (NovelAI-base repaints): run lengths on the 8-px grid, see mask-paint.ts. */
+  mask: string | null
 }
 
 export type RepaintMode = 't4' | 'regional' | 'off'
@@ -345,7 +347,7 @@ const uid = () => globalThis.crypto.randomUUID()
 
 export function newFigure(aspect: number, cx = 0.5): DraftFigure {
   return { id: uid(), action: '', joints: standingJoints(aspect, cx), region: null, character_preset: null,
-    lora_strength: null, prompt: '', extra_negative: '' }
+    lora_strength: null, prompt: '', extra_negative: '', mask: null }
 }
 
 /** T4 repaint keeps the character LoRA at this fraction (GPU tests 2026-11-25; 0 = style only). */
@@ -415,8 +417,8 @@ export function toScene(draft: SceneDraft): Scene {
   return {
     ...copy,
     seeds: { mode: copy.seeds.mode, value: copy.seeds.mode === 'random' ? null : copy.seeds.value },
-    figures: copy.figures.map(({ joints, region, character_preset, lora_strength, prompt, action, extra_negative }) =>
-      ({ joints, region, character_preset, lora_strength, prompt: joinPrompt(prompt, action), extra_negative })),
+    figures: copy.figures.map(({ joints, region, character_preset, lora_strength, prompt, action, extra_negative, mask }) =>
+      ({ joints, region, character_preset, lora_strength, prompt: joinPrompt(prompt, action), extra_negative, mask: mask ?? null })),
   }
 }
 
@@ -488,6 +490,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
       character_preset: typeof figure.character_preset === 'string' && figure.character_preset ? figure.character_preset : null,
       lora_strength: nullableNum(figure.lora_strength, -4, 4),
       prompt: stripAction(str(figure.prompt, ''), str(figure.action, '', 2000)), extra_negative: str(figure.extra_negative, ''),
+      mask: typeof figure.mask === 'string' && figure.mask.length <= 400000 && /^\d+(,\d+)*$/.test(figure.mask) ? figure.mask : null,
     }
   }) : base.figures
   const seedValue = nullableNum(seeds.value, 0, Number.MAX_SAFE_INTEGER)
@@ -572,7 +575,7 @@ export function applyPosePreset(draft: SceneDraft, preset: PosePresetLike, chara
       joints: normalizeJoints(pose.joints, canvas.w / canvas.h), region: pose.region ? { ...pose.region } : null,
       character_preset: previous?.character_preset ?? null, lora_strength: previous?.lora_strength ?? null,
       prompt: previous?.prompt ?? featurePrompt(character),
-      extra_negative: previous?.extra_negative ?? '',
+      extra_negative: previous?.extra_negative ?? '', mask: null,
     }
   })
   return {

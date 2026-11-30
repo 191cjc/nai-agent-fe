@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
+import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { observer } from 'mobx-react-lite'
 import {
   LIMBS, figureRegion, jointColor, limbColor, limbPolygon, lineWidthPx,
@@ -6,6 +6,7 @@ import {
 } from './scene-geometry'
 import { webPath } from './api'
 import type { RegionHandle, SceneStore } from './scene-store'
+import { MASK_CELL, maskGrid, maskOverlay } from './mask-paint'
 
 export const FIGURE_COLORS = ['#f5c26b', '#7dd3fc', '#f9a8d4', '#86efac', '#c4b5fd', '#fca5a5', '#fde68a', '#99f6e4']
 export const figureColor = (index: number) => FIGURE_COLORS[index % FIGURE_COLORS.length]
@@ -14,6 +15,7 @@ type Drag =
   | { kind: 'joint'; id: string; joint: number }
   | { kind: 'figure'; id: string; start: Point }
   | { kind: 'region'; id: string; handle: RegionHandle; start: Point }
+  | { kind: 'paint'; id: string; last: Point; erase: boolean }
 
 const polygonPoints = (points: Point[]) => points.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ')
 
@@ -46,6 +48,7 @@ export function SkeletonPreview({ scene, className }: { scene: Pick<SceneDraft, 
 export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
   const svgRef = useRef<SVGSVGElement>(null)
   const drag = useRef<Drag | null>(null)
+  const [cursor, setCursor] = useState<Point | null>(null)
   const { w, h } = scene.draft.canvas
   const stroke = lineWidthPx(scene.draft.canvas)
   const hit = Math.max(stroke * 1.8, Math.max(w, h) / 70)
@@ -59,7 +62,7 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
   }
 
   const begin = (event: ReactPointerEvent<SVGElement>, next: Drag) => {
-    if (event.button !== 0) return
+    if (event.button !== 0 && !(next.kind === 'paint' && event.button === 2)) return
     event.stopPropagation(); event.preventDefault()
     svgRef.current?.setPointerCapture(event.pointerId)
     scene.beginGesture(next.id)
@@ -67,10 +70,16 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
   }
 
   const move = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (painting) setCursor(toCanvas(event))
     const current = drag.current
     if (!current) return
     const point = toCanvas(event)
     if (!point) return
+    if (current.kind === 'paint') {
+      scene.paintStroke(current.id, current.last, point, current.erase)
+      current.last = point
+      return
+    }
     if (current.kind === 'joint') {
       // Alt: this joint only; Shift: swing around its parent joint; otherwise the linked setting.
       const mode = event.altKey ? 'single' : event.shiftKey ? 'rotate' : scene.linkJoints ? 'linked' : 'single'
@@ -117,6 +126,15 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
 
   const figures = scene.draft.figures
   const selected = scene.selected
+  const painting = Boolean(scene.draft.base && selected && scene.brushMode !== 'off')
+  const grid = maskGrid(w, h)
+  const startPaint = (event: ReactPointerEvent<SVGRectElement>) => {
+    const point = toCanvas(event)
+    if (!point || !selected) return
+    const erase = scene.brushMode === 'erase' || event.button === 2
+    begin(event, { kind: 'paint', id: selected.id, last: point, erase })
+    scene.paintStroke(selected.id, point, point, erase)
+  }
   return <div className="scene-canvas">
     <svg ref={svgRef} viewBox={`0 0 ${w} ${h}`} role="application" aria-label={`骨架编辑器 ${w}×${h}：拖动关节或身体，选中人物后可调整区域框`}
       onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={() => { if (drag.current) { drag.current = null; scene.endGesture() } }}
@@ -128,6 +146,9 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
         <PoseShapes joints={figure.joints} w={w} h={h} stroke={stroke}
           onLimbDown={event => { const start = toCanvas(event); if (start) begin(event, { kind: 'figure', id: figure.id, start }) }} />
       </g>)}
+      {scene.draft.base && figures.map((figure, index) => figure.mask && <image key={`mask-${figure.id}`} href={maskOverlay(figure.mask, grid.cols, grid.rows, figureColor(index))}
+        width={grid.cols * MASK_CELL} height={grid.rows * MASK_CELL} preserveAspectRatio="none" opacity={figure.id === selected?.id ? 0.5 : 0.3}
+        style={{ imageRendering: 'pixelated' }} pointerEvents="none" />)}
       {figures.map((figure, index) => {
         const region = figureRegion(figure)
         return region ? regionBox(region, index, figure.id === selected?.id, figure.region !== null, figure.id) : null
@@ -138,6 +159,10 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
           stroke={figure.id === selected?.id ? figureColor(index) : 'transparent'} strokeWidth={Math.max(w, h) / 500}
           onPointerDown={event => { begin(event, { kind: 'joint', id: figure.id, joint: jointIndex }); scene.selectJoint(jointIndex) }} />)}
       </g>)}
+      {painting && <rect width={w} height={h} fill="transparent" className="scene-paint" onPointerDown={startPaint}
+        onPointerLeave={() => setCursor(null)} onContextMenu={event => event.preventDefault()} />}
+      {painting && cursor && <circle cx={cursor[0] * w} cy={cursor[1] * h} r={scene.brushSize * MASK_CELL} fill="none"
+        stroke={scene.brushMode === 'erase' ? '#fff' : figureColor(scene.selectedIndex)} strokeWidth={Math.max(w, h) / 400} pointerEvents="none" />}
     </svg>
   </div>
 })

@@ -85,6 +85,8 @@ REPAINT_LORA_BASE = 1601  # T4 repaint character LoRA of figure i (0-based): 160
 R_NEGPIP, R_TEXT, R_NEGATIVE, R_BASE_MASK, R_COUPLE = "110", "111", "112", "113", "114"
 CN_LOADER, POSE_IMAGE, CN_APPLY = "140", "141", "142"
 BASE_IMAGE, BASE_ENCODE = "20", "21"
+MASK_CELL = 8  # brush grid cell in canvas pixels (= one latent cell)
+MASK_BASE = 2300  # LoadImageMask of figure i (0-based): 2300 + i
 # Face detailer: detector 300, SEGS 301; the i-th face from the left (0-based) uses
 # 3000 + 10 * i + 1 (filter), +2/+3 (texts), +4 (detailer); skeleton scenes add figure i's
 # own character LoRA as 3000 + 10 * i + 5.
@@ -226,6 +228,9 @@ class ComfySceneFigure(BaseModel):
     lora_strength: float | None = Field(None, ge=-4, le=4)  # null = preset default
     prompt: str = Field("", max_length=MAX_TEXT)
     extra_negative: str = Field("", max_length=MAX_TEXT)
+    # Brush region (NovelAI-base repaints): run lengths over the MASK_CELL grid of the
+    # canvas, row-major, alternating unpainted/painted and starting with unpainted.
+    mask: str | None = Field(None, max_length=400_000, pattern=r"^\d+(,\d+)*$")
 
     @field_validator("joints")
     @classmethod
@@ -375,6 +380,11 @@ class CompiledScene:
     loras: list[str]
     warnings: list[str] = field(default_factory=list)
     base_sha256: str | None = None
+    masks: dict[str, bytes] = field(default_factory=dict)  # uploaded name -> PNG
+
+    @property
+    def mask_image_names(self) -> list[str]:
+        return list(self.masks)
 
     @property
     def pose_image_name(self) -> str | None:
@@ -756,6 +766,81 @@ def _centre(region: ComfySceneRegion | None) -> float:
     return region.x + region.w / 2 if region is not None else 0.5
 
 
+def mask_grid(canvas: ComfySceneCanvas) -> tuple[int, int]:
+    return -(-canvas.w // MASK_CELL), -(-canvas.h // MASK_CELL)
+
+
+def decode_mask(text: str, cols: int, rows: int) -> bytearray:
+    cells = bytearray(cols * rows)
+    position, painted = 0, False
+    for run in (int(part) for part in text.split(",")):
+        if position + run > len(cells):
+            raise SceneError("comfy_scene_mask_size", "A brush region does not fit the canvas")
+        if painted:
+            cells[position:position + run] = b"\x01" * run
+        position += run
+        painted = not painted
+    if position != len(cells):
+        raise SceneError("comfy_scene_mask_size", "A brush region does not fit the canvas")
+    return cells
+
+
+def _cells(start: float, size: float, count: int) -> tuple[int, int]:
+    """Grid cells covered by [start, start + size) (fractions; rounding noise ignored)."""
+    first = max(0, min(count, int(start * count + 1e-6)))
+    last = max(first, min(count, math.ceil((start + size) * count - 1e-6)))
+    return first, last
+
+
+def brush_masks(scene: ComfyScene, regions: list[ComfySceneRegion]
+                ) -> tuple[list[bytes], list[ComfySceneRegion]] | None:
+    """Per-figure region masks (image-sized PNGs) when any figure has a brush region.
+
+    Painted figures own their painted cells (the first figure wins an overlap); box
+    figures own their box minus every painted cell. Also returns each mask's bounding box
+    (for left-to-right face pairing). None = no brush regions (boxes only).
+    """
+    if not any(figure.mask for figure in scene.figures):
+        return None
+    cols, rows = mask_grid(scene.canvas)
+    taken = bytearray(cols * rows)
+    owned: list[bytearray | None] = []
+    for figure in scene.figures:
+        if not figure.mask:
+            owned.append(None)
+            continue
+        cells = decode_mask(figure.mask, cols, rows)
+        for index, value in enumerate(cells):
+            if value and taken[index]:
+                cells[index] = 0
+            elif value:
+                taken[index] = 1
+        owned.append(cells)
+    pngs, boxes = [], []
+    for figure_index, cells in enumerate(owned):
+        if cells is None:
+            region = regions[figure_index]
+            x0, x1 = _cells(region.x, region.w, cols)
+            y0, y1 = _cells(region.y, region.h, rows)
+            cells = bytearray(cols * rows)
+            for row in range(y0, y1):
+                for col in range(x0, x1):
+                    index = row * cols + col
+                    if not taken[index]:
+                        cells[index] = 1
+        grid = Image.frombytes("L", (cols, rows), bytes(value * 255 for value in cells))
+        image = grid.resize((cols * MASK_CELL, rows * MASK_CELL), Image.NEAREST).crop(
+            (0, 0, scene.canvas.w, scene.canvas.h))
+        output = io.BytesIO()
+        image.save(output, "PNG")
+        pngs.append(output.getvalue())
+        box = grid.getbbox()
+        boxes.append(ComfySceneRegion(x=box[0] / cols, y=box[1] / rows,
+                                      w=(box[2] - box[0]) / cols, h=(box[3] - box[1]) / rows)
+                     if box else regions[figure_index])
+    return pngs, boxes
+
+
 def _plain_sampler(name: str) -> str:
     # Impact RegionalSampler samples step segments; ancestral samplers re-noise each
     # segment and produce pure colour noise (verified 2026-11-26).
@@ -832,7 +917,8 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
                 f"{b + 4}{suffix}", "KSamplerAdvancedProvider", cfg=_round(scene.sampler.cfg),
                 sampler_name=sampler, scheduler=scene.sampler.scheduler, sigma_factor=1.0,
                 basic_pipe=figure_pipe)
-            mask = _mask(graph, f"{b + 5}{suffix}", samples, regions[index], 1.0)
+            mask = masks[index] if masks else _mask(graph, f"{b + 5}{suffix}", samples,
+                                                    regions[index], 1.0)
             combined[f"regional_prompts{index + 1}"] = graph.add(
                 f"{b + 6}{suffix}", "RegionalPrompt", mask=mask,
                 advanced_sampler=figure_provider, variation_seed=0, variation_strength=0.0,
@@ -847,6 +933,16 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
 
     regions = base_regions(figures)
     parts = [figure_parts(index) for index in range(len(figures))]
+    brushed = brush_masks(scene, regions) if len(figures) > 1 else None
+    masks: list[list] = []
+    mask_files: dict[str, bytes] = {}
+    if brushed is not None:
+        pngs, regions = brushed
+        for index, png in enumerate(pngs):
+            name = f"mask-{hashlib.sha256(png).hexdigest()}.png"
+            mask_files[name] = png
+            masks.append(graph.add(str(MASK_BASE + index), "LoadImageMask",
+                                   f"人物 {index + 1} 画笔选区", image=name, channel="red"))
     samples = regional(FIRST_SAMPLER, latent, scene.base.denoise, seed, "")
     if scene.base.upscale > 1:
         decoded = graph.add(FIRST_DECODE, "VAEDecode", samples=samples, vae=vae)
@@ -863,7 +959,7 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
     return CompiledScene(graph=graph.nodes, pose_png=None, pose_sha256=None,
                          outputs={SAVE: "final"}, seed_node=FIRST_SAMPLER,
                          loras=list(dict.fromkeys(loras)), warnings=warnings,
-                         base_sha256=base_sha256)
+                         base_sha256=base_sha256, masks=mask_files)
 
 
 def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
@@ -875,6 +971,8 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
     graph = _Graph()
     warnings: list[str] = []
     figures = scene.figures
+    if any(figure.mask for figure in figures):
+        warnings.append("画笔选区只用于 NovelAI 底图重绘，按骨架作图时忽略")
     resolved = [_preset_for(figure, presets) for figure in figures]
     regions = [figure_region(figure) for figure in figures]
     if len(figures) > 1 and any(region is None for region in regions):

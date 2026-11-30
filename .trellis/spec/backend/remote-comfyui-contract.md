@@ -223,6 +223,18 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   with the compile warnings and returned as `ComfyRunDetail.notes`; only the compiled graph
   uses the face split (`RunStore.create_scene(compile_as=...)`), the frozen scene keeps the
   regions as sent so a reopened run can be re-run with `position` (2026-11-30).
+- Brush regions (2026-11-30): `ComfySceneFigure.mask` = run lengths ("unpainted,painted,…",
+  row-major) over the `MASK_CELL` = 8 px grid (`mask_grid` = ceil(w/8) × ceil(h/8)); a size
+  mismatch is `comfy_scene_mask_size` 422. Base scenes with ≥ 2 figures and any mask use
+  `brush_masks`: painted figures own their cells (first figure wins an overlap), box
+  figures own their box minus all painted cells; one image-sized L PNG per figure,
+  `mask-<sha256>.png`, loaded by `LoadImageMask` 2300+i (channel red) for both regional
+  passes; face-detail pairing uses each mask's bounding box. Masks are stored as
+  `.<name>` in the run dir, listed in `compiled_json.mask_images` and uploaded with the
+  base. Skeleton scenes ignore masks with a warning; full-auto chains drop them. Web:
+  `mask-paint.ts` (encode/decode/stroke/overlay), `SceneStore.brushMode/brushSize/
+  paintStroke` (painting clears others' cells), brush tools in the NovelAI 底图 panel.
+  Verified on the 4090 with an irregular mask and a 1.5× pass.
 - Run lanes: when SSH works but ComfyUI answers `comfy_unreachable` (e.g. rental restarted),
   `RunService._auto_start` runs `scripts.START` (install dir, comfy port) at most every
   180 s per server; the lane keeps its normal backoff. Person segmentation (`person_yolov8m-seg`) was rejected: 0/12 correct

@@ -9,6 +9,7 @@ import {
   type DraftFigure, type Point, type Scene, type SceneDraft,
 } from './scene-geometry.ts'
 import { repaintSource, type RepaintSource } from './repaint-base.ts'
+import { decodeMask, encodeMask, maskGrid, strokeCells } from './mask-paint.ts'
 import type { GenerationView } from './api'
 
 export type SceneClient = Pick<ComfyApi, 'characterPresets' | 'createCharacterPreset' | 'updateCharacterPreset' | 'deleteCharacterPreset'
@@ -57,6 +58,10 @@ export class SceneStore {
   /** Dragging a joint also moves its children (face with the nose, hand with the elbow...). */
   linkJoints = true
   characters: ComfyCharacterPreset[] = []
+  /** Brush tool for NovelAI-base regions (not saved): off = boxes, paint / erase cells. */
+  brushMode: 'off' | 'paint' | 'erase' = 'off'
+  /** Brush radius in grid cells (8 canvas pixels each). */
+  brushSize = 6
   /** Full-auto NovelAI chains of this session's owner (server memory, newest first). */
   autos: ComfySceneAuto[] = []
   private autoTimer: ReturnType<typeof setTimeout> | null = null
@@ -697,6 +702,37 @@ export class SceneStore {
         if (this.autos.some(chain => chain.status === 'generating' || chain.status === 'repainting')) this.pollAutos()
       })
     }, 3000)
+  }
+
+  setBrush(mode: 'off' | 'paint' | 'erase', size?: number): void {
+    this.brushMode = mode
+    if (size !== undefined) this.brushSize = Math.max(1, Math.min(40, Math.round(size)))
+  }
+
+  /**
+   * One brush segment for the selected figure (call inside a gesture). Painting takes the
+   * cells away from every other figure, so brush regions never overlap.
+   */
+  paintStroke(id: string, from: Point, to: Point, erase: boolean): void {
+    const { cols, rows } = maskGrid(this.draft.canvas.w, this.draft.canvas.h)
+    const figure = this.draft.figures.find(item => item.id === id)
+    if (!figure) return
+    const own = decodeMask(figure.mask, cols, rows)
+    strokeCells(own, cols, rows, from, to, this.brushSize, erase ? 0 : 1)
+    figure.mask = encodeMask(own)
+    if (!erase) {
+      for (const other of this.draft.figures) {
+        if (other.id === id || !other.mask) continue
+        const cells = decodeMask(other.mask, cols, rows)
+        strokeCells(cells, cols, rows, from, to, this.brushSize, 0)
+        other.mask = encodeMask(cells)
+      }
+    }
+    this.compiled = null
+  }
+
+  clearMask(id: string): void {
+    this.updateFigure(id, figure => { figure.mask = null })
   }
 
   /** Session cleanup: drop server data and the in-memory draft (nothing is kept locally). */

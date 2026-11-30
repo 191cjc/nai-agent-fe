@@ -557,3 +557,58 @@ def test_face_regions_split_between_faces_and_fall_back() -> None:
     assert same is scene and "数量不符" in why
     kept = scene.model_copy(update={"base": scene.base.model_copy(update={"regions": "position"})})
     assert face_regions(kept, [(1, 1, 2, 2)]) == (kept, None)
+
+
+def _rle(cells: list[int]) -> str:
+    runs, current, count = [], 0, 0
+    for value in cells:
+        if value == current:
+            count += 1
+        else:
+            runs.append(count)
+            current, count = value, 1
+    runs.append(count)
+    return ",".join(map(str, runs))
+
+
+def test_brush_masks_drive_regions_and_face_pairing() -> None:
+    import io
+
+    from PIL import Image
+
+    from novelai_api.comfy.scene import brush_masks, mask_grid
+
+    scene = _base_duo()  # 1216x832: figure 1 box = right half, figure 2 box = left half
+    cols, rows = mask_grid(scene.canvas)
+    assert (cols, rows) == (152, 104)
+    # Figure 2 (left box) paints the left 30 % plus a block reaching into the right half.
+    cells = [1 if c < 46 or (76 <= c < 96 and 40 <= r < 60) else 0
+             for r in range(rows) for c in range(cols)]
+    figures = [scene.figures[0], scene.figures[1].model_copy(update={"mask": _rle(cells)})]
+    painted = scene.model_copy(update={"figures": figures})
+    pngs, boxes = brush_masks(painted, [f.region for f in figures])
+    right = Image.open(io.BytesIO(pngs[0]))
+    left = Image.open(io.BytesIO(pngs[1]))
+    assert right.size == left.size == (1216, 832)
+    assert left.getpixel((80 * 8, 50 * 8)) == 255 and right.getpixel((80 * 8, 50 * 8)) == 0
+    assert right.getpixel((120 * 8, 10 * 8)) == 255 and left.getpixel((50 * 8, 10 * 8)) == 0
+    assert round(boxes[1].x + boxes[1].w, 3) == round(96 / 152, 3)
+
+    compiled = compile_scene(painted, PRESETS, 5, "ab" * 32)
+    graph = compiled.graph
+    assert len(compiled.masks) == 2
+    assert graph["2300"]["class_type"] == "LoadImageMask"
+    assert graph["2300"]["inputs"]["image"] in compiled.masks
+    assert graph["2106"]["inputs"]["mask"] == ["2300", 0]
+    assert graph["2106u"]["inputs"]["mask"] == ["2300", 0]
+    assert "2105" not in graph
+    # No brush: boxes as before; skeleton scenes ignore masks with a warning.
+    assert compile_scene(scene, PRESETS, 5, "ab" * 32).masks == {}
+    skeleton = scene_from_pose("close-duo-stand", [HEILONG, BAILONG])
+    skeleton = skeleton.model_copy(update={"figures": [
+        skeleton.figures[0].model_copy(update={"mask": _rle([1] * (152 * 104))}),
+        skeleton.figures[1]]})
+    assert any("画笔选区" in text for text in compile_scene(skeleton, PRESETS, 1).warnings)
+    with pytest.raises(SceneError):
+        compile_scene(painted.model_copy(update={"figures": [
+            figures[0], figures[1].model_copy(update={"mask": "5,5"})]}), PRESETS, 5, "ab" * 32)

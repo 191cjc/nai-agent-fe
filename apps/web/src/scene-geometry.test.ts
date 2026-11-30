@@ -197,7 +197,7 @@ test('scene serialization drops browser fields and normalization repairs input',
   draft.figures[0].action = 'waving'
   draft.seeds = { mode: 'random', value: 42 }
   const scene = toScene(draft)
-  assert.deepEqual(Object.keys(scene.figures[0]).sort(), ['character_preset', 'extra_negative', 'joints', 'lora_strength', 'prompt', 'region'])
+  assert.deepEqual(Object.keys(scene.figures[0]).sort(), ['character_preset', 'extra_negative', 'joints', 'lora_strength', 'mask', 'prompt', 'region'])
   assert.equal(scene.seeds.value, null)
   const repaired = normalizeDraft({ canvas: { w: 1000, h: 99999 }, figures: [{ joints: [[0.1, 0.2]] }, { joints: Array(18).fill([5, 'x']) }],
     repaint: { mode: 'weird', passes: [0, 2, 'x'] }, sampler: { steps: 1000 }, extra: true })

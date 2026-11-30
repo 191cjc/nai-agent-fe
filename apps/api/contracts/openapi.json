@@ -3663,6 +3663,19 @@
             ],
             "title": "Lora Strength"
           },
+          "mask": {
+            "anyOf": [
+              {
+                "maxLength": 400000,
+                "pattern": "^\\d+(,\\d+)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mask"
+          },
           "prompt": {
             "default": "",
             "maxLength": 20000,

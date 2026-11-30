@@ -549,3 +549,36 @@ def test_novelai_base_scene_uploads_base_and_repaints_regionally(
 def test_scene_base_regions_default_to_position() -> None:
     base = ComfyScene.model_validate({"base": {"generation_id": str(uuid.uuid4())}}).base
     assert base.regions == "position"
+
+
+def test_brush_masks_are_stored_and_uploaded_with_the_base(
+    database: Database, private_key: Path,  # noqa: F811
+) -> None:
+    comfy = SceneComfy()
+    comfy.classes |= IMPACT | {"LoadImageMask"}
+    connector = SceneConnector(comfy)
+    generation_id = str(uuid.uuid4())
+    with make_client(database, connector) as client:
+        client.app.state.comfy_runs._base_reader = lambda *_args: png("red", (512, 768))
+        login(client, database, "alice")
+        server_id = ready_server(client, database, connector, private_key)
+        presets = {p["name"]: p for p in client.get("/api/comfy/character-presets").json()[
+            "items"]}
+        scene = duo_scene(presets, canvas={"w": 512, "h": 768},
+                          base={"generation_id": generation_id, "upscale": 1})
+        cols, rows = 64, 96
+        scene["figures"][0]["mask"] = f"0,{cols * rows // 3},{cols * rows - cols * rows // 3}"
+        created = client.post("/api/comfy/scene-runs", headers=ORIGIN, json={
+            "id": str(uuid.uuid4()), "server_id": server_id, "scene": scene})
+        assert created.status_code == 202, created.text
+        run = wait_run(client, created.json()["id"])
+        assert run["status"] == "completed", run
+        names = [name for name, *_rest in comfy.uploads]
+        assert names[0].startswith("base-") and len(names) == 3
+        assert all(name.startswith("mask-") for name in names[1:])
+        for name, content, *_rest in comfy.uploads[1:]:
+            assert name == f"mask-{hashlib.sha256(content).hexdigest()}.png"
+        prompt = comfy.submitted[0][1]
+        assert {prompt["2300"]["inputs"]["image"], prompt["2301"]["inputs"]["image"]} == \
+            set(names[1:])
+        assert run["scene"]["figures"][0]["mask"] == scene["figures"][0]["mask"]

@@ -262,7 +262,8 @@ class AutoBaseService:
             regions = centre_strips(chain.scene) if len(figures) > 1 else [None]
             scene = chain.scene.model_copy(update={
                 "base": base,
-                "figures": [figure.model_copy(update={"region": region, "joints": [None] * 18})
+                "figures": [figure.model_copy(update={"region": region, "joints": [None] * 18,
+                                                      "mask": None})
                             for figure, region in zip(figures, regions, strict=True)],
             })
             name = chain.view.name if chain.view.image_count == 1 \

@@ -295,6 +295,33 @@ const AutoChains = observer(({ scene }: { scene: SceneStore }) => {
   </li>)}</ul>
 })
 
+// Brush regions (NovelAI base) -------------------------------------------------------------
+const BrushTools = observer(({ scene }: { scene: SceneStore }) => {
+  const selected = scene.selected
+  const index = scene.selectedIndex
+  const painted = scene.draft.figures.filter(figure => figure.mask).length
+  return <div className="scene-brush" role="group" aria-label="画笔选区">
+    <span className="subtle">选区工具</span>
+    <div className="scene-brush-modes">
+      {([['off', '方框'], ['paint', '画笔'], ['erase', '橡皮']] as const).map(([mode, label]) =>
+        <button key={mode} type="button" className={scene.brushMode === mode ? 'secondary active' : 'secondary'} aria-pressed={scene.brushMode === mode}
+          onClick={() => scene.setBrush(mode)}>{label}</button>)}
+    </div>
+    {scene.brushMode !== 'off' && <>
+      <label className="field scene-brush-size"><span>笔刷大小 {scene.brushSize * 16}px</span>
+        <input type="range" min={1} max={40} value={scene.brushSize} onChange={event => scene.setBrush(scene.brushMode, Number(event.target.value))} /></label>
+      <p className="subtle">{selected ? `正在给人物 ${index + 1} 涂抹选区。` : '先在右侧人物列表或画布上选中一个人物。'}
+        右键拖动也是擦除。涂到别人已涂的地方会自动从对方那里移走，选区之间不会重叠。</p>
+    </>}
+    <p className="subtle">涂过的人物按涂抹区域重绘；没涂的人物用自己的方框，但会让出被别人涂走的部分。涂抹后「按人脸划分」只影响没涂的人物，脸部细化仍按从左到右配对。{painted ? `当前 ${painted} 个人物有涂抹。` : ''}</p>
+    <div className="scene-brush-actions">
+      <button className="text-action" type="button" disabled={!selected?.mask} onClick={() => { if (selected) scene.clearMask(selected.id) }}>清除所选人物的涂抹</button>
+      <button className="text-action danger" type="button" disabled={!painted}
+        onClick={() => { if (window.confirm('清除所有人物的涂抹选区？（可撤销）')) scene.update(draft => { draft.figures.forEach(figure => { figure.mask = null }) }) }}>清除全部涂抹</button>
+    </div>
+  </div>
+})
+
 // Settings and run -------------------------------------------------------------------------
 const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: SceneStore }) => {
   const d = scene.draft
@@ -313,6 +340,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
           <option value="position">按 NovelAI 人物位置 / 手动框选（默认）</option><option value="faces">按检测到的人脸自动划分</option></select></label>
         {base.upscale > 1 && <NumberField label="放大后重绘强度" value={base.upscale_denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.upscale_denoise = value ?? 0.4 }, 'base-upscale-denoise')} />}
       </div>
+      <BrushTools scene={scene} />
       <p className="subtle">重绘强度越低越像 NovelAI 原图，越高角色 LoRA 和画风越明显；放大后再重绘能让多人图的小脸和眼睛更清楚。</p>
       <button className="text-action" type="button" onClick={() => { if (window.confirm('移除底图，回到按骨架作图？')) scene.clearBase() }}>移除底图</button>
     </section>}
