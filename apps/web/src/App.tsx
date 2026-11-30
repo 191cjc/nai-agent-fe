@@ -26,6 +26,7 @@ import { mobileUi, setMobileTab, useIsMobile } from './mobile'
 import { MobileNav } from './MobileNav'
 import { TasksPage } from './TasksPage'
 import { MorePage } from './MorePage'
+import { ResultsPage } from './ResultsPage'
 
 
 const MODEL_LABELS: Record<typeof NATIVE_CHARACTER_MODELS[number], string> = {
@@ -560,8 +561,7 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
   // Phones: the 「结果」 tab is the history panel full screen; other tabs close panels.
   useEffect(() => {
     if (!mobile) return
-    if (mobileTab === 'results') { setHistoryMode('generations'); setActivePanel('history'); void store.history.load(0) }
-    else setActivePanel(null)
+    setActivePanel(null)
   }, [mobile, mobileTab, store])
 
   useEffect(() => {
@@ -616,9 +616,12 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
     setFocusTarget('prompts')
   }
 
+  const fromResults = useRef(false)
   function closeSavedResult() {
     store.savedResults.close()
     setFocusTarget('canvas')
+    // Phones: closing an image opened from 「结果」 goes back there.
+    if (mobile && fromResults.current) { fromResults.current = false; setMobileTab('results') }
   }
 
   function revealCurrentResult() {
@@ -667,8 +670,10 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
             mode={historyMode} onModeChange={setHistoryMode} /> : name === 'tags' ? <TagSearch store={store} /> : <Advice store={store} />}
         </SidePanel>)}
       {mobile && mobileTab === 'tasks' && <TasksPage store={store} />}
+      {mobile && mobileTab === 'results' && <ResultsPage store={store} onView={() => { fromResults.current = true; setMobileTab('create') }}
+        onReuse={() => { setMobileTab('create'); openPrompts() }} />}
       {mobile && mobileTab === 'more' && <MorePage store={store} onPanel={setActivePanel} onHistoryMode={setHistoryMode} />}
-      <div className="main-column" hidden={mobile && (mobileTab === 'tasks' || mobileTab === 'more')}>
+      <div className="main-column" hidden={mobile && (mobileTab === 'tasks' || mobileTab === 'more' || mobileTab === 'results')}>
         <div className="canvas-stage">
           <div className="canvas-region" aria-label="图像画布">
             <Result store={store} hidden={store.savedResults.selection !== null} />
