@@ -177,16 +177,23 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
     scene.paintStroke(selected.id, point, point, erase)
   }
   const zoom = scene.zoom
-  return <div className="scene-canvas" ref={boxRef}>
-    {mobile && <div className="scene-float-tools" role="toolbar" aria-label="画布工具">
+  const brushOn = Boolean(scene.draft.base) && scene.brushMode !== 'off'
+  return <div className="scene-canvas-wrap">
+    {(scene.draft.base || zoom.s > 1) && <div className="scene-canvas-tools" role="toolbar" aria-label="选区工具">
       {scene.draft.base && <>
-        <button type="button" className={scene.brushMode === 'off' ? 'active' : ''} onClick={() => scene.setBrush('off')}>框</button>
-        <button type="button" className={scene.brushMode === 'paint' ? 'active' : ''} onClick={() => scene.setBrush('paint')}>笔</button>
-        <button type="button" className={scene.brushMode === 'erase' ? 'active' : ''} onClick={() => scene.setBrush('erase')}>擦</button>
+        <div className="scene-tool-seg">
+          {([['off', '方框'], ['paint', '画笔'], ['erase', '橡皮']] as const).map(([mode, label]) => <button key={mode} type="button"
+            className={scene.brushMode === mode ? 'active' : ''} aria-pressed={scene.brushMode === mode} onClick={() => scene.setBrush(mode)}>{label}</button>)}
+        </div>
+        {brushOn && <label className="scene-tool-size"><span>粗细</span><input type="range" min={1} max={40} value={scene.brushSize} aria-label="笔刷粗细"
+          onChange={event => scene.setBrush(scene.brushMode, Number(event.target.value))} /></label>}
+        {brushOn && <span className="scene-tool-hint">{selected ? `涂人物 ${scene.selectedIndex + 1}` : '先选中一个人物'}</span>}
       </>}
-      <button type="button" disabled={!scene.canUndo} onClick={() => scene.undo()} aria-label="撤销">撤</button>
-      {zoom.s > 1 && <button type="button" onClick={() => scene.setZoom(1, 0, 0)} aria-label="复位缩放">1:1</button>}
+      <span className="scene-tool-gap" />
+      {mobile && <button type="button" className="scene-tool-btn" disabled={!scene.canUndo} onClick={() => scene.undo()}>撤销</button>}
+      {zoom.s > 1 && <button type="button" className="scene-tool-btn" onClick={() => scene.setZoom(1, 0, 0)}>复位缩放</button>}
     </div>}
+    <div className="scene-canvas" ref={boxRef}>
     <svg ref={svgRef} viewBox={`0 0 ${w} ${h}`} style={zoom.s > 1 ? { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})`, transformOrigin: '0 0' } : undefined}
       onPointerDownCapture={onDownCapture} onPointerMoveCapture={onMoveCapture} onPointerUpCapture={onUpCapture} onPointerCancelCapture={onUpCapture} role="application" aria-label={`骨架编辑器 ${w}×${h}：拖动关节或身体，选中人物后可调整区域框`}
       onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={() => { if (drag.current) { drag.current = null; scene.endGesture() } }}
@@ -203,7 +210,8 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
         style={{ imageRendering: 'pixelated' }} pointerEvents="none" />)}
       {figures.map((figure, index) => {
         const region = figureRegion(figure)
-        return region ? regionBox(region, index, figure.id === selected?.id, figure.region !== null, figure.id) : null
+        // Painting hides the boxes: the brush overlay is what counts then.
+        return region && !brushOn ? regionBox(region, index, figure.id === selected?.id, figure.region !== null, figure.id) : null
       })}
       {figures.map((figure, index) => <g key={`joints-${figure.id}`}>
         {figure.joints.map((joint, jointIndex) => joint && <circle key={jointIndex} cx={joint[0] * w} cy={joint[1] * h} r={hit}
@@ -216,5 +224,6 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
       {painting && cursor && <circle cx={cursor[0] * w} cy={cursor[1] * h} r={scene.brushSize * MASK_CELL} fill="none"
         stroke={scene.brushMode === 'erase' ? '#fff' : figureColor(scene.selectedIndex)} strokeWidth={Math.max(w, h) / 400} pointerEvents="none" />}
     </svg>
+    </div>
   </div>
 })
