@@ -98,9 +98,18 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
         pointerEvents={selected && manual ? 'all' : 'none'} className={selected && manual ? 'scene-region-move' : undefined}
         onPointerDown={event => { const start = toCanvas(event); if (start) begin(event, { kind: 'region', id, handle: 'move', start }) }} />
       <text x={x + handle * 0.6} y={y + handle * 2.2} fill={color} fontSize={handle * 2} pointerEvents="none">{index + 1}{manual ? '' : ' 自动'}</text>
-      {selected && manual && corners.map(([name, cx, cy]) => <rect key={name} x={cx - handle} y={cy - handle} width={handle * 2} height={handle * 2}
-        fill={color} className={`scene-handle scene-handle-${name}`}
-        onPointerDown={event => { const start = toCanvas(event); if (start) begin(event, { kind: 'region', id, handle: name, start }) }} />)}
+      {selected && manual && corners.map(([name, cx, cy]) => {
+        // Large, easy-to-grab corner handles, kept inside the canvas (full-height strips
+        // have their corners on the canvas edge); the hit area is wider than the visual.
+        const size = handle * 4.5, hit = handle * 8
+        const px = Math.min(w - size / 2, Math.max(size / 2, cx)), py = Math.min(h - size / 2, Math.max(size / 2, cy))
+        const down = (event: ReactPointerEvent<SVGRectElement>) => { const start = toCanvas(event); if (start) begin(event, { kind: 'region', id, handle: name, start }) }
+        return <g key={name} className={`scene-handle scene-handle-${name}`}>
+          <rect x={px - hit / 2} y={py - hit / 2} width={hit} height={hit} fill="transparent" onPointerDown={down} />
+          <rect x={px - size / 2} y={py - size / 2} width={size} height={size} rx={size * 0.2} fill={color} stroke="#fff"
+            strokeWidth={handle * 0.5} pointerEvents="none" />
+        </g>
+      })}
     </g>
   }
 
