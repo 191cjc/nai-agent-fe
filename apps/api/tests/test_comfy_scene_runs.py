@@ -531,9 +531,13 @@ def test_novelai_base_scene_uploads_base_and_repaints_regionally(
                             json={**payload, "id": str(uuid.uuid4())})
         assert faced.status_code == 202, faced.text
         assert faced.json()["notes"][0] == "按检测到的 2 张脸划分重绘区域（分界 40%）"
-        frozen = [figure["region"] for figure in faced.json()["scene"]["figures"]]
-        assert frozen == [{"x": 0.0, "y": 0.0, "w": 0.4, "h": 1.0},
-                          {"x": 0.4, "y": 0.0, "w": 0.6, "h": 1.0}]
+        # The graph uses the face split; the frozen scene keeps the regions as sent so it
+        # can be reopened and re-run with position regions.
+        assert [figure["region"] for figure in faced.json()["scene"]["figures"]] == [None, None]
+        wait_run(client, faced.json()["id"])
+        graph = comfy.submitted[-1][1]
+        assert [(graph[k]["inputs"]["x"], graph[k]["inputs"]["w"]) for k in ("2105", "2115")] \
+            == [(0.0, 0.4), (0.4, 0.6)]
         # A count mismatch keeps the regions as sent.
         comfy.faces = [[256.0, 10.0, 358.4, 90.0]]
         single = client.post("/api/comfy/scene-runs", headers=ORIGIN,

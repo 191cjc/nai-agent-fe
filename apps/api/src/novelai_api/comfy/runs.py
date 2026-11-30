@@ -24,6 +24,7 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..db import Database
+from . import scripts
 from .images import FORMATS, ComfyImageStore, InvalidImage, StorageUnavailable, inspect_image
 from .profiles import CUSTOM_IMAGE_DIR
 from .scene import (
@@ -65,6 +66,7 @@ ItemStatus = Literal["submitting", "running", "succeeded", "failed", "outcome_un
                      "stopped"]
 
 
+AUTO_START_INTERVAL = 180.0  # seconds between automatic ComfyUI starts per server
 # Prints "FACES [[x1, y1, x2, y2], ...]" for the base64 PNG on stdin (CPU: no VRAM).
 FACE_DETECT_SCRIPT = r"""
 import base64, io, json, sys
@@ -265,7 +267,8 @@ class RunStore:
 
     def create_scene(self, user_id: str, payload: ComfySceneRunCreate,
                      characters, base_sha256: str | None = None,
-                     notes: list[str] | None = None) -> tuple[str, bytes | None]:
+                     notes: list[str] | None = None,
+                     compile_as: ComfyScene | None = None) -> tuple[str, bytes | None]:
         """Compile and freeze a scene run. Returns (run_id, pose PNG if newly created)."""
         server = self._servers.get(user_id, str(payload.server_id))
         scene = payload.scene
@@ -290,7 +293,9 @@ class RunStore:
         base_seed = scene.seeds.value if scene.seeds.value is not None \
             else secrets.randbelow(2**50)
         try:
-            compiled = compile_scene(scene, presets, base_seed, base_sha256)
+            # compile_as: the scene after automatic adjustments (face split); the frozen
+            # scene stays as sent so it can be reopened and re-run with other settings.
+            compiled = compile_scene(compile_as or scene, presets, base_seed, base_sha256)
         except SceneError as exception:
             raise ComfyFailure(422, exception.code, exception.message) from None
         binding = ComfyBinding(key="seed", label="种子", role="seed", kind="int",
@@ -626,6 +631,7 @@ class RunService:
         self._wake: dict[str, asyncio.Event] = {}
         self._live: dict[str, dict[str, Any]] = {}
         self._server_errors: dict[str, str] = {}
+        self._auto_started: dict[str, float] = {}
         self._supervisor: asyncio.Task | None = None
 
     # Lifecycle -------------------------------------------------------------------
@@ -735,12 +741,11 @@ class RunService:
                 and len(scene.figures) > 1:
             faces = await self._detect_faces(user_id, str(payload.server_id), base[0])
             scene, note = face_regions(scene, faces)
-            payload = payload.model_copy(update={"scene": scene})
             if note:
                 notes.append(note)
         run_id, pose_png = await asyncio.to_thread(self.store.create_scene, user_id, payload,
                                                    self.characters, base[1] if base else None,
-                                                   notes)
+                                                   notes, scene)
         files = [(POSE_FILE, pose_png)] if pose_png is not None else []
         if base is not None:
             files.append((BASE_FILE, base[0]))
@@ -806,6 +811,8 @@ class RunService:
             except (RemoteError, ComfyFailure) as exception:
                 self._server_errors[server_id] = exception.code
                 logger.warning("ComfyUI server %s unavailable: %s", server_id, exception.code)
+                if exception.code == "comfy_unreachable":
+                    await self._auto_start(run["user_id"], server_id)
                 await self._settle_stopping_offline(server_id)
                 await self._sleep(server_id, delay)
                 delay = min(delay * 2, self._backoff[1])
@@ -815,6 +822,27 @@ class RunService:
                 logger.exception("ComfyUI worker for server %s failed", server_id)
                 await self._sleep(server_id, delay)
                 delay = min(delay * 2, self._backoff[1])
+
+    async def _auto_start(self, user_id: str, server_id: str) -> None:
+        """SSH works but ComfyUI does not answer (e.g. the rental was restarted): start it
+        with the provisioning START script, at most once per AUTO_START_INTERVAL."""
+        now = time.monotonic()
+        if now - self._auto_started.get(server_id, -AUTO_START_INTERVAL) < AUTO_START_INTERVAL:
+            return
+        self._auto_started[server_id] = now
+        try:
+            server = await asyncio.to_thread(self._servers.get, user_id, server_id)
+            target = await asyncio.to_thread(self._servers.target, user_id, server_id)
+            directory = server.install_dir or CUSTOM_IMAGE_DIR
+            async with self._connector.session(target) as session:
+                result = await session.run(["bash", "-s", "--", directory,
+                                            str(target.comfy_port)],
+                                           timeout=60, stdin=scripts.START)
+            logger.warning("ComfyUI on server %s was not reachable; start exited %s",
+                           server_id, result.exit_status)
+        except Exception as exception:  # noqa: BLE001 - best effort; the lane retries
+            logger.warning("Could not start ComfyUI on server %s: %s", server_id,
+                           getattr(exception, "code", type(exception).__name__))
 
     async def _settle_stopping_offline(self, server_id: str) -> None:
         run = await asyncio.to_thread(self.store.next_run, server_id)

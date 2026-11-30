@@ -220,8 +220,12 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   last stdout line `FACES [[x1,y1,x2,y2],…]`, timeout 90 s) and `face_regions` re-splits the
   figure regions halfway between the face centres (figures paired by current region centre);
   unavailable detection or a count mismatch keeps the regions. The resulting note is stored
-  with the compile warnings and returned as `ComfyRunDetail.notes`; the frozen scene holds
-  the final regions. Person segmentation (`person_yolov8m-seg`) was rejected: 0/12 correct
+  with the compile warnings and returned as `ComfyRunDetail.notes`; only the compiled graph
+  uses the face split (`RunStore.create_scene(compile_as=...)`), the frozen scene keeps the
+  regions as sent so a reopened run can be re-run with `position` (2026-11-30).
+- Run lanes: when SSH works but ComfyUI answers `comfy_unreachable` (e.g. rental restarted),
+  `RunService._auto_start` runs `scripts.START` (install dir, comfy port) at most every
+  180 s per server; the lane keeps its normal backoff. Person segmentation (`person_yolov8m-seg`) was rejected: 0/12 correct
   person counts on two-girl NovelAI bases vs 12/12 faces (2026-11-29).
 - `ComfyScene.face_detail = {enabled (False), denoise 0.05..1 (0.4), steps (20), threshold
   0.05..0.95 (0.4)}`, both scene kinds, after the final VAEDecode "8":

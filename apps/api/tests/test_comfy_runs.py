@@ -18,8 +18,9 @@ from test_comfy_templates import TXT2IMG
 from test_generations import login
 
 from novelai_api.app import create_app
+from novelai_api.comfy import scripts
 from novelai_api.comfy.keys import KeyStore, key_root
-from novelai_api.comfy.ssh import HttpResult, RemoteError
+from novelai_api.comfy.ssh import CommandResult, HttpResult, RemoteError
 from novelai_api.config import Settings
 from novelai_api.db import Database
 
@@ -136,6 +137,11 @@ class FakeComfy:
 class ComfySession:
     def __init__(self, comfy: FakeComfy):
         self.comfy = comfy
+
+    async def run(self, argv, *, timeout, stdin=None):
+        """Only the automatic ComfyUI start uses commands in run tests."""
+        self.comfy.commands = [*getattr(self.comfy, "commands", []), (list(argv), stdin)]
+        return CommandResult(0, "[start] ComfyUI started", "")
 
     async def comfy_http(self, method, path, *, json=None, params=None, **_kwargs):
         status, body = self.comfy.request(method, path, json, params or {})
@@ -395,6 +401,9 @@ def test_restart_recovery_and_lost_connection_never_resubmit(
         again = wait_run(client, again["id"])
         assert again["status"] == "completed" and again["image_count"] == 1
         assert len(comfy.submitted) == 3
+        # SSH worked but ComfyUI did not answer: the lane started it once (START script).
+        starts = [argv for argv, stdin in comfy.commands if stdin == scripts.START]
+        assert starts and starts[0][:3] == ["bash", "-s", "--"] and starts[0][4] == "8188"
 
 
 def test_engine_ignoring_client_prompt_id_is_adopted(
