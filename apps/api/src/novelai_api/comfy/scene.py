@@ -272,7 +272,7 @@ class ComfySceneBase(BaseModel):
     upscale_denoise: float = Field(0.4, ge=0.05, le=1)
     # faces = re-split the figure regions between the faces detected on the base image
     # (left to right) when their count matches; position = keep the regions as sent.
-    regions: Literal["faces", "position"] = "faces"
+    regions: Literal["faces", "position"] = "position"
 
 
 NOVELAI_BASE_MODELS = ("nai-diffusion-5-full", "nai-diffusion-5-curated",
@@ -298,7 +298,7 @@ class ComfySceneNovelAi(BaseModel):
     denoise: float = Field(0.65, ge=0.05, le=1)
     upscale: float = Field(1.5, ge=1, le=2)
     upscale_denoise: float = Field(0.4, ge=0.05, le=1)
-    regions: Literal["faces", "position"] = "faces"
+    regions: Literal["faces", "position"] = "position"
 
     @field_validator("style_prompt", "negative_prompt")
     @classmethod

@@ -214,7 +214,7 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   (≥ 0.5, or its trigger present). `withBase`: canvas = image size, figures sorted by x,
   regions = `midpointRegions` (split halfway between neighbouring centres, no overlap),
   joints cleared, cross-negatives on, face detail switched on the first time.
-- `ComfySceneBase.regions` `faces` (default) | `position`. With `faces` and ≥ 2 figures,
+- `ComfySceneBase.regions` `position` (default since 2026-11-30, operator request) | `faces`. With `faces` and ≥ 2 figures,
   `RunService.create_scene` runs `FACE_DETECT_SCRIPT` over SSH on the GPU host
   (`<install_dir>/venv/bin/python -I -c`, base PNG base64 on stdin, `face_yolov8m` on CPU,
   last stdout line `FACES [[x1,y1,x2,y2],…]`, timeout 90 s) and `face_regions` re-splits the

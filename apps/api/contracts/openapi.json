@@ -3310,7 +3310,7 @@
             "type": "integer"
           },
           "regions": {
-            "default": "faces",
+            "default": "position",
             "enum": [
               "faces",
               "position"
@@ -3727,7 +3727,7 @@
             "type": "boolean"
           },
           "regions": {
-            "default": "faces",
+            "default": "position",
             "enum": [
               "faces",
               "position"

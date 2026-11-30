@@ -544,6 +544,8 @@ def test_face_regions_split_between_faces_and_fall_back() -> None:
     from novelai_api.comfy.scene import face_regions
 
     scene = _base_duo()  # figure 1 owns the right half, figure 2 the left half
+    assert face_regions(scene, [(1, 1, 2, 2), (3, 3, 4, 4)]) == (scene, None)  # default off
+    scene = scene.model_copy(update={"base": scene.base.model_copy(update={"regions": "faces"})})
     split, note = face_regions(scene, [(100, 0, 200, 50), (500, 0, 600, 60)])
     assert note == "按检测到的 2 张脸划分重绘区域（分界 29%）"
     # Faces centred at 150 and 550 px of 1216 -> split at 350 / 1216 = 0.2878.

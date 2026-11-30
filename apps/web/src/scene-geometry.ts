@@ -29,7 +29,7 @@ export interface SceneNovelAi {
   quality: boolean; sample_count: number; denoise: number; upscale: number; upscale_denoise: number; regions: 'faces' | 'position'
 }
 export const defaultNovelAi = (): SceneNovelAi => ({ model: 'nai-diffusion-5-full', style_prompt: '', negative_prompt: '', steps: 28, cfg_scale: 5,
-  sampler: 'k_euler_ancestral', quality: true, sample_count: 1, denoise: DEFAULT_BASE_DENOISE, upscale: 1.5, upscale_denoise: 0.4, regions: 'faces' })
+  sampler: 'k_euler_ancestral', quality: true, sample_count: 1, denoise: DEFAULT_BASE_DENOISE, upscale: 1.5, upscale_denoise: 0.4, regions: 'position' })
 export const defaultFaceDetail = (): SceneFaceDetail => ({ enabled: false, denoise: 0.4, steps: 20, threshold: 0.4 })
 export type SceneSeedMode = 'random' | 'fixed' | 'increment'
 export const UPSCALE_METHODS = ['lanczos', 'bicubic', 'bilinear', 'nearest-exact', 'area'] as const
@@ -404,7 +404,7 @@ export function withBase(draft: SceneDraft, base: Pick<SceneBase, 'generation_id
     face_detail: { ...draft.face_detail, enabled: draft.base ? draft.face_detail.enabled : true },
     sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
     base: { generation_id: base.generation_id, image_index: base.image_index, denoise: draft.base?.denoise ?? DEFAULT_BASE_DENOISE,
-      upscale: draft.base?.upscale ?? 1.5, upscale_denoise: draft.base?.upscale_denoise ?? 0.4, regions: draft.base?.regions ?? 'faces' },
+      upscale: draft.base?.upscale ?? 1.5, upscale_denoise: draft.base?.upscale_denoise ?? 0.4, regions: draft.base?.regions ?? 'position' },
   }
 }
 
@@ -438,7 +438,7 @@ function normalizeBase(value: unknown): SceneBase | null {
   const raw = obj(value)
   if (typeof raw.generation_id !== 'string' || !UUID.test(raw.generation_id)) return null
   return { generation_id: raw.generation_id.toLowerCase(), image_index: int(raw.image_index, 0, 0, 7), denoise: num(raw.denoise, DEFAULT_BASE_DENOISE, 0.05, 1),
-    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, 0.4, 0.05, 1), regions: pick(raw.regions, ['faces', 'position'] as const, 'faces') }
+    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, 0.4, 0.05, 1), regions: pick(raw.regions, ['faces', 'position'] as const, 'position') }
 }
 
 function normalizeNovelAi(value: unknown): SceneNovelAi | null {
@@ -450,7 +450,7 @@ function normalizeNovelAi(value: unknown): SceneNovelAi | null {
     sampler: /^[A-Za-z0-9_+.-]{1,80}$/.test(sampler) ? sampler : base.sampler, quality: bool(raw.quality, true),
     sample_count: int(raw.sample_count, 1, 1, 4), denoise: num(raw.denoise, DEFAULT_BASE_DENOISE, 0.05, 1),
     upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, 0.4, 0.05, 1),
-    regions: pick(raw.regions, ['faces', 'position'] as const, 'faces') }
+    regions: pick(raw.regions, ['faces', 'position'] as const, 'position') }
 }
 
 function normalizeRegion(value: unknown): Region | null {

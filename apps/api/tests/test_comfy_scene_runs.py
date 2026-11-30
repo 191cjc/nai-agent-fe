@@ -474,7 +474,8 @@ def test_novelai_base_scene_uploads_base_and_repaints_regionally(
         scene = duo_scene(presets, canvas={"w": 512, "h": 768}, cross_negatives=True,
                           sampler={"name": "euler_ancestral"},
                           base={"generation_id": generation_id, "image_index": 1,
-                                "denoise": 0.6, "upscale": 1.5, "upscale_denoise": 0.4},
+                                "denoise": 0.6, "upscale": 1.5, "upscale_denoise": 0.4,
+                                "regions": "faces"},
                           seeds={"mode": "fixed", "value": 7})
         for figure in scene["figures"]:
             figure["region"] = None  # equal strips
@@ -539,3 +540,8 @@ def test_novelai_base_scene_uploads_base_and_repaints_regionally(
                              json={**payload, "id": str(uuid.uuid4())})
         assert "数量不符" in single.json()["notes"][0]
         assert [figure["region"] for figure in single.json()["scene"]["figures"]] == [None, None]
+
+
+def test_scene_base_regions_default_to_position() -> None:
+    base = ComfyScene.model_validate({"base": {"generation_id": str(uuid.uuid4())}}).base
+    assert base.regions == "position"

@@ -66,7 +66,7 @@ def test_full_auto_scene_generates_novelai_base_then_repaints(
             "items"]}
         scene = duo_scene(presets, canvas={"w": 512, "h": 768}, base_prompt="2girls, (smile:1.2)",
                           novelai={"model": "nai-diffusion-5-full", "style_prompt": "painterly",
-                                   "sample_count": 2, "denoise": 0.6})
+                                   "sample_count": 2, "denoise": 0.6, "regions": "faces"})
         scene["figures"][0]["prompt"] = f"{presets['Heilong']['trigger']}, black hair, standing"
         body = {"id": str(uuid.uuid4()), "server_id": server_id, "name": "auto", "scene": scene}
 
