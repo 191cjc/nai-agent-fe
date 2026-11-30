@@ -303,3 +303,13 @@ test('face detail defaults off, turns on with a NovelAI base and survives normal
   assert.deepEqual(normalizeDraft({}).face_detail, { enabled: false, denoise: 0.4, steps: 20, threshold: 0.4 })
   assert.equal(toScene(based).face_detail.enabled, true)
 })
+
+test('edge-centre region handles move one edge only', () => {
+  const region = { x: 0.2, y: 0.2, w: 0.4, h: 0.4 }
+  const near = (a: { x: number; y: number; w: number; h: number }, b: typeof a) =>
+    (['x', 'y', 'w', 'h'] as const).forEach(key => assert.ok(Math.abs(a[key] - b[key]) < 1e-9, `${key}: ${a[key]} vs ${b[key]}`))
+  near(dragRegion(region, 'e', 0.1, 0.3), { x: 0.2, y: 0.2, w: 0.5, h: 0.4 })
+  near(dragRegion(region, 'w', -0.1, 0.3), { x: 0.1, y: 0.2, w: 0.5, h: 0.4 })
+  near(dragRegion(region, 'n', 0.3, -0.1), { x: 0.2, y: 0.1, w: 0.4, h: 0.5 })
+  near(dragRegion(region, 's', 0.3, 0.1), { x: 0.2, y: 0.2, w: 0.4, h: 0.5 })
+})

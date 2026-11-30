@@ -291,14 +291,15 @@ export function refitFigure<T extends Pick<SceneFigure, 'joints' | 'region'>>(fi
 }
 
 /** Region moved/resized by a drag; `handle` is 'move' or a corner ('nw' | 'ne' | 'sw' | 'se'). */
-export function dragRegion(region: Region, handle: 'move' | 'nw' | 'ne' | 'sw' | 'se', dx: number, dy: number): Region {
+/** Corner handles move two edges; edge-centre handles ('n'/'s'/'e'/'w') move one. */
+export function dragRegion(region: Region, handle: 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w', dx: number, dy: number): Region {
   const min = 0.02
   if (handle === 'move') return { ...region, x: clamp(region.x + dx, 0, 1 - region.w), y: clamp(region.y + dy, 0, 1 - region.h) }
   let x0 = region.x, y0 = region.y, x1 = region.x + region.w, y1 = region.y + region.h
   if (handle.includes('w')) x0 = clamp(x0 + dx, 0, x1 - min)
-  else x1 = clamp(x1 + dx, x0 + min, 1)
+  else if (handle.includes('e')) x1 = clamp(x1 + dx, x0 + min, 1)
   if (handle.includes('n')) y0 = clamp(y0 + dy, 0, y1 - min)
-  else y1 = clamp(y1 + dy, y0 + min, 1)
+  else if (handle.includes('s')) y1 = clamp(y1 + dy, y0 + min, 1)
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
 }
 

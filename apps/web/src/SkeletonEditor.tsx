@@ -91,7 +91,8 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
     const x = region.x * w, y = region.y * h, rw = region.w * w, rh = region.h * h
     const color = figureColor(index)
     const handle = Math.max(w, h) / 90
-    const corners: [RegionHandle, number, number][] = [['nw', x, y], ['ne', x + rw, y], ['sw', x, y + rh], ['se', x + rw, y + rh]]
+    const corners: [RegionHandle, number, number][] = [['nw', x, y], ['ne', x + rw, y], ['sw', x, y + rh], ['se', x + rw, y + rh],
+      ['n', x + rw / 2, y], ['s', x + rw / 2, y + rh], ['w', x, y + rh / 2], ['e', x + rw, y + rh / 2]]
     return <g key={`region-${id}`} className="scene-region">
       <rect x={x} y={y} width={rw} height={rh} fill={selected && manual ? `${color}14` : 'none'} stroke={color}
         strokeOpacity={selected ? 0.95 : 0.45} strokeWidth={Math.max(w, h) / 400} strokeDasharray={manual ? undefined : `${handle} ${handle * 0.7}`}
@@ -101,12 +102,13 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
       {selected && manual && corners.map(([name, cx, cy]) => {
         // Large, easy-to-grab corner handles, kept inside the canvas (full-height strips
         // have their corners on the canvas edge); the hit area is wider than the visual.
-        const size = handle * 4.5, hit = handle * 8
+        const edge = name.length === 1
+        const size = handle * (edge ? 3.8 : 4.5), hit = handle * 8
         const px = Math.min(w - size / 2, Math.max(size / 2, cx)), py = Math.min(h - size / 2, Math.max(size / 2, cy))
         const down = (event: ReactPointerEvent<SVGRectElement>) => { const start = toCanvas(event); if (start) begin(event, { kind: 'region', id, handle: name, start }) }
         return <g key={name} className={`scene-handle scene-handle-${name}`}>
           <rect x={px - hit / 2} y={py - hit / 2} width={hit} height={hit} fill="transparent" onPointerDown={down} />
-          <rect x={px - size / 2} y={py - size / 2} width={size} height={size} rx={size * 0.2} fill={color} stroke="#fff"
+          <rect x={px - size / 2} y={py - size / 2} width={size} height={size} rx={edge ? size / 2 : size * 0.2} fill={color} stroke="#fff"
             strokeWidth={handle * 0.5} pointerEvents="none" />
         </g>
       })}

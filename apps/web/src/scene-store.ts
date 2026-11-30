@@ -16,7 +16,7 @@ export type SceneClient = Pick<ComfyApi, 'characterPresets' | 'createCharacterPr
   | 'sceneDraft' | 'saveSceneDraft'> & Partial<Pick<ComfyApi, 'createSceneAuto' | 'sceneAutos' | 'run'>>
 export type DraftStorage = Pick<Storage, 'getItem' | 'removeItem'>
 export type DraftSyncStatus = 'loading' | 'load_error' | 'conflict' | 'saving' | 'error' | 'unsaved' | 'saved'
-export type RegionHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se'
+export type RegionHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w'
 
 export interface SceneStoreOptions {
   client: SceneClient
