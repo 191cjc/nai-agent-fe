@@ -1333,3 +1333,31 @@ img.image-mirrored { transform: scaleX(-1); }
 @media (max-width: 760px) {
   .is-mobile .canvas-region:has(.canvas-placeholder) { height: min(30dvh, 240px); }
 }
+
+/* Phone repaint page: canvas pinned on top, one settings step at a time, run bar pinned. */
+@media (max-width: 760px) {
+  .scene-builder[data-mstep] { gap: 8px; }
+  .scene-builder[data-mstep] > .scene-centre { order: -2; position: sticky; top: -10px; z-index: 4; background: #22252f; padding: 4px 0 6px; box-shadow: 0 8px 14px #0006; }
+  .scene-builder[data-mstep] > .scene-steps { order: -1; }
+  .scene-builder[data-mstep] > .scene-runbar { order: 10; }
+  .scene-builder[data-mstep] .scene-centre > p.subtle, .scene-builder[data-mstep] .scene-pose-preview { display: none; }
+  .scene-builder[data-mstep] .scene-toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .scene-builder[data-mstep] .scene-toolbar > * { flex-shrink: 0; }
+  .scene-builder[data-mstep] .scene-canvas svg { max-height: 34dvh; min-height: 160px; }
+  .scene-builder[data-mstep="people"] > .scene-right { display: none; }
+  .scene-steps { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+  .scene-steps button { flex: 0 0 auto; padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: #bdbcc6; font-size: 13px; }
+  .scene-steps button.active { border-color: var(--gold); color: var(--gold); background: #d7b8781a; }
+  .scene-runbar { position: sticky; bottom: -10px; z-index: 4; display: flex; gap: 8px; padding: 10px 0; background: #22252f; border-top: 1px solid var(--line); }
+  .scene-runbar .primary { flex: 1; min-height: 46px; font-size: 15px; }
+  .scene-builder[data-mstep="people"] [data-step]:not([data-step="people"]) { display: none !important; }
+  .scene-builder[data-mstep="base"] [data-step]:not([data-step="base"]) { display: none !important; }
+  .scene-builder[data-mstep="style"] [data-step]:not([data-step="style"]) { display: none !important; }
+  .scene-builder[data-mstep="repaint"] [data-step]:not([data-step="repaint"]) { display: none !important; }
+  .scene-builder[data-mstep="run"] [data-step]:not([data-step="run"]) { display: none !important; }
+}
+.scene-canvas { position: relative; overflow: hidden; }
+.scene-float-tools { position: absolute; top: 10px; right: 10px; z-index: 2; display: flex; flex-direction: column; gap: 6px; }
+.scene-float-tools button { width: 40px; height: 40px; border-radius: 10px; border: 1px solid #ffffff2e; background: #000000b0; color: #eee; font-size: 13px; }
+.scene-float-tools button.active { border-color: var(--gold); color: var(--gold); }
+.scene-float-tools button:disabled { opacity: .4; }

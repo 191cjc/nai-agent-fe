@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { observer } from 'mobx-react-lite'
+import { useIsMobile } from './mobile'
 import {
   Copy, FlipHorizontal2, Image as ImageIcon, Link2, Play, Plus, Redo2, RotateCcw, RotateCw, Trash2, Undo2, Users, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
@@ -43,9 +44,14 @@ function Check({ label, checked, disabled, onChange }: { label: string; checked:
 const isEditable = (target: EventTarget | null) => target instanceof HTMLElement
   && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 
+type SceneStep = 'people' | 'base' | 'style' | 'repaint' | 'run'
+const SCENE_STEPS: [SceneStep, string][] = [['people', '人物'], ['base', '底图'], ['style', '画风'], ['repaint', '重绘'], ['run', '作图']]
+
 export const SceneTab = observer(({ store }: { store: ComfyStore }) => {
   const scene = store.scene
   const [drawer, setDrawer] = useState<'poses' | 'characters' | null>(null)
+  const mobile = useIsMobile()
+  const [step, setStep] = useState<SceneStep>('people')
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || isEditable(event.target)) return
@@ -56,8 +62,10 @@ export const SceneTab = observer(({ store }: { store: ComfyStore }) => {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [scene])
-  return <div className="scene-builder">
-    <aside className="scene-column scene-left" aria-label="人物">
+  return <div className="scene-builder" data-mstep={mobile ? step : undefined}>
+    {mobile && <nav className="scene-steps" aria-label="设置步骤">{SCENE_STEPS.map(([key, label]) => <button key={key} type="button"
+      className={step === key ? 'active' : ''} aria-current={step === key ? 'step' : undefined} onClick={() => setStep(key)}>{label}</button>)}</nav>}
+    <aside className="scene-column scene-left" data-step="people" aria-label="人物">
       <FiguresPanel scene={scene} />
       {scene.selected && <FigurePanel key={scene.selected.id} scene={scene} figure={scene.selected} index={scene.selectedIndex} onCharacters={() => setDrawer('characters')} />}
     </aside>
@@ -76,6 +84,11 @@ export const SceneTab = observer(({ store }: { store: ComfyStore }) => {
       <ConnectBox store={store} />
       <SceneSettings store={store} scene={scene} />
     </aside>
+    {mobile && <div className="scene-runbar">
+      <button className="secondary" type="button" onClick={() => setStep('run')}>{scene.draft.count} 张 · {scene.draft.seeds.mode === 'random' ? '随机种子' : '指定种子'}</button>
+      <button className="primary" type="button" disabled={scene.acting || store.acting || !store.serverId}
+        onClick={() => { if (scene.problems.length) setStep(scene.problems[0].includes('区域') ? 'people' : 'run'); void scene.run(store.serverId) }}><Play size={15} aria-hidden="true" /> 开始作图</button>
+    </div>}
   </div>
 })
 
@@ -221,7 +234,7 @@ const FigurePanel = observer(({ scene, figure, index, onCharacters }: { scene: S
 const ConnectBox = observer(({ store }: { store: ComfyStore }) => {
   const server = store.servers.find(item => item.id === store.connectServerId)
   const job = server ? store.provisionJobs[server.id] : null
-  return <section className="scene-section scene-connect" aria-label="连接 GPU 服务器">
+  return <section className="scene-section scene-connect" data-step="base" aria-label="连接 GPU 服务器">
     <h3>连接 GPU 服务器</h3>
     {!store.keys.length && <p className="subtle">⚠ 还没有导入 SSH 密钥，请先按「服务器」页的说明导入。</p>}
     <form className="scene-connect-form" onSubmit={event => { event.preventDefault(); void store.connect() }}>
@@ -329,7 +342,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
   const repaint = d.repaint
   const base = d.base
   return <>
-    {base && <section className="scene-section scene-base" aria-label="NovelAI 底图">
+    {base && <section className="scene-section scene-base" data-step="base" aria-label="NovelAI 底图">
       <h3>NovelAI 底图</h3>
       <img src={webPath(`/api/generation-results/${base.generation_id}/images/${base.image_index}/thumbnail`)} alt="NovelAI 底图" />
       <p className="subtle">用这张图重绘：原图的场景提示词和人物提示词已带入，角色预设按特征自动匹配；每个人物只在自己的区域（按 NovelAI 人物位置从中间分开）用自己的角色 LoRA 和提示词重绘，再整体加画风。人物顺序 = 从左到右。</p>
@@ -344,13 +357,13 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
       <p className="subtle">重绘强度越低越像 NovelAI 原图，越高角色 LoRA 和画风越明显；放大后再重绘能让多人图的小脸和眼睛更清楚。</p>
       <button className="text-action" type="button" onClick={() => { if (window.confirm('移除底图，回到按骨架作图？')) scene.clearBase() }}>移除底图</button>
     </section>}
-    {!base && <section className="scene-section" aria-label="NovelAI 自动底图">
+    {!base && <section className="scene-section" data-step="base" aria-label="NovelAI 自动底图">
       <h3>NovelAI 自动底图</h3>
       <Check label="先用 NovelAI 按人物和位置生成底图，再自动用角色 LoRA 重绘" checked={d.novelai !== null}
         onChange={value => set(draft => { draft.novelai = value ? draft.novelai ?? defaultNovelAi() : null; if (value) draft.face_detail.enabled = true })} />
       {d.novelai && <NovelAiSettings store={store} scene={scene} />}
     </section>}
-    <section className="scene-section" aria-label="画风与提示词">
+    <section className="scene-section" data-step="style" aria-label="画风与提示词">
       <h3>画风与提示词</h3>
       <div className="scene-grid2">
         <label className="field"><span>画风 LoRA（留空＝不用）</span><input list="scene-style-loras" value={d.style.lora ?? ''} maxLength={160}
@@ -376,7 +389,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
       {!base && <Check label="自动位置提示（如 white hair girl on left）" checked={d.position_hints} onChange={value => set(draft => { draft.position_hints = value })} />}
       <Check label="交叉负向（其他人物的特征标签作为本人物的负权重）" checked={d.cross_negatives} onChange={value => set(draft => { draft.cross_negatives = value })} />
     </section>
-    <details className="scene-section">
+    <details className="scene-section" data-step="style">
       <summary>{base ? '采样' : 'ControlNet 与采样'}</summary>
       <div className="scene-grid2">
         {!base && <><NumberField label="骨架强度" value={d.controlnet.strength} min={0} max={2} step={0.05} onChange={value => set(draft => { draft.controlnet.strength = value ?? 0.6 }, 'cn-strength')} />
@@ -388,7 +401,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
       </div>
       <label className="field"><span>底模</span><input value={d.sampler.checkpoint} maxLength={200} onChange={event => { const value = event.target.value.trim(); set(draft => { draft.sampler.checkpoint = value }, 'checkpoint') }} /></label>
     </details>
-    <section className="scene-section" aria-label="脸部细化">
+    <section className="scene-section" data-step="repaint" aria-label="脸部细化">
       <h3>脸部细化</h3>
       <Check label="检测每张脸，用对应人物的角色 LoRA 和提示词重画（改善多人图眼睛模糊）" checked={d.face_detail.enabled} onChange={value => set(draft => { draft.face_detail.enabled = value })} />
       {d.face_detail.enabled && <>
@@ -400,7 +413,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
         <p className="subtle">脸按从左到右的顺序对应人物区域（中心从左到右）；漏检或多出背景人脸时可能配错，可调检测阈值。需要服务器装有 Impact Subpack 和 face_yolov8m 人脸模型（自定义镜像一键连接会自动补齐）。</p>
       </>}
     </section>
-    {!base && !d.novelai && <section className="scene-section" aria-label="修复">
+    {!base && !d.novelai && <section className="scene-section" data-step="repaint" aria-label="修复">
       <h3>修复</h3>
       <label className="field"><span>修复方式</span><select value={repaint.mode} onChange={event => { const value = event.target.value as typeof repaint.mode; set(draft => { draft.repaint.mode = value }) }}>
         <option value="t4">T4 画风重绘（放大 + 画风多遍，可保留少量角色 LoRA）</option><option value="regional">区域重绘（保留减弱的角色 LoRA）</option><option value="off">关闭</option></select></label>
@@ -426,7 +439,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
         <Check label="同时保存第一遍（未重绘）图片" checked={d.keep_first_pass} onChange={value => set(draft => { draft.keep_first_pass = value })} />
       </>}
     </section>}
-    <section className="scene-section" aria-label="作图">
+    <section className="scene-section" data-step="run" aria-label="作图">
       <h3>作图</h3>
       <div className="scene-grid2">
         <label className="field"><span>种子方式</span><select value={d.seeds.mode} onChange={event => { const value = event.target.value as typeof d.seeds.mode; set(draft => { draft.seeds.mode = value }) }}>

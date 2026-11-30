@@ -62,6 +62,8 @@ export class SceneStore {
   brushMode: 'off' | 'paint' | 'erase' = 'off'
   /** Brush radius in grid cells (8 canvas pixels each). */
   brushSize = 6
+  /** Canvas view zoom (phones: two-finger pinch); s = scale, x/y = screen-pixel offset. */
+  zoom = { s: 1, x: 0, y: 0 }
   /** Full-auto NovelAI chains of this session's owner (server memory, newest first). */
   autos: ComfySceneAuto[] = []
   private autoTimer: ReturnType<typeof setTimeout> | null = null
@@ -401,12 +403,14 @@ export class SceneStore {
   }
 
   /** Finish a drag; a click that changed nothing leaves no undo step. */
-  endGesture(): void {
+  /** Ends a drag; true when it changed something (its undo checkpoint was kept). */
+  endGesture(): boolean {
     const gesture = this.gesture
     this.gesture = null
-    if (!gesture) return
+    if (!gesture) return false
     const figure = this.draft.figures.find(item => item.id === gesture.id)
-    if (figure && JSON.stringify(figure) === JSON.stringify(gesture.base)) this.past.pop()
+    if (figure && JSON.stringify(figure) === JSON.stringify(gesture.base)) { this.past.pop(); return false }
+    return true
   }
 
   /** Move a joint during a gesture; linked/rotate modes carry its child joints (see dragJointPose). */
@@ -702,6 +706,11 @@ export class SceneStore {
         if (this.autos.some(chain => chain.status === 'generating' || chain.status === 'repainting')) this.pollAutos()
       })
     }, 3000)
+  }
+
+  setZoom(s: number, x: number, y: number): void {
+    const scale = Math.max(1, Math.min(6, s))
+    this.zoom = scale === 1 ? { s: 1, x: 0, y: 0 } : { s: scale, x, y }
   }
 
   setBrush(mode: 'off' | 'paint' | 'erase', size?: number): void {

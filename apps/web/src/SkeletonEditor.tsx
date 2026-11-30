@@ -7,6 +7,7 @@ import {
 import { webPath } from './api'
 import type { RegionHandle, SceneStore } from './scene-store'
 import { MASK_CELL, maskGrid, maskOverlay } from './mask-paint'
+import { useIsMobile } from './mobile'
 
 export const FIGURE_COLORS = ['#f5c26b', '#7dd3fc', '#f9a8d4', '#86efac', '#c4b5fd', '#fca5a5', '#fde68a', '#99f6e4']
 export const figureColor = (index: number) => FIGURE_COLORS[index % FIGURE_COLORS.length]
@@ -49,6 +50,46 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
   const svgRef = useRef<SVGSVGElement>(null)
   const drag = useRef<Drag | null>(null)
   const [cursor, setCursor] = useState<Point | null>(null)
+  const mobile = useIsMobile()
+  // Two-finger pinch zoom / pan (phones): screen positions of active pointers.
+  const touches = useRef(new Map<number, { x: number; y: number }>())
+  const pinch = useRef<{ dist: number; mid: { x: number; y: number }; s: number; x: number; y: number } | null>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const local = (event: ReactPointerEvent) => {
+    const rect = boxRef.current?.getBoundingClientRect()
+    return { x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) }
+  }
+  const pinchState = () => {
+    const [a, b] = [...touches.current.values()]
+    return { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }
+  }
+  const onDownCapture = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (event.pointerType !== 'touch') return
+    touches.current.set(event.pointerId, local(event))
+    if (touches.current.size === 2) {
+      // Second finger: abandon the stroke/drag the first finger started and zoom instead.
+      event.stopPropagation(); event.preventDefault()
+      if (drag.current) { drag.current = null; if (scene.endGesture()) scene.undo() }
+      const { dist, mid } = pinchState()
+      pinch.current = { dist, mid, ...scene.zoom }
+    }
+  }
+  const onMoveCapture = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (!touches.current.has(event.pointerId)) return
+    touches.current.set(event.pointerId, local(event))
+    const start = pinch.current
+    if (!start || touches.current.size < 2) return
+    event.stopPropagation()
+    const { dist, mid } = pinchState()
+    const s = Math.max(1, Math.min(6, start.s * dist / start.dist))
+    // Keep the content point under the starting midpoint under the fingers.
+    const cx = (start.mid.x - start.x) / start.s, cy = (start.mid.y - start.y) / start.s
+    scene.setZoom(s, mid.x - cx * s, mid.y - cy * s)
+  }
+  const onUpCapture = (event: ReactPointerEvent<SVGSVGElement>) => {
+    touches.current.delete(event.pointerId)
+    if (touches.current.size < 2) pinch.current = null
+  }
   const { w, h } = scene.draft.canvas
   const stroke = lineWidthPx(scene.draft.canvas)
   const hit = Math.max(stroke * 1.8, Math.max(w, h) / 70)
@@ -135,8 +176,19 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
     begin(event, { kind: 'paint', id: selected.id, last: point, erase })
     scene.paintStroke(selected.id, point, point, erase)
   }
-  return <div className="scene-canvas">
-    <svg ref={svgRef} viewBox={`0 0 ${w} ${h}`} role="application" aria-label={`骨架编辑器 ${w}×${h}：拖动关节或身体，选中人物后可调整区域框`}
+  const zoom = scene.zoom
+  return <div className="scene-canvas" ref={boxRef}>
+    {mobile && <div className="scene-float-tools" role="toolbar" aria-label="画布工具">
+      {scene.draft.base && <>
+        <button type="button" className={scene.brushMode === 'off' ? 'active' : ''} onClick={() => scene.setBrush('off')}>框</button>
+        <button type="button" className={scene.brushMode === 'paint' ? 'active' : ''} onClick={() => scene.setBrush('paint')}>笔</button>
+        <button type="button" className={scene.brushMode === 'erase' ? 'active' : ''} onClick={() => scene.setBrush('erase')}>擦</button>
+      </>}
+      <button type="button" disabled={!scene.canUndo} onClick={() => scene.undo()} aria-label="撤销">撤</button>
+      {zoom.s > 1 && <button type="button" onClick={() => scene.setZoom(1, 0, 0)} aria-label="复位缩放">1:1</button>}
+    </div>}
+    <svg ref={svgRef} viewBox={`0 0 ${w} ${h}`} style={zoom.s > 1 ? { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})`, transformOrigin: '0 0' } : undefined}
+      onPointerDownCapture={onDownCapture} onPointerMoveCapture={onMoveCapture} onPointerUpCapture={onUpCapture} onPointerCancelCapture={onUpCapture} role="application" aria-label={`骨架编辑器 ${w}×${h}：拖动关节或身体，选中人物后可调整区域框`}
       onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={() => { if (drag.current) { drag.current = null; scene.endGesture() } }}
       onPointerDown={event => { if (event.target === event.currentTarget || (event.target as Element).classList.contains('scene-background')) scene.select(null) }}>
       <rect className="scene-background" width={w} height={h} fill="#000" />
