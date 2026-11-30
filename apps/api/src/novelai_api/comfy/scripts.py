@@ -221,8 +221,15 @@ if [ -f comfyui.pid ] && kill -0 "$(cat comfyui.pid)" 2>/dev/null; then
   exit 0
 fi
 cd ComfyUI
+extra=""
+# Dynamic VRAM (newer ComfyUI) floods the log with host-buffer errors and roughly halves
+# regional-sampling speed on the rental GPUs (verified 2026-11-26 / 11-30); turn it off
+# when this ComfyUI version knows the flag.
+if grep -q "disable-dynamic-vram" comfy/cli_args.py 2>/dev/null; then
+  extra="--disable-dynamic-vram"
+fi
 setsid nohup "$dir/venv/bin/python" main.py --listen 127.0.0.1 --port "$port" \
-  --disable-auto-launch > "$dir/comfyui.log" 2>&1 < /dev/null &
+  --disable-auto-launch $extra > "$dir/comfyui.log" 2>&1 < /dev/null &
 printf '%s\n' "$!" > "$dir/comfyui.pid"
 echo "[start] ComfyUI started"
 """
