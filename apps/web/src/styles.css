@@ -1306,3 +1306,30 @@ img.image-mirrored { transform: scaleX(-1); }
 }
 @keyframes task-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 @media (max-width: 760px) and (prefers-reduced-motion: reduce) { .task-progress.indeterminate i { animation: none; width: 100%; opacity: .4; } }
+
+/* Phone 「出图」: result on top, prompts below in one scroll, generate bar pinned. */
+@media (max-width: 760px) {
+  .is-mobile .main-column { overflow-y: auto; overscroll-behavior: contain; }
+  .is-mobile .canvas-stage { flex: 0 0 auto; min-height: 0; padding-bottom: 0; overflow: visible; isolation: auto; }
+  .is-mobile .canvas-region { flex: 0 0 auto; height: min(52dvh, 440px); }
+  .is-mobile .prompt-dock { position: static; height: auto !important; max-height: none; overflow: visible; border-top: 1px solid var(--line); background: transparent; }
+  .is-mobile .prompt-drawer-toggle { display: none; }
+  .is-mobile .prompt-drawer-body { overflow: visible; flex: 0 0 auto; }
+  .is-mobile .prompt-dock { flex: 0 0 auto; }
+  .is-mobile .editor { padding: 12px 12px 18px; }
+  .is-mobile .submit-row { position: sticky; bottom: 0; z-index: 3; box-shadow: 0 -8px 18px #0008; }
+  .is-mobile .workspace-operations, .is-mobile .generation-feedback { max-height: none; }
+  /* 正向 / 负面 as a segmented control above the prompts. */
+  .is-mobile .prompt-composer { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .is-mobile .prompt-tabs { position: static; grid-column: 1; grid-row: 1; flex-direction: row; gap: 4px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); }
+  .is-mobile .prompt-tab { flex: 1; width: auto; min-height: 34px; writing-mode: horizontal-tb; letter-spacing: 0; border: 0; border-radius: 8px; background: transparent; box-shadow: none; }
+  .is-mobile .prompt-tab.active { background: var(--surface-raised); box-shadow: 0 0 0 1px #4b4f60; }
+  .is-mobile .prompt-panel { grid-row: 2; }
+  /* Sections and character cards as rounded cards. */
+  .is-mobile .character-card { border-radius: 12px; }
+  .character-card-summary { display: block; width: 100%; margin: 4px 0 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--field); color: #cfcbd8; font-size: 13px; line-height: 1.45; text-align: left; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+}
+@media (max-width: 760px) {
+  .is-mobile .canvas-region:has(.canvas-placeholder) { height: min(30dvh, 240px); }
+}

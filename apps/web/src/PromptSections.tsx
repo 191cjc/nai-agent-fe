@@ -7,9 +7,10 @@ import { MAX_CHARACTERS } from './store'
 import { CharacterPositions } from './CharacterPositions'
 import { PromptEditor } from './PromptEditor'
 import { ImportCharacterPreset } from './CharacterPresetImport'
+import { MOBILE_QUERY } from './mobile'
 import { SectionAssistantButton, type OpenSectionAssistant } from './SectionAssistant'
 import {
-  CHARACTER_SECTION_KEYS, SHARED_SECTION_KEYS, SECTION_LABELS, compatibleEntries, sectionAt, sectionReferenceKey,
+  CHARACTER_SECTION_KEYS, SHARED_SECTION_KEYS, SECTION_LABELS, characterPrompt, compatibleEntries, sectionAt, sectionReferenceKey,
   snapshotEntries, snapshotGroupKey, type PromptSection, type PromptSnapshot, type PromptSnapshotCreate,
   type PromptSnapshotEntry, type PromptTextTarget, type SectionReference, type SnapshotImportMode,
 } from './prompt-sections'
@@ -244,10 +245,11 @@ const SectionEditor = observer(({ generation, reference, section, label, selecte
   </section>
 })
 
-function CharacterCard({ label, enabled, onToggle, onPreset, onRemove, children }: {
-  label: string; enabled: boolean; onToggle: () => void; onPreset: () => void; onRemove: () => void; children: ReactNode
+function CharacterCard({ label, summary, enabled, onToggle, onPreset, onRemove, children }: {
+  label: string; summary: string; enabled: boolean; onToggle: () => void; onPreset: () => void; onRemove: () => void; children: ReactNode
 }) {
-  const [collapsed, setCollapsed] = useState(false)
+  // Phones start collapsed: one summary line per character, tap to edit.
+  const [collapsed, setCollapsed] = useState(() => typeof window !== 'undefined' && window.matchMedia(MOBILE_QUERY).matches)
   const bodyId = useId()
   return <section className={`character-card${collapsed ? ' character-card-collapsed' : ''}${enabled ? '' : ' character-card-disabled'}`} aria-label={label}>
     <div className="character-card-heading"><h4><button className="character-disclosure" type="button"
@@ -264,6 +266,7 @@ function CharacterCard({ label, enabled, onToggle, onPreset, onRemove, children 
         aria-label={`${enabled ? '隐藏' : '显示'}${label}`} onClick={onToggle}>{enabled ? '隐藏' : '显示'}</button>
       <button className="icon-button danger" type="button" aria-label={`移除${label}`} onClick={onRemove}>
         <X size={15} aria-hidden="true" /></button></div></div>
+    {collapsed && <button type="button" className="character-card-summary" onClick={() => setCollapsed(false)}>{summary || '（还没有填写，点此编辑）'}</button>}
     {!enabled && <p className="section-hidden-note"><EyeOff size={14} aria-hidden="true" /><span>已隐藏 · 保留内容和位置，不参与生成</span></p>}
     <div className="section-grid character-card-body" id={bodyId} hidden={collapsed}>{children}</div>
   </section>
@@ -334,6 +337,7 @@ export const PromptSectionsEditor = observer(({ store, assistantTarget, onAssist
       <p className="prompt-hint">每个人物独立填写分区，可自动安排或手动定位。隐藏或没有启用文字的人物保留在草稿中，不参与生成。</p>
       <CharacterPositions generation={generation} />
       <div className="section-character-list">{draft.character_prompts.map((person, index) => <CharacterCard key={person.id} label={`人物 ${index + 1}`}
+        summary={characterPrompt(person.sections, false).replace(/\s+/g, ' ').slice(0, 120)}
         enabled={person.enabled} onToggle={() => generation.setCharacterEnabled(person.id, !person.enabled)}
         onPreset={() => setDialog({ mode: 'preset', characterId: person.id })}
         onRemove={() => { generation.removeCharacter(person.id); requestAnimationFrame(() => document.getElementById('add-character')?.focus()) }}>

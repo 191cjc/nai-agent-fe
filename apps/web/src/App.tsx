@@ -630,14 +630,15 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
     event.preventDefault()
     const generation = store.generation
     if (generation.operationLocked || generation.experimentRunning || generation.busy || generation.activeId !== null || generation.submitUncertain) return
-    closePrompts()
+    if (mobile) document.querySelector('.main-column')?.scrollTo({ top: 0, behavior: 'smooth' })
+    else closePrompts()
     store.savedResults.close()
     void generation.submit()
   }
 
   const activePanelLabel = LEFT_PANELS.find(panel => panel.name === activePanel)?.label
 
-  return <div className="app-shell" onKeyDown={event => {
+  return <div className={mobile ? 'app-shell is-mobile' : 'app-shell'} onKeyDown={event => {
     if (event.key === 'Escape' && !event.defaultPrevented && activePanel !== null) {
       event.preventDefault()
       closePanel()
@@ -683,8 +684,8 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
               <span><WandSparkles size={15} aria-hidden="true" /><strong>提示词</strong><span className="prompt-drawer-summary">画风 · 公共 · 人物</span></span>
               <span className="prompt-disclosure-label">{promptsOpen ? '收起' : '展开'}{promptsOpen ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronUp size={16} aria-hidden="true" />}</span>
             </button>
-            <div ref={promptBodyRef} className="prompt-drawer-body" id="prompt-drawer-body" hidden={!promptsOpen}>
-              <form id="generation-form" onSubmit={submit}><Editor store={store} active={promptsOpen} /></form>
+            <div ref={promptBodyRef} className="prompt-drawer-body" id="prompt-drawer-body" hidden={!promptsOpen && !mobile}>
+              <form id="generation-form" onSubmit={submit}><Editor store={store} active={promptsOpen || mobile} /></form>
             </div>
           </section>
         </div>
