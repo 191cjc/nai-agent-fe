@@ -22,6 +22,10 @@ import { ImageSaveButton, ImageSeedButton } from './ImageActions'
 import { imageMirrored } from './result-images'
 import { StylePresetBar } from './StylePresetBar'
 import type { NovelAiStyleSettings } from './comfy-api'
+import { mobileUi, setMobileTab, useIsMobile } from './mobile'
+import { MobileNav } from './MobileNav'
+import { TasksPage } from './TasksPage'
+import { MorePage } from './MorePage'
 
 
 const MODEL_LABELS: Record<typeof NATIVE_CHARACTER_MODELS[number], string> = {
@@ -551,6 +555,14 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
   const [activePanel, setActivePanel] = useState<Panel | null>(() =>
     typeof window !== 'undefined' && window.matchMedia('(min-width: 901px)').matches ? 'settings' : null)
   useEffect(() => { void store.enterWorkspace() }, [store])
+  const mobile = useIsMobile()
+  const mobileTab = mobileUi.tab
+  // Phones: the 「结果」 tab is the history panel full screen; other tabs close panels.
+  useEffect(() => {
+    if (!mobile) return
+    if (mobileTab === 'results') { setHistoryMode('generations'); setActivePanel('history'); void store.history.load(0) }
+    else setActivePanel(null)
+  }, [mobile, mobileTab, store])
 
   useEffect(() => {
     if (focusTarget === null || (focusTarget === 'prompts' && (activePanel !== null || !promptsOpen))) return
@@ -568,6 +580,13 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
     if (activePanel === null) return
     document.getElementById(`panel-toggle-${activePanel}`)?.focus()
     setActivePanel(null)
+    if (mobile && mobileUi.tab === 'results') setMobileTab('create')
+  }
+
+  /** Phones: viewing a result or reusing prompts happens on the 「出图」 tab. */
+  function toCreate() {
+    setActivePanel(null)
+    if (mobile) setMobileTab('create')
   }
 
   function openPanel(name: Panel) {
@@ -643,10 +662,12 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
       <SettingsPanel store={store} hidden={activePanel !== 'settings'} onClose={closePanel} />
       {LEFT_PANELS.filter(panel => panel.name !== 'settings').map(({ name, id, label }) =>
         <SidePanel key={name} id={id} title={label} hidden={activePanel !== name} onClose={closePanel}>
-          {name === 'history' ? <HistoryPanel store={store} onView={closePanel} onReuse={openPrompts} onResume={revealCurrentResult}
+          {name === 'history' ? <HistoryPanel store={store} onView={mobile ? toCreate : closePanel} onReuse={() => { if (mobile) setMobileTab('create'); openPrompts() }} onResume={() => { if (mobile) setMobileTab('create'); revealCurrentResult() }}
             mode={historyMode} onModeChange={setHistoryMode} /> : name === 'tags' ? <TagSearch store={store} /> : <Advice store={store} />}
         </SidePanel>)}
-      <div className="main-column">
+      {mobile && mobileTab === 'tasks' && <TasksPage store={store} />}
+      {mobile && mobileTab === 'more' && <MorePage store={store} onPanel={setActivePanel} onHistoryMode={setHistoryMode} />}
+      <div className="main-column" hidden={mobile && (mobileTab === 'tasks' || mobileTab === 'more')}>
         <div className="canvas-stage">
           <div className="canvas-region" aria-label="图像画布">
             <Result store={store} hidden={store.savedResults.selection !== null} />
@@ -677,7 +698,8 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
         <GenerateControls store={store} onOpenSettings={() => openPanel('settings')} />
       </div>
     </main>
-    {store.comfy.open && <Suspense fallback={<div className="workflow-loading" role="status">正在加载 ComfyUI 页面…<button className="secondary" type="button" onClick={store.comfy.close}>关闭</button></div>}><ComfyWorkspace store={store.comfy} /></Suspense>}
+    {mobile && <MobileNav store={store} />}
+    {store.comfy.open && <Suspense fallback={<div className="workflow-loading" role="status">正在加载 ComfyUI 页面…<button className="secondary" type="button" onClick={store.comfy.close}>关闭</button></div>}><ComfyWorkspace store={store.comfy} footer={mobile ? <MobileNav store={store} /> : null} /></Suspense>}
     {store.characterWorkflows.open && <Suspense fallback={<div className="workflow-loading" role="status">正在加载角色工作流…<button className="secondary" type="button" onClick={store.characterWorkflows.close}>关闭</button></div>}><CharacterWorkflow app={store} /></Suspense>}
   </div>
 })

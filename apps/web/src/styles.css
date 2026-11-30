@@ -1261,3 +1261,48 @@ img.image-mirrored { transform: scaleX(-1); }
 .scene-brush-modes .active { outline: 2px solid currentColor; }
 .scene-brush-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .scene-brush .subtle { margin: 0; }
+
+/* Phone layout: bottom navigation (MobileNav) instead of the side rail ------------------ */
+.main-column[hidden] { display: none !important; }
+.mobile-nav { display: none; }
+@media (max-width: 760px) {
+  .mobile-nav { display: flex; flex: 0 0 auto; height: calc(58px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
+    border-top: 1px solid #2a2d3a; background: #161821; z-index: 8; }
+  .mobile-nav button { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    border: 0; background: transparent; color: #8e8d99; font-size: 11px; padding: 0; }
+  .mobile-nav button.active { color: var(--gold); }
+  .mobile-badge { position: absolute; top: 6px; left: calc(50% + 6px); min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px;
+    background: #d37a83; color: #fff; font-size: 10px; line-height: 17px; text-align: center; }
+  .side-rail, .settings-scrim, .header-comfy, .header-actions > .icon-button, .user-label { display: none !important; }
+  .app-header { height: 48px; flex-basis: 48px; }
+  /* Panels (results, settings, tags, advice) take the whole area above the bar. */
+  .settings-panel { position: absolute; inset: 0; left: 0 !important; width: 100% !important; z-index: 5; box-shadow: none; border-right: 0; }
+  /* ComfyUI page: full screen with the bar at the bottom. */
+  .snapshot-dialog.comfy-dialog { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
+  .comfy-dialog .snapshot-dialog-content { height: 100dvh; max-height: 100dvh; }
+  .comfy-dialog .snapshot-dialog-header { padding: 6px 12px; }
+  .mobile-page { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px 20px; display: flex; flex-direction: column; gap: 10px; }
+  .mobile-page-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .mobile-page-head h2 { margin: 0; font-size: 18px; }
+  .task-card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 6px; }
+  .task-card p { margin: 0; }
+  .task-row { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+  .task-row strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .task-status { flex: 0 0 auto; font-size: 11px; border-radius: 6px; padding: 2px 7px; }
+  .task-status.run { background: #80bab326; color: var(--teal); }
+  .task-status.ok { background: #86efac22; color: #86efac; }
+  .task-status.bad { background: #d37a8326; color: #f4b0b5; }
+  .task-progress { height: 6px; border-radius: 3px; background: #2c2f3c; overflow: hidden; }
+  .task-progress i { display: block; height: 100%; background: var(--teal); }
+  .task-progress.indeterminate i { width: 35%; animation: task-slide 1.4s ease-in-out infinite; }
+  .task-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .task-actions .secondary { min-height: 34px; padding: 5px 12px; }
+  .more-page h3 { margin: 10px 4px 0; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .more-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 6px; border: 0; border-bottom: 1px solid #2a2d3a;
+    background: transparent; color: inherit; font-size: 15px; text-align: left; }
+  .more-item span { flex: 1; display: grid; gap: 2px; }
+  .more-item small { color: var(--muted); font-size: 12px; }
+  .more-item.danger { color: #f4b0b5; border: 0; margin-top: 12px; }
+}
+@keyframes task-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+@media (max-width: 760px) and (prefers-reduced-motion: reduce) { .task-progress.indeterminate i { animation: none; width: 100%; opacity: .4; } }

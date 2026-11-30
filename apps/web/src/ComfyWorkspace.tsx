@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
 import { Download, Plus, Type, RefreshCw, Server, Square, Trash2, X } from 'lucide-react'
@@ -33,7 +33,8 @@ const ComfyImg = observer(({ store, path, alt, className }: { store: ComfyStore;
   return url ? <img className={className} src={url} alt={alt} /> : <div className={`comfy-img-loading ${className ?? ''}`} aria-label="加载中" />
 })
 
-export const ComfyWorkspace = observer(({ store }: { store: ComfyStore }) => {
+/** ``footer``: the phone bottom navigation, rendered inside the modal dialog. */
+export const ComfyWorkspace = observer(({ store, footer }: { store: ComfyStore; footer?: ReactNode }) => {
   const dialogRef = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -56,6 +57,7 @@ export const ComfyWorkspace = observer(({ store }: { store: ComfyStore }) => {
         {store.tab === 'scene' ? <SceneTab store={store} /> : store.tab === 'gallery' ? <GalleryTab store={store} /> : store.tab === 'training' ? <TrainingTab store={store} />
           : store.tab === 'servers' ? <ServersTab store={store} /> : <ProfilesTab store={store} />}
       </div>
+      {footer}
     </div>
   </dialog>, document.body)
 })
