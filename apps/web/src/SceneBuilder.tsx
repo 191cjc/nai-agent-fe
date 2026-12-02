@@ -7,7 +7,7 @@ import {
 import { webPath } from './api'
 import type { ComfyStore } from './comfy-store'
 import { ActiveRuns, ProvisionJobView } from './ComfyShared'
-import { CANVAS_PRESETS, JOINT_NAMES, MAX_FIGURES, NOVELAI_BASE_MODELS, UPSCALE_METHODS, canvasSize, defaultNovelAi, joinPrompt, splitActionTags, type DraftFigure, type SceneNovelAi } from './scene-geometry'
+import { CANVAS_PRESETS, DEFAULT_BASE_DENOISE, DEFAULT_UPSCALE_DENOISE, DEFAULT_UPSCALE_MODEL, JOINT_NAMES, MAX_FIGURES, NOVELAI_BASE_MODELS, UPSCALE_METHODS, canvasSize, defaultNovelAi, joinPrompt, splitActionTags, type DraftFigure, type SceneNovelAi } from './scene-geometry'
 import type { SceneStore } from './scene-store'
 import { CharacterPresetManager, PosePresetDrawer, loraLabel } from './ScenePresets'
 import { SkeletonEditor, figureColor } from './SkeletonEditor'
@@ -77,7 +77,7 @@ export const SceneTab = observer(({ store }: { store: ComfyStore }) => {
       {drawer === 'poses' && <PosePresetDrawer scene={scene} onClose={() => setDrawer(null)} />}
       {drawer === 'characters' && <CharacterPresetManager scene={scene} loras={store.loras} onClose={() => setDrawer(null)} />}
       <SkeletonEditor scene={scene} />
-      {scene.draft.base ? <p className="subtle">底图模式：背景是 NovelAI 原图（骨架已淡化）。用画布上方的「画笔」选中人物后直接涂出他的范围（涂抹时方框会隐藏）；或选中人物，在左侧「区域框」选「手动」，拖动框或四角对准这个人，区域之间尽量不要重叠。手动框需要把右侧「重绘区域」设为「按 NovelAI 人物位置 / 手动框选」，选人脸自动划分时会被检测结果覆盖。</p> : <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物。「关节联动」开启时拖鼻子会带着双眼双耳一起移动，拖脖子带动整个头，拖肩/肘带动手臂，拖髋/膝带动腿；按住 Alt 只动单个关节，按住 Shift 绕上级关节转动（如歪头、抬手）。选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>}
+      {scene.draft.base ? <p className="subtle">底图模式：背景是 NovelAI 原图（骨架已淡化）。用画布上方的「画笔」选中人物后直接涂出他的范围（涂抹时方框会隐藏）；或选中人物，在左侧「区域框」选「手动」，拖动框或四角对准这个人，区域之间尽量不要重叠。</p> : <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物。「关节联动」开启时拖鼻子会带着双眼双耳一起移动，拖脖子带动整个头，拖肩/肘带动手臂，拖髋/膝带动腿；按住 Alt 只动单个关节，按住 Shift 绕上级关节转动（如歪头、抬手）。选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>}
       {!scene.draft.base && <PosePreview scene={scene} />}
     </div>
     <aside className="scene-column scene-right" aria-label="服务器与设置">
@@ -285,11 +285,10 @@ const NovelAiSettings = observer(({ store, scene }: { store: ComfyStore; scene: 
       <textarea rows={2} maxLength={3000} value={nai.negative_prompt} onChange={event => { const value = event.target.value; edit(n => { n.negative_prompt = value }, 'nai-negative') }} /></label>
     <Check label="NovelAI 质量标签" checked={nai.quality} onChange={value => edit(n => { n.quality = value })} />
     <div className="scene-grid2">
-      <NumberField label="重绘强度" value={nai.denoise} min={0.05} max={1} step={0.05} onChange={value => edit(n => { n.denoise = value ?? 0.65 }, 'nai-denoise')} />
+      <NumberField label="重绘强度" value={nai.denoise} min={0.05} max={1} step={0.05} onChange={value => edit(n => { n.denoise = value ?? DEFAULT_BASE_DENOISE }, 'nai-denoise')} />
       <NumberField label="放大倍数（1＝不放大）" value={nai.upscale} min={1} max={2} step={0.05} onChange={value => edit(n => { n.upscale = value ?? 1.5 }, 'nai-upscale')} />
-      {nai.upscale > 1 && <NumberField label="放大后重绘强度" value={nai.upscale_denoise} min={0.05} max={1} step={0.05} onChange={value => edit(n => { n.upscale_denoise = value ?? 0.4 }, 'nai-upscale-denoise')} />}
-      <label className="field"><span>重绘区域</span><select value={nai.regions} onChange={event => { const value = event.target.value as SceneNovelAi['regions']; edit(n => { n.regions = value }) }}>
-        <option value="position">按人物位置（默认）</option><option value="faces">按检测到的人脸自动划分</option></select></label>
+      {nai.upscale > 1 && <NumberField label="放大后重绘强度" value={nai.upscale_denoise} min={0.05} max={1} step={0.05} onChange={value => edit(n => { n.upscale_denoise = value ?? DEFAULT_UPSCALE_DENOISE }, 'nai-upscale-denoise')} />}
+      {nai.upscale > 1 && <Check label="AI 放大（4x-AnimeSharp，线条更清晰）" checked={!!nai.upscale_model} onChange={value => edit(n => { n.upscale_model = value ? DEFAULT_UPSCALE_MODEL : '' })} />}
     </div>
   </>
 })
@@ -326,7 +325,7 @@ const BrushTools = observer(({ scene }: { scene: SceneStore }) => {
       <p className="subtle">{selected ? `正在给人物 ${index + 1} 涂抹选区。` : '先在右侧人物列表或画布上选中一个人物。'}
         右键拖动也是擦除。涂到别人已涂的地方会自动从对方那里移走，选区之间不会重叠。</p>
     </>}
-    <p className="subtle">涂过的人物按涂抹区域重绘；没涂的人物用自己的方框，但会让出被别人涂走的部分。涂抹后「按人脸划分」只影响没涂的人物，脸部细化仍按从左到右配对。{painted ? `当前 ${painted} 个人物有涂抹。` : ''}</p>
+    <p className="subtle">涂过的人物按涂抹区域重绘；没涂的人物用自己的方框，但会让出被别人涂走的部分。脸部细化按每张脸与人物区域的重合度配对。{painted ? `当前 ${painted} 个人物有涂抹。` : ''}</p>
     <div className="scene-brush-actions">
       <button className="text-action" type="button" disabled={!selected?.mask} onClick={() => { if (selected) scene.clearMask(selected.id) }}>清除所选人物的涂抹</button>
       <button className="text-action danger" type="button" disabled={!painted}
@@ -347,11 +346,10 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
       <img src={webPath(`/api/generation-results/${base.generation_id}/images/${base.image_index}/thumbnail`)} alt="NovelAI 底图" />
       <p className="subtle">用这张图重绘：原图的场景提示词和人物提示词已带入，角色预设按特征自动匹配；每个人物只在自己的区域（按 NovelAI 人物位置从中间分开）用自己的角色 LoRA 和提示词重绘，再整体加画风。人物顺序 = 从左到右。</p>
       <div className="scene-grid2">
-        <NumberField label="重绘强度" value={base.denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.denoise = value ?? 0.65 }, 'base-denoise')} />
+        <NumberField label="重绘强度" value={base.denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.denoise = value ?? DEFAULT_BASE_DENOISE }, 'base-denoise')} />
         <NumberField label="放大倍数（1＝不放大）" value={base.upscale} min={1} max={2} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.upscale = value ?? 1.5 }, 'base-upscale')} />
-        <label className="field"><span>重绘区域</span><select value={base.regions} onChange={event => { const value = event.target.value as typeof base.regions; set(draft => { if (draft.base) draft.base.regions = value }) }}>
-          <option value="position">按 NovelAI 人物位置 / 手动框选（默认）</option><option value="faces">按检测到的人脸自动划分</option></select></label>
-        {base.upscale > 1 && <NumberField label="放大后重绘强度" value={base.upscale_denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.upscale_denoise = value ?? 0.4 }, 'base-upscale-denoise')} />}
+        {base.upscale > 1 && <NumberField label="放大后重绘强度" value={base.upscale_denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.upscale_denoise = value ?? DEFAULT_UPSCALE_DENOISE }, 'base-upscale-denoise')} />}
+        {base.upscale > 1 && <Check label="AI 放大（4x-AnimeSharp，线条更清晰）" checked={!!base.upscale_model} onChange={value => set(draft => { if (draft.base) draft.base.upscale_model = value ? DEFAULT_UPSCALE_MODEL : '' })} />}
       </div>
       <BrushTools scene={scene} />
       <p className="subtle">重绘强度越低越像 NovelAI 原图，越高角色 LoRA 和画风越明显；放大后再重绘能让多人图的小脸和眼睛更清楚。</p>
@@ -362,6 +360,25 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
       <Check label="先用 NovelAI 按人物和位置生成底图，再自动用角色 LoRA 重绘" checked={d.novelai !== null}
         onChange={value => set(draft => { draft.novelai = value ? draft.novelai ?? defaultNovelAi() : null; if (value) draft.face_detail.enabled = true })} />
       {d.novelai && <NovelAiSettings store={store} scene={scene} />}
+    </section>}
+    {(base || d.novelai) && <section className="scene-section" data-step="base" aria-label="结构锁定">
+      <h3>结构锁定</h3>
+      <Check label="从底图提取线稿锁住构图和肢体（重绘和放大后重绘都锁）" checked={d.structure.enabled} onChange={value => set(draft => { draft.structure.enabled = value })} />
+      {d.structure.enabled && <>
+        <div className="scene-grid2">
+          <NumberField label="锁定强度" value={d.structure.strength} min={0} max={2} step={0.05} onChange={value => set(draft => { draft.structure.strength = value ?? 0.25 }, 'structure-strength')} />
+          <NumberField label="作用结束（采样进度）" value={d.structure.end} min={0} max={1} step={0.05} onChange={value => set(draft => { draft.structure.end = value ?? 0.6 }, 'structure-end')} />
+        </div>
+        <p className="subtle">强度越高越贴原图，角色发型和衣服越难改；结束越早，后段越自由。需要服务器装有 NoobAI 线稿 ControlNet（自定义镜像一键连接会自动补齐）。</p>
+        <details>
+          <summary>高级</summary>
+          <div className="scene-grid2">
+            <NumberField label="线稿低阈值" value={d.structure.low} min={0.01} max={0.99} step={0.05} onChange={value => set(draft => { draft.structure.low = value ?? 0.4; draft.structure.high = Math.max(draft.structure.high, draft.structure.low) }, 'structure-low')} />
+            <NumberField label="线稿高阈值" value={d.structure.high} min={0.01} max={0.99} step={0.05} onChange={value => set(draft => { draft.structure.high = value ?? 0.8; draft.structure.low = Math.min(draft.structure.low, draft.structure.high) }, 'structure-high')} />
+          </div>
+          <p className="subtle">阈值越低提取的线越多越细（锁得更紧），越高只保留主要轮廓。</p>
+        </details>
+      </>}
     </section>}
     <section className="scene-section" data-step="style" aria-label="画风与提示词">
       <h3>画风与提示词</h3>
@@ -410,7 +427,19 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
           <NumberField label="细化步数" value={d.face_detail.steps} min={1} max={150} integer onChange={value => set(draft => { draft.face_detail.steps = value ?? 20 }, 'face-steps')} />
           <NumberField label="检测阈值" value={d.face_detail.threshold} min={0.05} max={0.95} step={0.05} onChange={value => set(draft => { draft.face_detail.threshold = value ?? 0.4 }, 'face-threshold')} />
         </div>
-        <p className="subtle">脸按从左到右的顺序对应人物区域（中心从左到右）；漏检或多出背景人脸时可能配错，可调检测阈值。需要服务器装有 Impact Subpack 和 face_yolov8m 人脸模型（自定义镜像一键连接会自动补齐）。</p>
+        <p className="subtle">每个人物只细化落在自己区域里的那张脸（重合度最高、面积最大的一张），区域里没有脸（如 POV 只露手的人物）就跳过，不会把 LoRA 配到别人脸上。需要服务器装有 Impact Subpack 和 face_yolov8m 人脸模型（自定义镜像一键连接会自动补齐）。</p>
+      </>}
+    </section>
+    <section className="scene-section" data-step="repaint" aria-label="手部细化">
+      <h3>手部细化</h3>
+      <Check label="检测所有的手，用场景提示词和画风重画（不挂角色 LoRA）" checked={d.hand_detail.enabled} onChange={value => set(draft => { draft.hand_detail.enabled = value })} />
+      {d.hand_detail.enabled && <>
+        <div className="scene-grid2">
+          <NumberField label="细化强度" value={d.hand_detail.denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { draft.hand_detail.denoise = value ?? 0.4 }, 'hand-denoise')} />
+          <NumberField label="细化步数" value={d.hand_detail.steps} min={1} max={150} integer onChange={value => set(draft => { draft.hand_detail.steps = value ?? 20 }, 'hand-steps')} />
+          <NumberField label="检测阈值" value={d.hand_detail.threshold} min={0.05} max={0.95} step={0.05} onChange={value => set(draft => { draft.hand_detail.threshold = value ?? 0.3 }, 'hand-threshold')} />
+        </div>
+        <p className="subtle">在脸部细化之后进行。需要服务器装有 hand_yolov8s 手部检测模型（自定义镜像一键连接会自动补齐）。</p>
       </>}
     </section>
     {!base && !d.novelai && <section className="scene-section" data-step="repaint" aria-label="修复">

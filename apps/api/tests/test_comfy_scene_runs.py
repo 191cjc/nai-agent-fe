@@ -1,6 +1,7 @@
 """Character/pose presets and scene runs end to end against an in-memory fake ComfyUI."""
 
 import hashlib
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -30,7 +31,7 @@ SCENE_CLASSES = {
     "CheckpointLoaderSimple", "LoraLoader", "LoraLoaderModelOnly", "EmptyLatentImage",
     "CLIPTextEncode", "CLIPNegPip", "LatentToMaskBB", "AttentionCouplePPM", "ControlNetLoader",
     "LoadImage", "ControlNetApplyAdvanced", "KSampler", "VAEDecode", "VAEEncode",
-    "ImageScaleBy", "SaveImage",
+    "ImageScaleBy", "SaveImage", "Canny", "UpscaleModelLoader", "ImageUpscaleWithModel",
 }
 DUO = next(pose for pose in builtin_poses() if pose.key == "close-duo-stand")
 
@@ -41,7 +42,9 @@ class SceneComfy(FakeComfy):
         self.classes = set(SCENE_CLASSES)
         self.models["loras"] = ["aoqistyle.safetensors", "aoqiheilong_v2.safetensors",
                                 "aoqibailong_v2.safetensors"]
-        self.models["controlnet"] = ["noob_openpose_pre.safetensors"]
+        self.models["controlnet"] = ["noob_openpose_pre.safetensors",
+                                     "noob_sdxl_controlnet_canny.fp16.safetensors"]
+        self.models["upscale_models"] = ["4x-AnimeSharp.safetensors"]
         self.uploads = []
         self.events = []
         self.upload_status = 200
@@ -83,12 +86,9 @@ class SceneSession(ComfySession):
         return await super().comfy_http(method, path, json=json, params=params, **kwargs)
 
     async def run(self, argv, *, timeout, stdin=None):
-        """Face detection on the base image (FACE_DETECT_SCRIPT); ``comfy.faces`` = boxes."""
+        """Records remote commands (scene runs should not start any)."""
         self.comfy.commands = [*getattr(self.comfy, "commands", []), list(argv)]
-        faces = getattr(self.comfy, "faces", None)
-        if faces is None:
-            return CommandResult(1, "", "No module named ultralytics")
-        return CommandResult(0, "Ultralytics settings ...\nFACES " + _json(faces).decode(), "")
+        return CommandResult(1, "", "unexpected command")
 
 
 class SceneConnector(ComfyConnector):
@@ -474,8 +474,7 @@ def test_novelai_base_scene_uploads_base_and_repaints_regionally(
         scene = duo_scene(presets, canvas={"w": 512, "h": 768}, cross_negatives=True,
                           sampler={"name": "euler_ancestral"},
                           base={"generation_id": generation_id, "image_index": 1,
-                                "denoise": 0.6, "upscale": 1.5, "upscale_denoise": 0.4,
-                                "regions": "faces"},
+                                "denoise": 0.6, "upscale": 1.5, "upscale_denoise": 0.4},
                           seeds={"mode": "fixed", "value": 7})
         for figure in scene["figures"]:
             figure["region"] = None  # equal strips
@@ -508,7 +507,11 @@ def test_novelai_base_scene_uploads_base_and_repaints_regionally(
         assert prompt["3"]["inputs"]["denoise"] == 0.6 and prompt["3"]["inputs"]["seed"] == 7
         assert prompt["88"]["class_type"] == "RegionalSampler"
         assert prompt["88"]["inputs"]["denoise"] == 0.4 and prompt["88"]["inputs"]["seed"] == 8
-        assert prompt["82"]["inputs"]["scale_by"] == 1.5
+        assert prompt["82"]["inputs"]["scale_by"] == 0.375  # after the 4x upscale model
+        assert prompt["85"]["class_type"] == "ImageUpscaleWithModel"
+        assert prompt["151"]["inputs"]["image"] == ["20", 0]  # structure lock on by default
+        assert prompt["2000"]["inputs"]["positive"] == ["2002", 0]
+        assert prompt["2103u"]["inputs"]["positive"] == ["2107u", 0]
         assert prompt["2001"]["inputs"]["sampler_name"] == "euler"
         masks = [(prompt[k]["inputs"]["x"], prompt[k]["inputs"]["w"]) for k in ("2105", "2115")]
         assert masks == [(0.0, 0.5), (0.5, 0.5)]
@@ -519,36 +522,15 @@ def test_novelai_base_scene_uploads_base_and_repaints_regionally(
         assert "(" not in prompt["2102"]["inputs"]["text"].split(",")[-1]
         run_dir = database.path.parent / "comfy-images" / run["id"]
         assert (run_dir / ".base.png").read_bytes() == content
-        assert run["notes"][0].startswith("人脸检测不可用")
-        command = comfy.commands[0]
-        assert command[0].endswith("/venv/bin/python") and command[-1].endswith(
-            "/ComfyUI/models/ultralytics/bbox/face_yolov8m.pt")
-
-        # Two faces found: the split follows them (centres 0.25 and 0.75 -> 0.5 moves
-        # to halfway between 0.2 and 0.6 = 0.4).
-        comfy.faces = [[256.0, 10.0, 358.4, 90.0], [51.2, 12.0, 153.6, 95.0]]
-        faced = client.post("/api/comfy/scene-runs", headers=ORIGIN,
-                            json={**payload, "id": str(uuid.uuid4())})
-        assert faced.status_code == 202, faced.text
-        assert faced.json()["notes"][0] == "按检测到的 2 张脸划分重绘区域（分界 40%）"
-        # The graph uses the face split; the frozen scene keeps the regions as sent so it
-        # can be reopened and re-run with position regions.
-        assert [figure["region"] for figure in faced.json()["scene"]["figures"]] == [None, None]
-        wait_run(client, faced.json()["id"])
-        graph = comfy.submitted[-1][1]
-        assert [(graph[k]["inputs"]["x"], graph[k]["inputs"]["w"]) for k in ("2105", "2115")] \
-            == [(0.0, 0.4), (0.4, 0.6)]
-        # A count mismatch keeps the regions as sent.
-        comfy.faces = [[256.0, 10.0, 358.4, 90.0]]
-        single = client.post("/api/comfy/scene-runs", headers=ORIGIN,
-                             json={**payload, "id": str(uuid.uuid4())})
-        assert "数量不符" in single.json()["notes"][0]
-        assert [figure["region"] for figure in single.json()["scene"]["figures"]] == [None, None]
+        assert not any("脸" in note for note in run["notes"])
+        assert getattr(comfy, "commands", []) == []  # no face detection before the run
 
 
-def test_scene_base_regions_default_to_position() -> None:
-    base = ComfyScene.model_validate({"base": {"generation_id": str(uuid.uuid4())}}).base
-    assert base.regions == "position"
+def test_scene_base_ignores_the_removed_face_split_setting() -> None:
+    # Scenes saved before 2026-12-02 still carry regions = "faces" | "position".
+    scene = ComfyScene.model_validate({"base": {"generation_id": str(uuid.uuid4()),
+                                                "regions": "faces"}})
+    assert "regions" not in scene.base.model_dump()
 
 
 def test_brush_masks_are_stored_and_uploaded_with_the_base(
@@ -559,7 +541,17 @@ def test_brush_masks_are_stored_and_uploaded_with_the_base(
     connector = SceneConnector(comfy)
     generation_id = str(uuid.uuid4())
     with make_client(database, connector) as client:
-        client.app.state.comfy_runs._base_reader = lambda *_args: png("red", (512, 768))
+        service = client.app.state.comfy_runs
+        service._base_reader = lambda *_args: png("red", (512, 768))
+        # Slow file writes: the supervisor (10 ms tick) sees the inserted run before its
+        # base and masks exist; the worker must wait for them instead of failing the run.
+        put = service.images.put
+
+        def slow_put(*args):
+            time.sleep(0.1)
+            return put(*args)
+
+        service.images.put = slow_put
         login(client, database, "alice")
         server_id = ready_server(client, database, connector, private_key)
         presets = {p["name"]: p for p in client.get("/api/comfy/character-presets").json()[
@@ -572,7 +564,7 @@ def test_brush_masks_are_stored_and_uploaded_with_the_base(
             "id": str(uuid.uuid4()), "server_id": server_id, "scene": scene})
         assert created.status_code == 202, created.text
         run = wait_run(client, created.json()["id"])
-        assert run["status"] == "completed", run
+        assert run["status"] == "completed", (run.get("error_code"), run.get("error_message"))
         names = [name for name, *_rest in comfy.uploads]
         assert names[0].startswith("base-") and len(names) == 3
         assert all(name.startswith("mask-") for name in names[1:])

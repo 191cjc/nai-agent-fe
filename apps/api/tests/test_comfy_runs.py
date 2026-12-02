@@ -489,3 +489,38 @@ def test_check_requirements_reports_a_missing_face_detector_model() -> None:
     result = asyncio.run(check_requirements(Session(), graph))
     assert result.missing_models == ["模型 bbox/face_yolov8m.pt"]
     assert result.missing_nodes == ["节点 BboxDetectorSEGS"]
+
+
+def test_check_requirements_reports_a_missing_canny_controlnet() -> None:
+    from novelai_api.comfy.runs import check_requirements
+    from novelai_api.comfy.scene import DEFAULT_CANNY_CONTROLNET
+
+    class Session:
+        async def comfy_http(self, method, path, **_kwargs):
+            class_type = path.rsplit("/", 1)[1]
+            body = {class_type: {"input": {"required": {
+                "control_net_name": [["noob_openpose_pre.safetensors"]]}}}} \
+                if class_type == "ControlNetLoader" else {}
+            return HttpResult(200, "application/json", json.dumps(body).encode())
+
+    graph = {"150": {"class_type": "ControlNetLoader",
+                     "inputs": {"control_net_name": DEFAULT_CANNY_CONTROLNET}}}
+    result = asyncio.run(check_requirements(Session(), graph))
+    assert result.missing_models == [f"模型 {DEFAULT_CANNY_CONTROLNET}"]
+
+
+def test_check_requirements_reports_a_missing_hand_detector_model() -> None:
+    from novelai_api.comfy.runs import check_requirements
+
+    class Session:
+        async def comfy_http(self, method, path, **_kwargs):
+            class_type = path.rsplit("/", 1)[1]
+            body = {class_type: {"input": {"required": {
+                "model_name": [["bbox/face_yolov8m.pt"]]}}}} \
+                if class_type == "UltralyticsDetectorProvider" else {}
+            return HttpResult(200, "application/json", json.dumps(body).encode())
+
+    graph = {"302": {"class_type": "UltralyticsDetectorProvider",
+                     "inputs": {"model_name": "bbox/hand_yolov8s.pt"}}}
+    result = asyncio.run(check_requirements(Session(), graph))
+    assert result.missing_models == ["模型 bbox/hand_yolov8s.pt"]

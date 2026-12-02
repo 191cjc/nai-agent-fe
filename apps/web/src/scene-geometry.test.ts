@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
-  JOINTS, LIMBS, applyPosePreset, dragJointPose, splitActionTags, autoRegion, canvasForAspect, defaultDraft, featurePrompt, joinPrompt, stripAction, freeSlot, dragRegion, figureCenter,
+  JOINTS, LIMBS, applyPosePreset, dragJointPose, splitActionTags, autoRegion, canvasForAspect, defaultDraft, defaultHandDetail, featurePrompt, joinPrompt, stripAction, freeSlot, dragRegion, figureCenter,
   limbColor, limbPolygon, lineWidthPx, mirrorFigure, normalizeDraft, pyRound, refitFigure, restoreJoint,
   rotateFigure, scaleFigure, standingJoints, toScene, translateFigure, withBase, type Joint, type Point, type Region, type SceneDraft,
 } from './scene-geometry.ts'
@@ -284,10 +284,16 @@ test('withBase sizes the canvas to the image and splits figures left to right', 
   assert.equal(based.figures[0].character_preset, 'preset-a')
   assert.ok(based.figures.every(figure => figure.joints.every(joint => joint === null)))
   assert.equal(based.sampler.name, 'euler')
-  assert.deepEqual(based.base, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1, denoise: 0.65, upscale: 1.5, upscale_denoise: 0.4, regions: 'position' })
+  assert.deepEqual(based.base, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1, denoise: 0.55, upscale: 1.5, upscale_denoise: 0.5, upscale_model: '4x-AnimeSharp.safetensors' })
   const restored = normalizeDraft(JSON.parse(JSON.stringify(toScene(based))))
   assert.deepEqual(restored.base, based.base)
   assert.equal(normalizeDraft({ ...toScene(based), base: { generation_id: 'not-a-uuid' } }).base, null)
+  const plain = normalizeDraft({ ...toScene(based), base: { ...based.base, upscale_model: '' } })
+  assert.equal(plain.base?.upscale_model, '')
+  const legacy = { ...based.base } as Record<string, unknown>
+  delete legacy.upscale_model
+  assert.equal(normalizeDraft({ ...toScene(based), base: legacy }).base?.upscale_model, '4x-AnimeSharp.safetensors')
+  assert.equal(normalizeDraft({ ...toScene(based), base: { ...based.base, upscale_model: '../x.pth' } }).base?.upscale_model, '4x-AnimeSharp.safetensors')
 })
 
 test('face detail defaults off, turns on with a NovelAI base and survives normalization', () => {
@@ -302,6 +308,23 @@ test('face detail defaults off, turns on with a NovelAI base and survives normal
     { enabled: true, denoise: 1, steps: 20, threshold: 0.4 })
   assert.deepEqual(normalizeDraft({}).face_detail, { enabled: false, denoise: 0.4, steps: 20, threshold: 0.4 })
   assert.equal(toScene(based).face_detail.enabled, true)
+})
+
+test('hand detail defaults off and survives normalization', () => {
+  assert.deepEqual(defaultDraft().hand_detail, { enabled: false, denoise: 0.4, steps: 20, threshold: 0.3 })
+  assert.deepEqual(normalizeDraft({}).hand_detail, defaultDraft().hand_detail)
+  assert.deepEqual(normalizeDraft({ hand_detail: { enabled: true, denoise: 0, steps: 500, threshold: 'x' } }).hand_detail,
+    { enabled: true, denoise: 0.05, steps: 150, threshold: 0.3 })
+  assert.equal(toScene({ ...defaultDraft(), hand_detail: { ...defaultHandDetail(), enabled: true } }).hand_detail.enabled, true)
+})
+
+test('structure lock defaults on, survives normalization and keeps thresholds ordered', () => {
+  const draft = defaultDraft()
+  assert.deepEqual(draft.structure, { enabled: true, model: 'noob_sdxl_controlnet_canny.fp16.safetensors', strength: 0.25, end: 0.6, low: 0.4, high: 0.8 })
+  assert.deepEqual(normalizeDraft({}).structure, draft.structure)
+  const custom = normalizeDraft({ structure: { enabled: false, strength: 5, end: 0.3, low: 0.9, high: 0.5, model: '' } }).structure
+  assert.deepEqual(custom, { enabled: false, model: 'noob_sdxl_controlnet_canny.fp16.safetensors', strength: 2, end: 0.3, low: 0.9, high: 0.9 })
+  assert.deepEqual(normalizeDraft(JSON.parse(JSON.stringify(toScene({ ...draft, structure: { ...draft.structure, strength: 0.3 } })))).structure.strength, 0.3)
 })
 
 test('edge-centre region handles move one edge only', () => {

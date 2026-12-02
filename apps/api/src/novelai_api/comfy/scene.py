@@ -38,6 +38,10 @@ DEFAULT_NEGATIVE = (
 )
 DEFAULT_CHECKPOINT = "NoobAI-XL-v1.1.safetensors"
 DEFAULT_CONTROLNET = "noob_openpose_pre.safetensors"
+DEFAULT_CANNY_CONTROLNET = "noob_sdxl_controlnet_canny.fp16.safetensors"
+# NovelAI-base upscale pass: model 4x, then scale down to the target (sharper lines than
+# interpolation, 12-01 A/B). CC BY-NC-SA; the site is non-commercial.
+DEFAULT_UPSCALE_MODEL = "4x-AnimeSharp.safetensors"
 DEFAULT_STYLE_LORA = "aoqistyle.safetensors"
 MAX_TEXT = 20_000
 MAX_FIGURES = 16
@@ -80,10 +84,15 @@ CKPT, LATENT, BASE_TEXT, NEGATIVE_TEXT, FIRST_SAMPLER, DECODE, SAVE = (
 STYLE, NEGPIP, BASE_MASK, COUPLE = "11", "14", "40", "50"
 REPAINT_STYLE, REPAINT_TEXT, REPAINT_NEGATIVE = "60", "61", "62"
 FIRST_DECODE, FIRST_SAVE, UPSCALE, ENCODE = "80", "81", "82", "83"
+UPSCALE_LOADER, UPSCALE_WITH_MODEL = "84", "85"
 REPAINT_SAMPLER_BASE = 88
 REPAINT_LORA_BASE = 1601  # T4 repaint character LoRA of figure i (0-based): 1601 + i
 R_NEGPIP, R_TEXT, R_NEGATIVE, R_BASE_MASK, R_COUPLE = "110", "111", "112", "113", "114"
 CN_LOADER, POSE_IMAGE, CN_APPLY = "140", "141", "142"
+# Structure lock of NovelAI-base repaints: Canny ControlNet 150 + Canny of the base 151;
+# ControlNetApplyAdvanced 1102{pass} (one figure), 2002{pass} (regional base pipe) and
+# 2100 + 10 * i + 7{pass} (figure i, 0-based); pass = "" first, "u" upscale pass.
+CN_CANNY, CANNY = "150", "151"
 BASE_IMAGE, BASE_ENCODE = "20", "21"
 MASK_CELL = 8  # brush grid cell in canvas pixels (= one latent cell)
 MASK_BASE = 2300  # LoadImageMask of figure i (0-based): 2300 + i
@@ -91,7 +100,17 @@ MASK_BASE = 2300  # LoadImageMask of figure i (0-based): 2300 + i
 # 3000 + 10 * i + 1 (filter), +2/+3 (texts), +4 (detailer); skeleton scenes add figure i's
 # own character LoRA as 3000 + 10 * i + 5.
 FACE_DETECTOR, FACE_SEGS, FACE_BASE = "300", "301", 3000
+# Face pairing: size of the detected image and an empty canvas-size mask (shared).
+FACE_SIZE, FACE_EMPTY = "305", "306"
+# A face belongs to a figure when at most this share of it lies outside the figure region.
+FACE_OUTSIDE_MAX = 0.5
 FACE_MODEL = "bbox/face_yolov8m.pt"
+# Hand detailer: detector 302, SEGS 303, texts 3502/3503, one DetailerForEach 3504 over all
+# hands with the scene prompt and the style model (no character LoRA).
+HAND_DETECTOR, HAND_SEGS, HAND_BASE = "302", "303", 3500
+HAND_MODEL = "bbox/hand_yolov8s.pt"
+HAND_PROMPT = "hands, fingers, detailed hands"
+HAND_SEED = 30  # repaint_seed number of the hand detailer (faces use 10 + rank)
 
 
 class SceneError(ValueError):
@@ -123,6 +142,10 @@ def _model_name(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,199}", value):
         raise ValueError("Model must be a plain file name")
     return value
+
+
+def _upscale_model(value: str) -> str:
+    return _model_name(value) if value.strip() else ""
 
 
 class ComfySceneCanvas(BaseModel):
@@ -265,19 +288,36 @@ class ComfySceneRepaint(BaseModel):
         return value
 
 
+def _drop_legacy_regions(data: Any) -> Any:
+    """Scenes saved before 2026-12-02 carry `regions` ("faces" | "position"); the face split
+    was removed (regions are always the manual boxes / brush), so the key is ignored."""
+    if isinstance(data, dict) and "regions" in data:
+        data = {key: value for key, value in data.items() if key != "regions"}
+    return data
+
+
 class ComfySceneBase(BaseModel):
     """A stored NovelAI result used as the img2img base (the NovelAI-base workflow)."""
 
     model_config = ConfigDict(extra="forbid")
     generation_id: uuid.UUID
     image_index: int = Field(0, ge=0, le=7)
-    denoise: float = Field(0.65, ge=0.05, le=1)
+    denoise: float = Field(0.55, ge=0.05, le=1)
     # 1 = no second pass; otherwise upscale by this factor and repaint at upscale_denoise
     upscale: float = Field(1.5, ge=1, le=2)
-    upscale_denoise: float = Field(0.4, ge=0.05, le=1)
-    # faces = re-split the figure regions between the faces detected on the base image
-    # (left to right) when their count matches; position = keep the regions as sent.
-    regions: Literal["faces", "position"] = "position"
+    upscale_denoise: float = Field(0.5, ge=0.05, le=1)
+    # "" = interpolate (repaint.upscale_method); otherwise this upscale model, then scale down
+    upscale_model: str = Field(DEFAULT_UPSCALE_MODEL, max_length=200)
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_legacy_regions(cls, data: Any) -> Any:
+        return _drop_legacy_regions(data)
+
+    @field_validator("upscale_model")
+    @classmethod
+    def check_upscale_model(cls, value: str) -> str:
+        return _upscale_model(value)
 
 
 NOVELAI_BASE_MODELS = ("nai-diffusion-5-full", "nai-diffusion-5-curated",
@@ -300,10 +340,20 @@ class ComfySceneNovelAi(BaseModel):
     sampler: str = Field("k_euler_ancestral", pattern=r"^[A-Za-z0-9_+.-]{1,80}$")
     quality: bool = True
     sample_count: int = Field(1, ge=1, le=4)
-    denoise: float = Field(0.65, ge=0.05, le=1)
+    denoise: float = Field(0.55, ge=0.05, le=1)
     upscale: float = Field(1.5, ge=1, le=2)
-    upscale_denoise: float = Field(0.4, ge=0.05, le=1)
-    regions: Literal["faces", "position"] = "position"
+    upscale_denoise: float = Field(0.5, ge=0.05, le=1)
+    upscale_model: str = Field(DEFAULT_UPSCALE_MODEL, max_length=200)
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_legacy_regions(cls, data: Any) -> Any:
+        return _drop_legacy_regions(data)
+
+    @field_validator("upscale_model")
+    @classmethod
+    def check_upscale_model(cls, value: str) -> str:
+        return _upscale_model(value)
 
     @field_validator("style_prompt", "negative_prompt")
     @classmethod
@@ -319,6 +369,39 @@ class ComfySceneFaceDetail(BaseModel):
     denoise: float = Field(0.4, ge=0.05, le=1)
     steps: int = Field(20, ge=1, le=150)
     threshold: float = Field(0.4, ge=0.05, le=0.95)
+
+
+class ComfySceneHandDetail(BaseModel):
+    """Re-draw every detected hand with the scene prompt and style (Impact detailer)."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    denoise: float = Field(0.4, ge=0.05, le=1)
+    steps: int = Field(20, ge=1, le=150)
+    threshold: float = Field(0.3, ge=0.05, le=0.95)
+
+
+class ComfySceneStructure(BaseModel):
+    """Lock composition and limbs of a NovelAI-base repaint with the base's Canny lines."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    model: str = Field(DEFAULT_CANNY_CONTROLNET, max_length=200)
+    strength: float = Field(0.25, ge=0, le=2)
+    end: float = Field(0.6, ge=0, le=1)  # of the sampling progress; start is always 0
+    low: float = Field(0.4, ge=0.01, le=0.99)  # Canny thresholds (ComfyUI Canny node)
+    high: float = Field(0.8, ge=0.01, le=0.99)
+
+    @field_validator("model")
+    @classmethod
+    def check_model(cls, value: str) -> str:
+        return _model_name(value)
+
+    @model_validator(mode="after")
+    def _thresholds(self) -> ComfySceneStructure:
+        if self.high < self.low:
+            raise ValueError("Canny high threshold must not be below the low threshold")
+        return self
 
 
 class ComfySceneSeeds(BaseModel):
@@ -346,6 +429,9 @@ class ComfyScene(BaseModel):
     repaint: ComfySceneRepaint = Field(default_factory=ComfySceneRepaint)
     base: ComfySceneBase | None = None  # set = repaint this NovelAI image instead of drawing
     face_detail: ComfySceneFaceDetail = Field(default_factory=ComfySceneFaceDetail)
+    hand_detail: ComfySceneHandDetail = Field(default_factory=ComfySceneHandDetail)
+    # NovelAI-base repaints only (base / novelai); skeleton scenes ignore it.
+    structure: ComfySceneStructure = Field(default_factory=ComfySceneStructure)
     novelai: ComfySceneNovelAi | None = None  # set (without base) = full-auto NovelAI base
     keep_first_pass: bool = False
     seeds: ComfySceneSeeds = Field(default_factory=ComfySceneSeeds)
@@ -660,6 +746,10 @@ def face_seed(seed: int, index: int) -> int:
     return repaint_seed(seed, 10 + index)
 
 
+def hand_seed(seed: int) -> int:
+    return repaint_seed(seed, HAND_SEED)
+
+
 def reseed_repaint(graph: dict[str, Any], seed: int) -> None:
     """Re-derive the repaint pass and face detailer seeds of a graph for one item's seed."""
     for number in range(6):
@@ -672,6 +762,9 @@ def reseed_repaint(graph: dict[str, Any], seed: int) -> None:
         if node is None or node.get("class_type") != "DetailerForEach":
             break
         node["inputs"]["seed"] = face_seed(seed, index)
+    hand = graph.get(str(HAND_BASE + 4))
+    if hand is not None and hand.get("class_type") == "DetailerForEach":
+        hand["inputs"]["seed"] = hand_seed(seed)
 
 
 def figure_detail_texts(scene: ComfyScene, presets: dict[str, CharacterPreset],
@@ -688,38 +781,101 @@ def figure_detail_texts(scene: ComfyScene, presets: dict[str, CharacterPreset],
 
 def face_detail(graph: _Graph, scene: ComfyScene, seed: int, image: list, clip: list,
                 vae: list, figures: list[tuple[list, str, str]],
-                regions: list[ComfySceneRegion | None]) -> list:
-    """Detect faces once, then re-draw them left to right with the matching figure.
+                regions: list[ComfySceneRegion | None],
+                masks: list[list] | None = None) -> list:
+    """Detect faces once, then re-draw each figure's face with that figure's LoRA/prompt.
 
-    ``figures`` holds (model, positive, negative) per figure; faces are sorted by their
-    left edge and paired with the figures sorted by region centre. A single figure
-    re-draws every detected face.
+    ``figures`` holds (model, positive, negative) per figure. With several figures a face
+    belongs to the figure whose region (brush mask when given, else its box) holds at least
+    half of it; the largest such face is re-drawn. Faces in no region are left alone, so a
+    stray or missing detection cannot shift another figure's LoRA onto a face. A single
+    figure re-draws every detected face.
     """
     settings = scene.face_detail
-    graph.add(FACE_DETECTOR, "UltralyticsDetectorProvider", "人脸检测", model_name=FACE_MODEL)
-    segs = graph.add(FACE_SEGS, "BboxDetectorSEGS", bbox_detector=[FACE_DETECTOR, 0],
-                     image=image, threshold=_round(settings.threshold), dilation=10,
-                     crop_factor=3.0, drop_size=10, labels="all")
-    order = sorted(range(len(figures)),
-                   key=lambda i: (regions[i].x + regions[i].w / 2) if regions[i] else 0.5)
-    for rank, index in enumerate(order):
-        figure_model, positive, negative = figures[index]
-        b = FACE_BASE + 10 * rank
+    segs = _detect(graph, FACE_DETECTOR, FACE_SEGS, "人脸检测", FACE_MODEL, image,
+                   settings.threshold)
+    several = len(figures) > 1
+    if several:
+        graph.add(FACE_SIZE, "GetImageSize", image=image)
+        if not masks:
+            graph.add(FACE_EMPTY, "SolidMask", value=0.0, width=scene.canvas.w,
+                      height=scene.canvas.h)
+    for index, (figure_model, positive, negative) in enumerate(figures):
+        b = FACE_BASE + 10 * index
         figure_segs = segs
-        if len(figures) > 1:
-            figure_segs = graph.add(str(b + 1), "ImpactSEGSOrderedFilter", segs=segs,
-                                    target="x1", order=False, take_start=rank, take_count=1)
-        image = graph.add(
-            str(b + 4), "DetailerForEach", f"脸部细化 {index + 1}", image=image,
-            segs=figure_segs, model=figure_model, clip=clip, vae=vae, guide_size=512,
-            guide_size_for=True, max_size=1024, seed=face_seed(seed, rank),
-            steps=settings.steps, cfg=_round(scene.sampler.cfg),
-            sampler_name=scene.sampler.name, scheduler=scene.sampler.scheduler,
-            positive=_text(graph, str(b + 2), clip, positive),
-            negative=_text(graph, str(b + 3), clip, negative),
-            denoise=_round(settings.denoise), feather=5, noise_mask=True, force_inpaint=True,
-            wildcard="", cycle=1)
+        if several:
+            figure_segs = _figure_faces(graph, scene, b, segs, regions[index],
+                                        masks[index] if masks else None)
+        image = _detailer(graph, b, f"脸部细化 {index + 1}", scene, settings, image,
+                          figure_segs, figure_model, clip, vae, face_seed(seed, index),
+                          positive, negative)
     return image
+
+
+def _figure_faces(graph: _Graph, scene: ComfyScene, b: int, segs: list,
+                  region: ComfySceneRegion | None, mask: list | None) -> list:
+    """The largest detected face lying mostly inside the figure's region (``{b}r*`` nodes)."""
+    if mask is None:
+        if region is None:
+            raise SceneError("comfy_scene_region_missing",
+                             "Each figure needs a region box or visible joints")
+        w, h = scene.canvas.w, scene.canvas.h
+        x0, y0 = round(region.x * w), round(region.y * h)
+        box = graph.add(f"{b}r1", "SolidMask", value=1.0,
+                        width=max(1, min(w, round((region.x + region.w) * w)) - x0),
+                        height=max(1, min(h, round((region.y + region.h) * h)) - y0))
+        mask = graph.add(f"{b}r2", "MaskComposite", destination=[FACE_EMPTY, 0], source=box,
+                         x=x0, y=y0, operation="add")
+    # Canvas-size mask -> the detected image's size (the upscale pass changes it).
+    picture = graph.add(f"{b}r3", "MaskToImage", mask=mask)
+    scaled = graph.add(f"{b}r4", "ImageScale", image=picture, upscale_method="bilinear",
+                       width=[FACE_SIZE, 0], height=[FACE_SIZE, 1], crop="disabled")
+    inside = graph.add(f"{b}r5", "ImageToMask", image=scaled, channel="red")
+    outside = graph.add(f"{b}r6", "InvertMask", mask=inside)
+    outside_segs = graph.add(f"{b}r7", "MaskToSEGS", mask=outside, combined=True,
+                             crop_factor=1.0, bbox_fill=False, drop_size=1, contour_fill=False)
+    # Drops every face whose share outside the region exceeds the threshold.
+    faces = graph.add(f"{b}r8", "ImpactSEGSIntersectionFilter", segs1=segs,
+                      segs2=outside_segs, ioa_threshold=FACE_OUTSIDE_MAX)
+    return graph.add(str(b + 1), "ImpactSEGSOrderedFilter", segs=faces, target="area(=w*h)",
+                     order=True, take_start=0, take_count=1)
+
+
+def _detect(graph: _Graph, detector_id: str, segs_id: str, title: str, model_name: str,
+            image: list, threshold: float) -> list:
+    graph.add(detector_id, "UltralyticsDetectorProvider", title, model_name=model_name)
+    return graph.add(segs_id, "BboxDetectorSEGS", bbox_detector=[detector_id, 0],
+                     image=image, threshold=_round(threshold), dilation=10,
+                     crop_factor=3.0, drop_size=10, labels="all")
+
+
+def _detailer(graph: _Graph, b: int, title: str, scene: ComfyScene,
+              settings: ComfySceneFaceDetail | ComfySceneHandDetail, image: list, segs: list,
+              model: list, clip: list, vae: list, seed: int, positive: str,
+              negative: str) -> list:
+    """DetailerForEach ``b + 4`` with texts ``b + 2`` / ``b + 3``."""
+    return graph.add(
+        str(b + 4), "DetailerForEach", title, image=image, segs=segs, model=model, clip=clip,
+        vae=vae, guide_size=512, guide_size_for=True, max_size=1024, seed=seed,
+        steps=settings.steps, cfg=_round(scene.sampler.cfg), sampler_name=scene.sampler.name,
+        scheduler=scene.sampler.scheduler, positive=_text(graph, str(b + 2), clip, positive),
+        negative=_text(graph, str(b + 3), clip, negative), denoise=_round(settings.denoise),
+        feather=5, noise_mask=True, force_inpaint=True, wildcard="", cycle=1)
+
+
+def hand_detail(graph: _Graph, scene: ComfyScene, seed: int, image: list, model: list,
+                clip: list, vae: list) -> list:
+    """Re-draw every detected hand once with the style model and a hand-only prompt.
+
+    Hands carry little character identity, so no character LoRA and no figure pairing; the
+    scene prompt is left out so crops do not grow extra people or faces.
+    """
+    settings = scene.hand_detail
+    segs = _detect(graph, HAND_DETECTOR, HAND_SEGS, "手部检测", HAND_MODEL, image,
+                   settings.threshold)
+    return _detailer(graph, HAND_BASE, "手部细化", scene, settings, image, segs, model, clip,
+                     vae, hand_seed(seed), _join(scene.style.trigger, scene.quality, HAND_PROMPT),
+                     scene.negative)
 
 
 def base_regions(figures: list[ComfySceneFigure]) -> list[ComfySceneRegion]:
@@ -727,43 +883,6 @@ def base_regions(figures: list[ComfySceneFigure]) -> list[ComfySceneRegion]:
     count = len(figures)
     return [figure.region or ComfySceneRegion(x=index / count, y=0, w=1 / count, h=1)
             for index, figure in enumerate(figures)]
-
-
-def face_regions(scene: ComfyScene, faces: list[tuple[float, float, float, float]] | None
-                 ) -> tuple[ComfyScene, str | None]:
-    """Split the base-scene figure regions halfway between detected faces.
-
-    Faces (pixel boxes) are sorted by centre and paired with the figures sorted by their
-    current region centre. Any count mismatch or missing detection keeps the regions as
-    sent and explains why.
-    """
-    count = len(scene.figures)
-    if scene.base is None or scene.base.regions != "faces" or count < 2:
-        return scene, None
-    if faces is None:
-        return scene, "人脸检测不可用，按 NovelAI 人物位置划分重绘区域"
-    if len(faces) != count:
-        return scene, (f"检测到 {len(faces)} 张脸、{count} 个人物，数量不符，"
-                       "按 NovelAI 人物位置划分重绘区域")
-    width = scene.canvas.w
-    centres = sorted(min(1.0, max(0.0, (box[0] + box[2]) / 2 / width)) for box in faces)
-    middles = [round((left + right) / 2, 4)
-               for left, right in zip(centres, centres[1:], strict=False)]
-    edges = [0.0, *middles, 1.0]
-    current = base_regions(scene.figures)
-    order = sorted(range(count), key=lambda i: _centre(current[i]))
-    figures = list(scene.figures)
-    for rank, index in enumerate(order):
-        region = ComfySceneRegion(x=edges[rank], y=0, w=round(edges[rank + 1] - edges[rank], 4),
-                                  h=1)
-        figures[index] = figures[index].model_copy(update={"region": region})
-    split = "、".join(f"{edge:.0%}" for edge in edges[1:-1])
-    note = f"按检测到的 {count} 张脸划分重绘区域（分界 {split}）"
-    return scene.model_copy(update={"figures": figures}), note
-
-
-def _centre(region: ComfySceneRegion | None) -> float:
-    return region.x + region.w / 2 if region is not None else 0.5
 
 
 def mask_grid(canvas: ComfySceneCanvas) -> tuple[int, int]:
@@ -798,7 +917,7 @@ def brush_masks(scene: ComfyScene, regions: list[ComfySceneRegion]
 
     Painted figures own their painted cells (the first figure wins an overlap); box
     figures own their box minus every painted cell. Also returns each mask's bounding box
-    (for left-to-right face pairing). None = no brush regions (boxes only).
+    (region geometry). None = no brush regions (boxes only).
     """
     if not any(figure.mask for figure in scene.figures):
         return None
@@ -886,20 +1005,40 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
         positive, negative = figure_detail_texts(scene, presets, index)
         return figure_model, positive, negative
 
+    structure = scene.structure
+    if structure.enabled:
+        graph.add(CN_CANNY, "ControlNetLoader", "线稿 ControlNet",
+                  control_net_name=structure.model)
+        graph.add(CANNY, "Canny", "底图线稿", image=image,
+                  low_threshold=_round(structure.low), high_threshold=_round(structure.high))
+
+    def locked(node_id: str, positive: list, negative: list) -> tuple[list, list]:
+        """Attach the Canny ControlNet; the hint is resized to each pass's latent."""
+        if not structure.enabled:
+            return positive, negative
+        graph.add(node_id, "ControlNetApplyAdvanced", positive=positive, negative=negative,
+                  control_net=[CN_CANNY, 0], image=[CANNY, 0],
+                  strength=_round(structure.strength), start_percent=0.0,
+                  end_percent=_round(structure.end), vae=vae)
+        return [node_id, 0], [node_id, 1]
+
     def regional(node_id: str, samples: list, denoise: float, node_seed: int,
                  suffix: str) -> list:
         if len(figures) == 1:
             figure_model, positive, negative = parts[0]
+            positive_cond, negative_cond = locked(
+                f"1102{suffix}", _text(graph, f"1101{suffix}", clip, positive),
+                _text(graph, f"1151{suffix}", clip, negative))
             return graph.add(node_id, "KSampler", seed=node_seed, steps=scene.sampler.steps,
                              cfg=_round(scene.sampler.cfg), sampler_name=sampler,
                              scheduler=scene.sampler.scheduler, denoise=_round(denoise),
-                             model=figure_model,
-                             positive=_text(graph, f"1101{suffix}", clip, positive),
-                             negative=_text(graph, f"1151{suffix}", clip, negative),
-                             latent_image=samples)
-        base_positive = _text(graph, f"{BASE_TEXT}{suffix}", clip,
-                              _join(scene.style.trigger, scene.quality, base))
-        base_negative = _text(graph, f"{NEGATIVE_TEXT}{suffix}", clip, scene.negative)
+                             model=figure_model, positive=positive_cond,
+                             negative=negative_cond, latent_image=samples)
+        base_positive, base_negative = locked(
+            f"2002{suffix}",
+            _text(graph, f"{BASE_TEXT}{suffix}", clip,
+                  _join(scene.style.trigger, scene.quality, base)),
+            _text(graph, f"{NEGATIVE_TEXT}{suffix}", clip, scene.negative))
         pipe = graph.add(f"2000{suffix}", "ToBasicPipe", model=model, clip=clip, vae=vae,
                          positive=base_positive, negative=base_negative)
         provider = graph.add(f"2001{suffix}", "KSamplerAdvancedProvider",
@@ -909,10 +1048,12 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
         combined: dict[str, Any] = {}
         for index, (figure_model, positive, negative) in enumerate(parts):
             b = 2100 + 10 * index
+            figure_positive, figure_negative = locked(
+                f"{b + 7}{suffix}", _text(graph, f"{b + 1}{suffix}", clip, positive),
+                _text(graph, f"{b + 2}{suffix}", clip, negative))
             figure_pipe = graph.add(
                 f"{b + 3}{suffix}", "ToBasicPipe", model=figure_model, clip=clip, vae=vae,
-                positive=_text(graph, f"{b + 1}{suffix}", clip, positive),
-                negative=_text(graph, f"{b + 2}{suffix}", clip, negative))
+                positive=figure_positive, negative=figure_negative)
             figure_provider = graph.add(
                 f"{b + 4}{suffix}", "KSamplerAdvancedProvider", cfg=_round(scene.sampler.cfg),
                 sampler_name=sampler, scheduler=scene.sampler.scheduler, sigma_factor=1.0,
@@ -946,15 +1087,23 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
     samples = regional(FIRST_SAMPLER, latent, scene.base.denoise, seed, "")
     if scene.base.upscale > 1:
         decoded = graph.add(FIRST_DECODE, "VAEDecode", samples=samples, vae=vae)
+        scale = scene.base.upscale
+        if scene.base.upscale_model:
+            graph.add(UPSCALE_LOADER, "UpscaleModelLoader", "AI 放大模型",
+                      model_name=scene.base.upscale_model)
+            decoded = graph.add(UPSCALE_WITH_MODEL, "ImageUpscaleWithModel",
+                                upscale_model=[UPSCALE_LOADER, 0], image=decoded)
+            scale /= 4  # the model enlarges 4x; scale down to the target
         graph.add(UPSCALE, "ImageScaleBy", image=decoded,
-                  upscale_method=scene.repaint.upscale_method,
-                  scale_by=_round(scene.base.upscale))
+                  upscale_method=scene.repaint.upscale_method, scale_by=_round(scale))
         upscaled = graph.add(ENCODE, "VAEEncode", pixels=[UPSCALE, 0], vae=vae)
         samples = regional(str(REPAINT_SAMPLER_BASE), upscaled, scene.base.upscale_denoise,
                            repaint_seed(seed, 0), "u")
     final = graph.add(DECODE, "VAEDecode", samples=samples, vae=vae)
     if scene.face_detail.enabled:
-        final = face_detail(graph, scene, seed, final, clip, vae, parts, regions)
+        final = face_detail(graph, scene, seed, final, clip, vae, parts, regions, masks)
+    if scene.hand_detail.enabled:
+        final = hand_detail(graph, scene, seed, final, model, clip, vae)
     graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=final)
     return CompiledScene(graph=graph.nodes, pose_png=None, pose_sha256=None,
                          outputs={SAVE: "final"}, seed_node=FIRST_SAMPLER,
@@ -1124,23 +1273,26 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
                                positive=r_positive, negative=r_negative, latent=samples)
         final_samples = samples
     final = graph.add(DECODE, "VAEDecode", samples=final_samples, vae=vae)
+    # Detailers use the style model (no NegPiP / coupling).
+    detail_model = [STYLE, 0] if scene.style.lora else [CKPT, 0]
+    detail_clip = [STYLE, 1] if scene.style.lora else [CKPT, 1]
     if scene.face_detail.enabled:
-        # Each figure's own character LoRA on the style model (no NegPiP / coupling).
-        face_model = [STYLE, 0] if scene.style.lora else [CKPT, 0]
-        face_clip = [STYLE, 1] if scene.style.lora else [CKPT, 1]
+        # Each figure's own character LoRA on the style model.
         detail_figures = []
         for index, figure in enumerate(figures):
-            preset, figure_model = resolved[index], face_model
+            preset, figure_model = resolved[index], detail_model
             if preset is not None and preset.lora_name:
                 strength = figure.lora_strength if figure.lora_strength is not None \
                     else preset.strength
                 figure_model = graph.add(str(FACE_BASE + 10 * index + 5), "LoraLoaderModelOnly",
                                          lora_name=preset.lora_name,
-                                         strength_model=_round(strength), model=face_model)
+                                         strength_model=_round(strength), model=detail_model)
             detail_figures.append((figure_model, *figure_detail_texts(scene, presets, index)))
         if detail_figures:
-            final = face_detail(graph, scene, seed, final, face_clip, vae, detail_figures,
+            final = face_detail(graph, scene, seed, final, detail_clip, vae, detail_figures,
                                 regions)
+    if scene.hand_detail.enabled:
+        final = hand_detail(graph, scene, seed, final, detail_model, detail_clip, vae)
     graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=final)
     loras = [name for name in [scene.style.lora, *(p.lora_name for _i, p, _s in lora_figures)]
              if name]

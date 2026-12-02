@@ -128,8 +128,10 @@ def test_profile_validation_presets_and_url_resolution(database: Database) -> No
         custom = presets[3]["definition"]
         assert [n["name"] for n in custom["custom_nodes"]] == [
             "ComfyUI-ppm", "ComfyUI-Impact-Pack", "ComfyUI-Impact-Subpack"]
-        assert custom["models"][-1]["folder"] == "ultralytics/bbox"
-        assert custom["models"][-1]["file_name"] == "face_yolov8m.pt"
+        assert [(m["folder"], m["file_name"]) for m in custom["models"][-4:]] == [
+            ("controlnet", "noob_sdxl_controlnet_canny.fp16.safetensors"),
+            ("ultralytics/bbox", "face_yolov8m.pt"), ("ultralytics/bbox", "hand_yolov8s.pt"),
+            ("upscale_models", "4x-AnimeSharp.safetensors")]
         multi = presets[2]["definition"]
         assert [n["name"] for n in multi["custom_nodes"]] == ["ComfyUI-ppm"]
         assert {m["folder"] for m in multi["models"]} == {"checkpoints", "controlnet"}

@@ -456,7 +456,7 @@ def test_novelai_base_single_figure_uses_plain_img2img_and_requires_the_image() 
     compiled = compile_scene(scene, PRESETS, 5, "ab" * 32)
     graph = compiled.graph
     assert compiled.base_image_name == f"base-{'ab' * 32}.png" and compiled.pose_png is None
-    assert graph["3"]["class_type"] == "KSampler" and graph["3"]["inputs"]["denoise"] == 0.65
+    assert graph["3"]["class_type"] == "KSampler" and graph["3"]["inputs"]["denoise"] == 0.55
     assert graph["3"]["inputs"]["latent_image"] == ["21", 0]
     assert graph["3"]["inputs"]["model"] == ["1001", 0]
     assert graph["1001"]["inputs"]["model"] == ["11", 0]
@@ -493,7 +493,7 @@ def test_face_detail_is_off_by_default_and_keeps_the_graph() -> None:
     assert ComfyScene().face_detail.enabled is False
 
 
-def test_face_detail_pairs_faces_left_to_right_with_figure_loras() -> None:
+def test_face_detail_pairs_faces_by_figure_region_not_by_order() -> None:
     from novelai_api.comfy.scene import face_seed, reseed_repaint
 
     compiled = compile_scene(_base_duo(denoise=0.35, threshold=0.5), PRESETS, 5, "ab" * 32)
@@ -501,30 +501,57 @@ def test_face_detail_pairs_faces_left_to_right_with_figure_loras() -> None:
     assert graph["300"]["inputs"]["model_name"] == "bbox/face_yolov8m.pt"
     assert graph["301"]["inputs"]["image"] == ["8", 0]
     assert graph["301"]["inputs"]["threshold"] == 0.5
-    # Figure 2 owns the left half, so it takes the leftmost face (rank 0).
-    left, right = graph["3004"]["inputs"], graph["3014"]["inputs"]
-    assert graph["3001"]["inputs"]["take_start"] == 0
-    assert graph["3011"]["inputs"]["take_start"] == 1
-    assert left["model"] == ["1002", 0] and right["model"] == ["1001", 0]
-    assert PRESETS[BAILONG].trigger in graph["3002"]["inputs"]["text"]
-    assert "wink" in graph["3002"]["inputs"]["text"]
-    assert PRESETS[HEILONG].trigger in graph["3012"]["inputs"]["text"]
-    assert left["image"] == ["8", 0] and right["image"] == ["3004", 0]
+    assert graph["305"] == {"class_type": "GetImageSize", "inputs": {"image": ["8", 0]}}
+    assert graph["306"]["inputs"] == {"value": 0.0, "width": 1216, "height": 832}
+    # Figure 1 (Heilong) owns the right half, figure 2 (Bailong) the left half.
+    for b, x0 in ((3000, 608), (3010, 0)):
+        assert graph[f"{b}r1"]["inputs"] == {"value": 1.0, "width": 608, "height": 832}
+        assert graph[f"{b}r2"]["inputs"] == {"destination": ["306", 0], "source": [f"{b}r1", 0],
+                                             "x": x0, "y": 0, "operation": "add"}
+        assert graph[f"{b}r4"]["inputs"]["width"] == ["305", 0]
+        assert graph[f"{b}r4"]["inputs"]["height"] == ["305", 1]
+        assert graph[f"{b}r6"]["inputs"] == {"mask": [f"{b}r5", 0]}
+        assert graph[f"{b}r8"]["inputs"] == {"segs1": ["301", 0], "segs2": [f"{b}r7", 0],
+                                             "ioa_threshold": 0.5}
+        assert graph[str(b + 1)]["inputs"] == {
+            "segs": [f"{b}r8", 0], "target": "area(=w*h)", "order": True, "take_start": 0,
+            "take_count": 1}
+        assert graph[str(b + 4)]["inputs"]["segs"] == [str(b + 1), 0]
+    first, second = graph["3004"]["inputs"], graph["3014"]["inputs"]
+    assert first["model"] == ["1001", 0] and second["model"] == ["1002", 0]
+    assert PRESETS[HEILONG].trigger in graph["3002"]["inputs"]["text"]
+    assert PRESETS[BAILONG].trigger in graph["3012"]["inputs"]["text"]
+    assert "wink" in graph["3012"]["inputs"]["text"]
+    assert first["image"] == ["8", 0] and second["image"] == ["3004", 0]
     assert graph["9"]["inputs"]["images"] == ["3014", 0]
-    assert left["denoise"] == 0.35 and left["seed"] == face_seed(5, 0)
+    assert first["denoise"] == 0.35 and first["seed"] == face_seed(5, 0)
     reseed_repaint(graph, 77)
     assert graph["3004"]["inputs"]["seed"] == face_seed(77, 0)
     assert graph["3014"]["inputs"]["seed"] == face_seed(77, 1)
     assert graph["88"]["inputs"]["seed"] == repaint_seed(77, 0)
 
 
+def test_face_detail_pairs_brushed_figures_by_their_masks() -> None:
+    from novelai_api.comfy.scene import mask_grid
+
+    scene = _base_duo()
+    cols, rows = mask_grid(scene.canvas)
+    figures = [scene.figures[0].model_copy(update={"mask": f"0,{cols * rows // 2},"
+                                                           f"{cols * rows - cols * rows // 2}"}),
+               scene.figures[1]]
+    graph = compile_scene(scene.model_copy(update={"figures": figures}), PRESETS, 5,
+                          "ab" * 32).graph
+    assert "306" not in graph and "3000r1" not in graph
+    for b, index in ((3000, 0), (3010, 1)):
+        assert graph[f"{b}r3"]["inputs"] == {"mask": [str(2300 + index), 0]}
+
+
 def test_face_detail_on_skeleton_scenes_uses_each_figure_lora() -> None:
     scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG],
                             face_detail={"enabled": True})
     graph = compile_scene(scene, PRESETS, SEED).graph
-    order = sorted(range(2), key=lambda i: scene.figures[i].region.x)
-    for rank, index in enumerate(order):
-        detailer = graph[str(3004 + 10 * rank)]["inputs"]
+    for index in range(2):
+        detailer = graph[str(3004 + 10 * index)]["inputs"]
         lora = graph[str(3005 + 10 * index)]["inputs"]
         assert detailer["model"] == [str(3005 + 10 * index), 0]
         assert lora["model"] == ["11", 0]
@@ -538,25 +565,6 @@ def test_face_detail_on_skeleton_scenes_uses_each_figure_lora() -> None:
     single_graph = compile_scene(single, PRESETS, 1).graph
     assert "3001" not in single_graph
     assert single_graph["3004"]["inputs"]["segs"] == ["301", 0]
-
-
-def test_face_regions_split_between_faces_and_fall_back() -> None:
-    from novelai_api.comfy.scene import face_regions
-
-    scene = _base_duo()  # figure 1 owns the right half, figure 2 the left half
-    assert face_regions(scene, [(1, 1, 2, 2), (3, 3, 4, 4)]) == (scene, None)  # default off
-    scene = scene.model_copy(update={"base": scene.base.model_copy(update={"regions": "faces"})})
-    split, note = face_regions(scene, [(100, 0, 200, 50), (500, 0, 600, 60)])
-    assert note == "按检测到的 2 张脸划分重绘区域（分界 29%）"
-    # Faces centred at 150 and 550 px of 1216 -> split at 350 / 1216 = 0.2878.
-    assert (split.figures[1].region.x, split.figures[1].region.w) == (0.0, 0.2878)
-    assert (split.figures[0].region.x, split.figures[0].region.w) == (0.2878, 0.7122)
-    same, why = face_regions(scene, None)
-    assert same is scene and why.startswith("人脸检测不可用")
-    same, why = face_regions(scene, [(100, 0, 200, 50)])
-    assert same is scene and "数量不符" in why
-    kept = scene.model_copy(update={"base": scene.base.model_copy(update={"regions": "position"})})
-    assert face_regions(kept, [(1, 1, 2, 2)]) == (kept, None)
 
 
 def _rle(cells: list[int]) -> str:
@@ -612,3 +620,161 @@ def test_brush_masks_drive_regions_and_face_pairing() -> None:
     with pytest.raises(SceneError):
         compile_scene(painted.model_copy(update={"figures": [
             figures[0], figures[1].model_copy(update={"mask": "5,5"})]}), PRESETS, 5, "ab" * 32)
+
+
+def _locked_off(scene: ComfyScene) -> ComfyScene:
+    return scene.model_copy(update={"structure": scene.structure.model_copy(
+        update={"enabled": False})})
+
+
+def _unlock(graph: dict) -> dict:
+    """Drop the structure-lock nodes and re-link their consumers to the plain texts."""
+    applies = {node_id: node["inputs"] for node_id, node in graph.items()
+               if node["class_type"] == "ControlNetApplyAdvanced"}
+    plain = {}
+    for node_id, node in graph.items():
+        if node_id in applies or node_id in ("150", "151"):
+            continue
+        inputs = {}
+        for name, value in node["inputs"].items():
+            if isinstance(value, list) and len(value) == 2 and value[0] in applies:
+                value = applies[value[0]]["positive" if value[1] == 0 else "negative"]
+            inputs[name] = value
+        plain[node_id] = {**node, "inputs": inputs}
+    return plain
+
+
+def test_structure_lock_is_on_by_default_for_a_single_figure_base() -> None:
+    scene = ComfyScene.model_validate({
+        "canvas": {"w": 832, "h": 1216},
+        "base": {"generation_id": "00000000-0000-4000-8000-0000000000aa"},
+        "figures": [{"joints": [None] * 18, "character_preset": MIYA, "prompt": "1girl"}]})
+    assert scene.structure.enabled and scene.structure.strength == 0.25
+    graph = compile_scene(scene, PRESETS, 5, "ab" * 32).graph
+    assert graph["150"] == {"class_type": "ControlNetLoader", "_meta": {"title": "线稿 ControlNet"},
+                            "inputs": {"control_net_name":
+                                       "noob_sdxl_controlnet_canny.fp16.safetensors"}}
+    assert graph["151"]["class_type"] == "Canny"
+    assert graph["151"]["inputs"] == {"image": ["20", 0], "low_threshold": 0.4,
+                                      "high_threshold": 0.8}
+    for suffix, sampler in (("", "3"), ("u", "88")):
+        apply = graph[f"1102{suffix}"]["inputs"]
+        assert apply == {"positive": [f"1101{suffix}", 0], "negative": [f"1151{suffix}", 0],
+                         "control_net": ["150", 0], "image": ["151", 0], "strength": 0.25,
+                         "start_percent": 0.0, "end_percent": 0.6, "vae": ["4", 2]}
+        assert graph[sampler]["inputs"]["positive"] == [f"1102{suffix}", 0]
+        assert graph[sampler]["inputs"]["negative"] == [f"1102{suffix}", 1]
+    off = compile_scene(_locked_off(scene), PRESETS, 5, "ab" * 32).graph
+    assert _unlock(graph) == off
+    assert not any(node["class_type"] in ("Canny", "ControlNetApplyAdvanced")
+                   for node in off.values())
+
+
+def test_structure_lock_wraps_base_and_every_figure_in_both_regional_passes() -> None:
+    scene = _base_duo().model_copy(update={"face_detail": ComfyScene().face_detail})
+    scene = scene.model_copy(update={"structure": scene.structure.model_copy(
+        update={"strength": 0.6, "end": 0.5, "low": 0.2, "high": 0.5})})
+    graph = compile_scene(scene, PRESETS, 5, "ab" * 32).graph
+    assert graph["151"]["inputs"]["low_threshold"] == 0.2
+    for suffix in ("", "u"):
+        pipes = {"2002": "2000", "2107": "2103", "2117": "2113"}
+        for apply_id, pipe_id in pipes.items():
+            apply = graph[apply_id + suffix]["inputs"]
+            assert apply["strength"] == 0.6 and apply["end_percent"] == 0.5
+            assert apply["control_net"] == ["150", 0] and apply["image"] == ["151", 0]
+            pipe = graph[pipe_id + suffix]["inputs"]
+            assert pipe["positive"] == [apply_id + suffix, 0]
+            assert pipe["negative"] == [apply_id + suffix, 1]
+    assert graph["2002"]["inputs"]["positive"] == ["6", 0]
+    assert graph["2107u"]["inputs"]["positive"] == ["2101u", 0]
+    # Face detailers work on crops without the ControlNet.
+    detailed = compile_scene(_base_duo(), PRESETS, 5, "ab" * 32).graph
+    assert detailed["3004"]["inputs"]["positive"] == ["3002", 0]
+    off = compile_scene(_locked_off(scene), PRESETS, 5, "ab" * 32).graph
+    assert _unlock(graph) == off and "151" not in off
+
+
+def test_structure_settings_validate_and_default_for_old_scenes() -> None:
+    from novelai_api.comfy.scene import ComfySceneStructure
+
+    old = ComfyScene.model_validate({"figures": []})
+    assert old.structure == ComfySceneStructure()
+    for bad in ({"low": 0.6, "high": 0.5}, {"end": 1.2}, {"strength": -0.1},
+                {"model": "../x.safetensors"}, {"low": 0}):
+        with pytest.raises(ValidationError):
+            ComfySceneStructure.model_validate(bad)
+    # Skeleton scenes ignore it.
+    skeleton = scene_from_pose("close-duo-stand", [HEILONG, BAILONG])
+    assert compile_scene(skeleton, PRESETS, SEED).graph == \
+        compile_scene(_locked_off(skeleton), PRESETS, SEED).graph
+    assert "151" not in compile_scene(skeleton, PRESETS, SEED).graph
+
+
+def test_hand_detail_is_off_by_default_and_redraws_all_hands_with_the_scene_prompt() -> None:
+    from novelai_api.comfy.scene import hand_seed, reseed_repaint
+
+    assert ComfyScene().hand_detail.enabled is False
+    scene = _base_duo().model_copy(update={"base_prompt": "2girls, {positions}, park"})
+    plain = compile_scene(scene, PRESETS, 5, "ab" * 32).graph
+    assert "302" not in plain and plain["9"]["inputs"]["images"] == ["3014", 0]
+    handed = scene.model_copy(update={"hand_detail": scene.hand_detail.model_copy(
+        update={"enabled": True, "denoise": 0.3, "threshold": 0.5})})
+    graph = compile_scene(handed, PRESETS, 5, "ab" * 32).graph
+    assert graph["302"]["inputs"]["model_name"] == "bbox/hand_yolov8s.pt"
+    assert graph["303"]["inputs"]["image"] == ["3014", 0]  # after the face detailers
+    assert graph["303"]["inputs"]["threshold"] == 0.5
+    detailer = graph["3504"]["inputs"]
+    assert detailer["segs"] == ["303", 0] and detailer["image"] == ["3014", 0]
+    assert detailer["model"] == ["11", 0]  # style model, no character LoRA
+    assert detailer["denoise"] == 0.3 and detailer["seed"] == hand_seed(5)
+    assert graph["3502"]["inputs"]["text"].startswith("aoqistyle, masterpiece")
+    assert graph["3502"]["inputs"]["text"].endswith("hands, fingers, detailed hands")
+    assert "2girls" not in graph["3502"]["inputs"]["text"]  # no extra people in hand crops
+    assert PRESETS[HEILONG].trigger not in graph["3502"]["inputs"]["text"]
+    assert graph["9"]["inputs"]["images"] == ["3504", 0]
+    # Face detailers keep their nodes unchanged.
+    assert {k: v for k, v in graph.items() if k not in ("302", "303", "3502", "3503", "3504",
+                                                       "9")} == \
+        {k: v for k, v in plain.items() if k != "9"}
+    reseed_repaint(graph, 77)
+    assert graph["3504"]["inputs"]["seed"] == hand_seed(77)
+    for bad in ({"threshold": 0.01}, {"denoise": 0}, {"steps": 0}):
+        with pytest.raises(ValidationError):
+            ComfyScene.model_validate({"hand_detail": bad})
+
+
+def test_hand_detail_on_skeleton_scenes_uses_the_style_model() -> None:
+    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG],
+                            hand_detail={"enabled": True})
+    graph = compile_scene(scene, PRESETS, SEED).graph
+    assert graph["3504"]["inputs"]["model"] == ["11", 0]
+    assert graph["3504"]["inputs"]["clip"] == ["11", 1]
+    assert graph["303"]["inputs"]["image"] == ["8", 0]
+    assert graph["9"]["inputs"]["images"] == ["3504", 0]
+    assert "300" not in graph
+
+
+def test_base_upscale_uses_the_upscale_model_then_scales_down() -> None:
+    scene = ComfyScene.model_validate({
+        "canvas": {"w": 832, "h": 1216},
+        "base": {"generation_id": "00000000-0000-4000-8000-0000000000aa"},
+        "figures": [{"joints": [None] * 18, "character_preset": MIYA, "prompt": "1girl"}]})
+    assert (scene.base.denoise, scene.base.upscale_denoise) == (0.55, 0.5)
+    graph = compile_scene(scene, PRESETS, 5, "ab" * 32).graph
+    assert graph["84"]["inputs"] == {"model_name": "4x-AnimeSharp.safetensors"}
+    assert graph["85"]["inputs"] == {"upscale_model": ["84", 0], "image": ["80", 0]}
+    assert graph["82"]["inputs"]["image"] == ["85", 0]
+    assert graph["82"]["inputs"]["scale_by"] == 0.375  # 1.5x of the base after the model's 4x
+    assert graph["88"]["inputs"]["denoise"] == 0.5
+    plain = ComfyScene.model_validate({**scene.model_dump(mode="json"),
+                                       "base": {**scene.base.model_dump(mode="json"),
+                                                "upscale_model": " "}})
+    assert plain.base.upscale_model == ""
+    graph = compile_scene(plain, PRESETS, 5, "ab" * 32).graph
+    assert "84" not in graph and "85" not in graph
+    assert graph["82"]["inputs"]["image"] == ["80", 0]
+    assert graph["82"]["inputs"]["scale_by"] == 1.5
+    with pytest.raises(ValidationError):
+        ComfyScene.model_validate({**scene.model_dump(mode="json"),
+                                   "base": {**scene.base.model_dump(mode="json"),
+                                            "upscale_model": "../x.pth"}})

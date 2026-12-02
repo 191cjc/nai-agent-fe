@@ -10,7 +10,6 @@ ordinal; an unreachable host pauses the server lane with backoff.
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import io
 import json
@@ -28,11 +27,9 @@ from . import scripts
 from .images import FORMATS, ComfyImageStore, InvalidImage, StorageUnavailable, inspect_image
 from .profiles import CUSTOM_IMAGE_DIR
 from .scene import (
-    FACE_MODEL,
     ComfyScene,
     SceneError,
     compile_scene,
-    face_regions,
     render_pose,
     reseed_repaint,
 )
@@ -67,15 +64,6 @@ ItemStatus = Literal["submitting", "running", "succeeded", "failed", "outcome_un
 
 
 AUTO_START_INTERVAL = 180.0  # seconds between automatic ComfyUI starts per server
-# Prints "FACES [[x1, y1, x2, y2], ...]" for the base64 PNG on stdin (CPU: no VRAM).
-FACE_DETECT_SCRIPT = r"""
-import base64, io, json, sys
-from PIL import Image
-from ultralytics import YOLO
-image = Image.open(io.BytesIO(base64.b64decode(sys.stdin.read()))).convert("RGB")
-result = YOLO(sys.argv[1])(image, conf=0.4, device="cpu", verbose=False)[0]
-print("FACES " + json.dumps([[round(v, 1) for v in box] for box in result.boxes.xyxy.tolist()]))
-"""
 
 class ComfyRunCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -177,7 +165,7 @@ class ComfyRunView(BaseModel):
 class ComfyRunDetail(ComfyRunView):
     items: list[ComfyItemView]
     scene: dict[str, Any] | None = None  # frozen scene spec of scene runs
-    notes: list[str] = Field(default_factory=list)  # compile / region notes of scene runs
+    notes: list[str] = Field(default_factory=list)  # compile notes of scene runs
 
 
 class ComfyRunPage(BaseModel):
@@ -267,8 +255,6 @@ class RunStore:
 
     def create_scene(self, user_id: str, payload: ComfySceneRunCreate,
                      characters, base_sha256: str | None = None,
-                     notes: list[str] | None = None,
-                     compile_as: ComfyScene | None = None,
                      ) -> tuple[str, bytes | None, dict[str, bytes]]:
         """Compile and freeze a scene run. Returns (run_id, pose PNG if newly created)."""
         server = self._servers.get(user_id, str(payload.server_id))
@@ -294,9 +280,7 @@ class RunStore:
         base_seed = scene.seeds.value if scene.seeds.value is not None \
             else secrets.randbelow(2**50)
         try:
-            # compile_as: the scene after automatic adjustments (face split); the frozen
-            # scene stays as sent so it can be reopened and re-run with other settings.
-            compiled = compile_scene(compile_as or scene, presets, base_seed, base_sha256)
+            compiled = compile_scene(scene, presets, base_seed, base_sha256)
         except SceneError as exception:
             raise ComfyFailure(422, exception.code, exception.message) from None
         binding = ComfyBinding(key="seed", label="种子", role="seed", kind="int",
@@ -304,7 +288,7 @@ class RunStore:
         meta = {
             "outputs": compiled.outputs, "pose_image": compiled.pose_image_name,
             "base_image": compiled.base_image_name, "mask_images": compiled.mask_image_names,
-            "loras": compiled.loras, "warnings": [*(notes or []), *compiled.warnings],
+            "loras": compiled.loras, "warnings": compiled.warnings,
             "presets": {key: vars(value) for key, value in sorted(presets.items())},
         }
         now = _now()
@@ -631,6 +615,8 @@ class RunService:
         self._workers: dict[str, asyncio.Task] = {}
         self._wake: dict[str, asyncio.Event] = {}
         self._live: dict[str, dict[str, Any]] = {}
+        # Scene runs whose base/pose/mask files are still being written (not drivable yet).
+        self._preparing: set[str] = set()
         self._server_errors: dict[str, str] = {}
         self._auto_started: dict[str, float] = {}
         self._supervisor: asyncio.Task | None = None
@@ -706,58 +692,32 @@ class RunService:
         png = output.getvalue()
         return png, hashlib.sha256(png).hexdigest()
 
-    async def _detect_faces(self, user_id: str, server_id: str,
-                            png: bytes) -> list[tuple[float, float, float, float]] | None:
-        """Face boxes on the base image, detected on the GPU host's CPU; None = unavailable."""
-        try:
-            server = await asyncio.to_thread(self._servers.get, user_id, server_id)
-            target = await asyncio.to_thread(self._servers.target, user_id, server_id)
-            directory = server.install_dir or CUSTOM_IMAGE_DIR
-            async with self._connector.session(target) as session:
-                result = await session.run(
-                    [f"{directory}/venv/bin/python", "-I", "-c", FACE_DETECT_SCRIPT,
-                     f"{directory}/ComfyUI/models/ultralytics/{FACE_MODEL}"],
-                    timeout=90, stdin=base64.b64encode(png).decode())
-        except (RemoteError, ComfyFailure):
-            return None
-        if result.exit_status != 0:
-            return None
-        for line in reversed(result.stdout.splitlines()):
-            if line.startswith("FACES "):
-                try:
-                    boxes = json.loads(line[6:])
-                    return [tuple(float(value) for value in box[:4]) for box in boxes]
-                except (ValueError, TypeError):
-                    return None
-        return None
-
     async def create_scene(self, user_id: str, payload: ComfySceneRunCreate) -> ComfyRunDetail:
         if payload.scene.novelai is not None and payload.scene.base is None:
             raise ComfyFailure(422, "comfy_scene_auto_required",
                                "Start full-auto NovelAI scenes through /api/comfy/scene-autos")
         base = await asyncio.to_thread(self._base_image, user_id, payload.scene)
-        notes: list[str] = []
-        scene = payload.scene
-        if base is not None and scene.base is not None and scene.base.regions == "faces" \
-                and len(scene.figures) > 1:
-            faces = await self._detect_faces(user_id, str(payload.server_id), base[0])
-            scene, note = face_regions(scene, faces)
-            if note:
-                notes.append(note)
-        run_id, pose_png, masks = await asyncio.to_thread(self.store.create_scene, user_id, payload,
-                                                   self.characters, base[1] if base else None,
-                                                   notes, scene)
-        files = [(POSE_FILE, pose_png)] if pose_png is not None else []
-        if base is not None:
-            files.append((BASE_FILE, base[0]))
-        files.extend((f".{name}", data) for name, data in masks.items())
-        for name, data in files:
-            try:
-                await asyncio.to_thread(self.images.put, run_id, name, data)
-            except StorageUnavailable:
-                await asyncio.to_thread(self.store.discard_new_run, run_id)
-                raise ComfyFailure(503, "result_storage_unavailable",
-                                   "Not enough storage for the run", retryable=True) from None
+        # The run is visible to a running worker as soon as it is inserted; keep the worker
+        # off it until its files exist (else the upload finds no base and fails the run).
+        self._preparing.add(str(payload.id))
+        try:
+            run_id, pose_png, masks = await asyncio.to_thread(
+                self.store.create_scene, user_id, payload, self.characters,
+                base[1] if base else None)
+            files = [(POSE_FILE, pose_png)] if pose_png is not None else []
+            if base is not None:
+                files.append((BASE_FILE, base[0]))
+            files.extend((f".{name}", data) for name, data in masks.items())
+            for name, data in files:
+                try:
+                    await asyncio.to_thread(self.images.put, run_id, name, data)
+                except StorageUnavailable:
+                    await asyncio.to_thread(self.store.discard_new_run, run_id)
+                    raise ComfyFailure(503, "result_storage_unavailable",
+                                       "Not enough storage for the run",
+                                       retryable=True) from None
+        finally:
+            self._preparing.discard(str(payload.id))
         self.wake(str(payload.server_id))
         return await asyncio.to_thread(self.store.get, user_id, run_id)
 
@@ -800,9 +760,9 @@ class RunService:
         delay = self._backoff[0]
         while True:
             run = await asyncio.to_thread(self.store.next_run, server_id)
-            if run is None:
+            if run is None or run["id"] in self._preparing:
                 self._server_errors.pop(server_id, None)
-                return
+                return  # a preparing run: create_scene wakes the server once it is ready
             try:
                 target = await asyncio.to_thread(self._servers.target, run["user_id"],
                                                  server_id)
@@ -919,8 +879,8 @@ class RunService:
         uploaded: set[str] = set()
         while True:
             run = await asyncio.to_thread(self.store.next_run, server_id)
-            if run is None:
-                return
+            if run is None or run["id"] in self._preparing:
+                return  # create_scene wakes the server again once the files are written
             workflow = json.loads(run["workflow_json"])
             bindings = resolve_bindings(
                 workflow, [ComfyBinding(**item) for item in json.loads(run["bindings_json"])])

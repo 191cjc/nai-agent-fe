@@ -245,6 +245,15 @@ NOOB_DEPTH = ComfyModelFile(
     sha256="678b94ef3260744a1e9e50932ef8895e7f7fabf25eec7fd5cc96298f7220fe50",
     size=2502139136,
 )
+# Structure lock of NovelAI-base repaints (Canny lines; trained on NoobAI eps 1.0).
+NOOB_CANNY = ComfyModelFile(
+    folder="controlnet", file_name="noob_sdxl_controlnet_canny.fp16.safetensors",
+    source="https://hf-mirror.com/Eugeoter/noob-sdxl-controlnet-canny/resolve/"
+           "3c1b6e45cbd0df09368599c1d205be459a67c552/"
+           "noob_sdxl_controlnet_canny.fp16.safetensors",
+    sha256="e37bcdb2f4a6d1782daf6a943a326bee6e6d3027c34f6016460a2c937ba9fba0",
+    size=2502139104,
+)
 PPM_NODE = ComfyCustomNode(
     name="ComfyUI-ppm", git_url="https://github.com/pamparamm/ComfyUI-ppm",
     ref="4826dfddfb75f8fe431a3627f407e9421418bcaf",
@@ -262,10 +271,26 @@ FACE_YOLO = ComfyModelFile(
     sha256="717923c19b3f4bbf5250b728f1fa6b2cb72a33aed1d236ea9caf0e21ad943e5f",
     size=52026019,
 )
+HAND_YOLO = ComfyModelFile(
+    folder="ultralytics/bbox", file_name="hand_yolov8s.pt",
+    source="https://hf-mirror.com/Bingsu/adetailer/resolve/"
+           "53cc19de382014514d9d4038601d261a7faa9b7b/hand_yolov8s.pt",
+    sha256="70b540063fbc385736d8258970744a4afbc4cbf7932134bae3b24cdadeadec06",
+    size=22507643,
+)
+# Upscale pass of NovelAI-base repaints (CC BY-NC-SA 4.0; the site is non-commercial).
+ANIME_SHARP = ComfyModelFile(
+    folder="upscale_models", file_name="4x-AnimeSharp.safetensors",
+    source="https://hf-mirror.com/Kim2091/AnimeSharp/resolve/"
+           "7696d95ced82b0c1f2a41f6ac73336133f0a90e1/4x-AnimeSharp.safetensors",
+    sha256="7fc60054d291579acac4fb537efd91c80611cbd281ef8b90f434048cc1313b39",
+    size=33467822,
+)
 CUSTOM_IMAGE_DIR = "/root/comfyui-nai"
 # The operator's rental image (ComfyUI under /root/comfyui-nai): every step only
 # verifies what is already there and fills in anything missing.
-CUSTOM_IMAGE = ComfyProfileDefinition(models=[NOOBAI_EPS, NOOB_OPENPOSE, FACE_YOLO],
+CUSTOM_IMAGE = ComfyProfileDefinition(models=[NOOBAI_EPS, NOOB_OPENPOSE, NOOB_CANNY,
+                                              FACE_YOLO, HAND_YOLO, ANIME_SHARP],
                                       custom_nodes=[PPM_NODE, IMPACT_NODE,
                                                     IMPACT_SUBPACK_NODE])
 PRESETS = (
@@ -293,9 +318,9 @@ PRESETS = (
     ComfyProfilePreset(
         key="custom-image", name="自定义镜像（场景编辑器）",
         description=(
-            "一键连接使用：校验 /root/comfyui-nai 中的 NoobAI v1.1、openpose ControlNet、"
-            "人脸检测模型、ComfyUI-ppm 与 Impact Pack/Subpack，缺什么补什么，"
-            "并上传角色预设引用的 LoRA"
+            "一键连接使用：校验 /root/comfyui-nai 中的 NoobAI v1.1、openpose 与线稿 ControlNet、"
+            "人脸与手部检测模型、4x-AnimeSharp 放大模型、ComfyUI-ppm 与 Impact Pack/Subpack，"
+            "缺什么补什么，并上传角色预设引用的 LoRA"
         ),
         definition=CUSTOM_IMAGE,
     ),

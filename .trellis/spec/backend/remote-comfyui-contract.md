@@ -156,7 +156,7 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   another server is trusted automatically, otherwise `needs_confirmation` until the same
   fingerprint is sent back. Probe `/root/comfyui-nai` first and pin it as install dir when
   ComfyUI is there. Provisioning uses the `custom-image` profile (NoobAI v1.1, openpose
-  ControlNet, `ultralytics/bbox/face_yolov8m.pt`, ComfyUI-ppm, Impact Pack + Subpack) plus
+  and Canny ControlNet, `ultralytics/bbox/face_yolov8m.pt` + `hand_yolov8s.pt`, `upscale_models/4x-AnimeSharp.safetensors`, ComfyUI-ppm, Impact Pack + Subpack) plus
   library LoRAs named by presets + style LoRA
   (missing library entries are logged and skipped). `NODE` treats an existing non-empty
   node directory as installed (installs publish by atomic rename).
@@ -188,8 +188,8 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 
 ## NovelAI-base scenes (2026-11-28)
 
-- `ComfyScene.base = {generation_id, image_index 0..7, denoise 0.05..1 (0.65), upscale 1..2
-  (1.5; 1 = no second pass), upscale_denoise (0.4)}` repaints a stored owner image instead
+- `ComfyScene.base = {generation_id, image_index 0..7, denoise 0.05..1 (0.55), upscale 1..2
+  (1.5; 1 = no second pass), upscale_denoise (0.5), upscale_model}` repaints a stored owner image instead
   of drawing from a skeleton. `RunService(base_reader=...)` reads it via
   `manager.cache.image`; the run re-encodes it RGB without metadata, requires its size to
   equal `canvas.w/h` (`comfy_scene_base_size` 422; missing → `comfy_scene_base_unavailable`
@@ -214,15 +214,11 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   (≥ 0.5, or its trigger present). `withBase`: canvas = image size, figures sorted by x,
   regions = `midpointRegions` (split halfway between neighbouring centres, no overlap),
   joints cleared, cross-negatives on, face detail switched on the first time.
-- `ComfySceneBase.regions` `position` (default since 2026-11-30, operator request) | `faces`. With `faces` and ≥ 2 figures,
-  `RunService.create_scene` runs `FACE_DETECT_SCRIPT` over SSH on the GPU host
-  (`<install_dir>/venv/bin/python -I -c`, base PNG base64 on stdin, `face_yolov8m` on CPU,
-  last stdout line `FACES [[x1,y1,x2,y2],…]`, timeout 90 s) and `face_regions` re-splits the
-  figure regions halfway between the face centres (figures paired by current region centre);
-  unavailable detection or a count mismatch keeps the regions. The resulting note is stored
-  with the compile warnings and returned as `ComfyRunDetail.notes`; only the compiled graph
-  uses the face split (`RunStore.create_scene(compile_as=...)`), the frozen scene keeps the
-  regions as sent so a reopened run can be re-run with `position` (2026-11-30).
+- Figure regions of NovelAI-base scenes are always the manual boxes / brush masks as sent.
+  The `regions` = `faces` split (face detection over SSH before the run, `face_regions`)
+  was removed on 2026-12-02 (operator request: always manual regions); `ComfySceneBase` /
+  `ComfySceneNovelAi` drop a legacy `regions` key on validation so older saved scenes and
+  drafts still load.
 - Brush regions (2026-11-30): `ComfySceneFigure.mask` = run lengths ("unpainted,painted,…",
   row-major) over the `MASK_CELL` = 8 px grid (`mask_grid` = ceil(w/8) × ceil(h/8)); a size
   mismatch is `comfy_scene_mask_size` 422. Base scenes with ≥ 2 figures and any mask use
@@ -242,22 +238,70 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 - `ComfyScene.face_detail = {enabled (False), denoise 0.05..1 (0.4), steps (20), threshold
   0.05..0.95 (0.4)}`, both scene kinds, after the final VAEDecode "8":
   UltralyticsDetectorProvider "300" (`bbox/face_yolov8m.pt`, Impact Subpack) →
-  BboxDetectorSEGS "301" on the decoded image; faces are taken by left edge
-  (`ImpactSEGSOrderedFilter` x1 ascending, one per rank) and paired with figures sorted by
-  region centre; rank r uses filter 3000+10r+1, texts +2/+3, `DetailerForEach` +4 chained
-  image to image (single figure: no filter, every face). Model = the figure's own
+  BboxDetectorSEGS "301" on the decoded image. Faces are paired with figures by region
+  overlap (2026-12-02; was left-to-right rank, which shifted a LoRA onto the wrong face on
+  any extra/missing detection — operator saw eye colour / forehead mark bleed): figure i
+  (b = 3000+10i) builds its canvas-size region mask (brush: LoadImageMask 2300+i; box:
+  SolidMask "{b}r1" added onto the shared empty SolidMask "306" by MaskComposite "{b}r2"),
+  scales it to the detected image via GetImageSize "305" (MaskToImage r3 → ImageScale r4 →
+  ImageToMask r5; the masks must match the SEGS shape exactly or Impact drops every face),
+  inverts it (r6), MaskToSEGS combined (r7), `ImpactSEGSIntersectionFilter` r8 removes
+  faces with more than `FACE_OUTSIDE_MAX` 0.5 of their area outside, then
+  `ImpactSEGSOrderedFilter` b+1 keeps the largest; texts b+2/+3, `DetailerForEach` b+4
+  chained image to image. Faces in no region are left alone (single figure: no filter,
+  every face). Model = the figure's own
   character LoRA (base scenes reuse 1001+i; skeleton scenes add model-only 3000+10i+5 on
   the style model, no NegPiP/coupling); text = `figure_detail_texts` (trigger, style
   trigger, quality, figure prompt, scene prompt / negative + cross-negatives). Seeds
-  `face_seed(seed, r) = repaint_seed(seed, 10 + r)`, re-derived by `reseed_repaint`.
+  `face_seed(seed, i) = repaint_seed(seed, 10 + i)` (figure index), re-derived by `reseed_repaint`.
   Requirement checks read `model_name` choices for `NAMED_MODEL_LOADERS`
   (UpscaleModelLoader, UltralyticsDetectorProvider). Verified on the 4090 2026-11-28/29.
+- `ComfyScene.hand_detail = {enabled (False), denoise 0.05..1 (0.4), steps (20), threshold
+  0.05..0.95 (0.3)}` (2026-12-01), both scene kinds, after the face detailers:
+  UltralyticsDetectorProvider "302" (`bbox/hand_yolov8s.pt`, Bingsu/adetailer @53cc19de,
+  22 507 643 B, sha256 70b54006…; `profiles.HAND_YOLO` in `CUSTOM_IMAGE`) → BboxDetectorSEGS
+  "303" → one `DetailerForEach` "3504" over every hand (texts 3502/3503) with the style model
+  (base scenes: model after style LoRA; skeleton: [STYLE|CKPT, 0]), no character LoRA and no
+  figure pairing; text = style trigger, quality, `HAND_PROMPT` (no scene prompt, so crops do
+  not grow extra people) / scene negative. Seed `hand_seed(seed) = repaint_seed(seed, 30)`, re-derived by `reseed_repaint`.
+  Face and hand share `_detect` / `_detailer` (face node ids and inputs unchanged). Per-figure
+  hand pairing (region crops) is the fallback if the GPU check shows the plain pass is not
+  enough. Web: 「手部细化」 section (`data-step="repaint"`), normalised off by default.
+- Structure lock (2026-12-01): `ComfyScene.structure = {enabled (True), model
+  (`noob_sdxl_controlnet_canny.fp16.safetensors`, Eugeoter/noob-sdxl-controlnet-canny @3c1b6e45,
+  2 502 139 104 B, sha256 e37bcdb2…; in `profiles.CUSTOM_IMAGE` as `NOOB_CANNY`), strength 0..2
+  (0.25), end 0..1 (0.6; start always 0), low/high 0.01..0.99 (0.4/0.8, high >= low)}`.
+  Only `compile_base_scene` (base and full-auto repaint runs) uses it; skeleton scenes ignore
+  it. Enabled adds ControlNetLoader "150" + core `Canny` "151" on LoadImage "20", and a
+  `ControlNetApplyAdvanced` (vae = checkpoint VAE) around every repaint conditioning pair,
+  both passes (suffix "" / "u"): single figure "1102{s}" between texts 1101/1151 and the
+  KSampler; regional base pipe "2002{s}" before "2000{s}", figure i "{2100+10i+7}{s}" before
+  "{2100+10i+3}{s}". The upscale pass reuses the base-size Canny image (ControlNet resizes the
+  hint to the latent). Face/hand detailers are not locked. Disabled = the graph without
+  these nodes (insertion order unchanged). Old scene JSON without `structure` gets the
+  default, so re-running an old frozen base run adds the lock. A missing model surfaces as
+  `comfy_requirements_missing` via the `control_net_name` folder check. Web: 「结构锁定」 section (`data-step="base"`) when `base || novelai`;
+  `normalizeDraft` defaults it on and keeps high >= low; editing one threshold pushes the
+  other along.
+- Defaults from the 12-01 GPU A/B on the operator's manual tasks (operator picked "21": no
+  wrong limbs, sharper lines): base/novelai `denoise` 0.65 → 0.55, `upscale_denoise` 0.4 →
+  0.5, structure strength 0.45 → 0.25 (end 0.6), AI upscale on. Softness came from the
+  first pass + interpolated upscale, not the style LoRA.
+- AI upscale (2026-12-01): `base.upscale_model` / `novelai.upscale_model` (plain file name;
+  "" = interpolate with `repaint.upscale_method`; default `4x-AnimeSharp.safetensors`,
+  Kim2091/AnimeSharp @7696d95c, 33 467 822 B, sha256 7fc60054…, CC BY-NC-SA 4.0 — the site
+  is non-commercial; `profiles.ANIME_SHARP` in `CUSTOM_IMAGE`). With upscale > 1 the base
+  graph adds UpscaleModelLoader "84" → ImageUpscaleWithModel "85" on the first-pass decode
+  "80", and ImageScaleBy "82" scales by `upscale / 4`. The full-auto chain copies it into each
+  repaint run's base. Old scene JSON without it gets the default (AI upscale on). Missing
+  model → `comfy_requirements_missing` via the `upscale_models` folder check. Web: 「AI 放大」
+  checkbox under the upscale factor in both base sections.
 
 ## Full-auto NovelAI base scenes (2026-11-29)
 
 - `ComfyScene.novelai {model V5/V4.5 full|curated, style_prompt, negative_prompt, steps,
   cfg_scale, sampler, quality, sample_count 1..4, denoise, upscale, upscale_denoise,
-  regions}`; with `novelai` set and no `base`, `POST /api/comfy/scene-runs` answers 422
+  upscale_model, regions}`; with `novelai` set and no `base`, `POST /api/comfy/scene-runs` answers 422
   `comfy_scene_auto_required`; such scenes go to `POST /api/comfy/scene-autos {id,
   server_id, name, scene}` (202, idempotent by id) / `GET /api/comfy/scene-autos`.
 - `comfy/auto_base.py` `novelai_request`: canvas must be multiples of 64 ≤ 2048

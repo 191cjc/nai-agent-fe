@@ -20,19 +20,29 @@ export interface SceneFigure {
 
 export type RepaintMode = 't4' | 'regional' | 'off'
 /** A stored NovelAI result repainted with character LoRAs instead of drawing from the skeleton. */
-export interface SceneBase { generation_id: string; image_index: number; denoise: number; upscale: number; upscale_denoise: number; regions: 'faces' | 'position' }
-export const DEFAULT_BASE_DENOISE = 0.65
+export interface SceneBase { generation_id: string; image_index: number; denoise: number; upscale: number; upscale_denoise: number; upscale_model: string }
+export const DEFAULT_BASE_DENOISE = 0.55
+export const DEFAULT_UPSCALE_DENOISE = 0.5
+/** Upscale pass: model 4x then scale down (sharper lines); '' = plain interpolation. */
+export const DEFAULT_UPSCALE_MODEL = '4x-AnimeSharp.safetensors'
 /** Re-draw each detected face with its figure's character LoRA (left-to-right pairing). */
 export interface SceneFaceDetail { enabled: boolean; denoise: number; steps: number; threshold: number }
 /** Full-auto mode: NovelAI draws the base first (one repaint run per image). */
 export const NOVELAI_BASE_MODELS = ['nai-diffusion-5-full', 'nai-diffusion-5-curated', 'nai-diffusion-4-5-full', 'nai-diffusion-4-5-curated'] as const
 export interface SceneNovelAi {
   model: typeof NOVELAI_BASE_MODELS[number]; style_prompt: string; negative_prompt: string; steps: number; cfg_scale: number; sampler: string
-  quality: boolean; sample_count: number; denoise: number; upscale: number; upscale_denoise: number; regions: 'faces' | 'position'
+  quality: boolean; sample_count: number; denoise: number; upscale: number; upscale_denoise: number; upscale_model: string
 }
 export const defaultNovelAi = (): SceneNovelAi => ({ model: 'nai-diffusion-5-full', style_prompt: '', negative_prompt: '', steps: 28, cfg_scale: 5,
-  sampler: 'k_euler_ancestral', quality: true, sample_count: 1, denoise: DEFAULT_BASE_DENOISE, upscale: 1.5, upscale_denoise: 0.4, regions: 'position' })
+  sampler: 'k_euler_ancestral', quality: true, sample_count: 1, denoise: DEFAULT_BASE_DENOISE, upscale: 1.5, upscale_denoise: DEFAULT_UPSCALE_DENOISE, upscale_model: DEFAULT_UPSCALE_MODEL })
 export const defaultFaceDetail = (): SceneFaceDetail => ({ enabled: false, denoise: 0.4, steps: 20, threshold: 0.4 })
+/** Re-draw every detected hand with the scene prompt and style (no character LoRA). */
+export interface SceneHandDetail { enabled: boolean; denoise: number; steps: number; threshold: number }
+export const defaultHandDetail = (): SceneHandDetail => ({ enabled: false, denoise: 0.4, steps: 20, threshold: 0.3 })
+/** NovelAI-base repaints: lock composition and limbs with the base's Canny lines (on by default). */
+export interface SceneStructure { enabled: boolean; model: string; strength: number; end: number; low: number; high: number }
+export const DEFAULT_CANNY_CONTROLNET = 'noob_sdxl_controlnet_canny.fp16.safetensors'
+export const defaultStructure = (): SceneStructure => ({ enabled: true, model: DEFAULT_CANNY_CONTROLNET, strength: 0.25, end: 0.6, low: 0.4, high: 0.8 })
 export type SceneSeedMode = 'random' | 'fixed' | 'increment'
 export const UPSCALE_METHODS = ['lanczos', 'bicubic', 'bilinear', 'nearest-exact', 'area'] as const
 
@@ -52,6 +62,8 @@ export interface Scene {
   repaint: { mode: RepaintMode; scale: number; passes: number[]; steps: number; regional_lora_scale: number; character_lora_scale: number; upscale_method: typeof UPSCALE_METHODS[number] }
   base: SceneBase | null
   face_detail: SceneFaceDetail
+  hand_detail: SceneHandDetail
+  structure: SceneStructure
   novelai: SceneNovelAi | null
   keep_first_pass: boolean
   seeds: { mode: SceneSeedMode; value: number | null }
@@ -361,7 +373,7 @@ export function defaultDraft(): SceneDraft {
     sampler: { checkpoint: DEFAULT_CHECKPOINT, steps: 28, cfg: 5, name: 'euler_ancestral', scheduler: 'normal' },
     coupling: { base: 0.3, region: 0.7 }, figures: [newFigure(1216 / 832)], cross_negatives: false,
     repaint: { mode: 't4', scale: 1.5, passes: [0.4, 0.35, 0.3], steps: 20, regional_lora_scale: 0.5, character_lora_scale: DEFAULT_CHARACTER_LORA_SCALE, upscale_method: 'lanczos' },
-    base: null, face_detail: defaultFaceDetail(), novelai: null, keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
+    base: null, face_detail: defaultFaceDetail(), hand_detail: defaultHandDetail(), structure: defaultStructure(), novelai: null, keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
   }
 }
 
@@ -407,7 +419,8 @@ export function withBase(draft: SceneDraft, base: Pick<SceneBase, 'generation_id
     face_detail: { ...draft.face_detail, enabled: draft.base ? draft.face_detail.enabled : true },
     sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
     base: { generation_id: base.generation_id, image_index: base.image_index, denoise: draft.base?.denoise ?? DEFAULT_BASE_DENOISE,
-      upscale: draft.base?.upscale ?? 1.5, upscale_denoise: draft.base?.upscale_denoise ?? 0.4, regions: draft.base?.regions ?? 'position' },
+      upscale: draft.base?.upscale ?? 1.5, upscale_denoise: draft.base?.upscale_denoise ?? DEFAULT_UPSCALE_DENOISE,
+      upscale_model: draft.base?.upscale_model ?? DEFAULT_UPSCALE_MODEL },
   }
 }
 
@@ -436,12 +449,15 @@ const nullableNum = (value: unknown, low: number, high: number) =>
   typeof value === 'number' && Number.isFinite(value) ? clamp(value, low, high) : null
 export const canvasSize = (value: number) => clamp(Math.round(value / 8) * 8, 256, 4096)
 
+const upscaleModel = (value: unknown) =>
+  typeof value === 'string' && (value === '' || /^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$/.test(value)) ? value : DEFAULT_UPSCALE_MODEL
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 function normalizeBase(value: unknown): SceneBase | null {
   const raw = obj(value)
   if (typeof raw.generation_id !== 'string' || !UUID.test(raw.generation_id)) return null
   return { generation_id: raw.generation_id.toLowerCase(), image_index: int(raw.image_index, 0, 0, 7), denoise: num(raw.denoise, DEFAULT_BASE_DENOISE, 0.05, 1),
-    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, 0.4, 0.05, 1), regions: pick(raw.regions, ['faces', 'position'] as const, 'position') }
+    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, DEFAULT_UPSCALE_DENOISE, 0.05, 1), upscale_model: upscaleModel(raw.upscale_model) }
 }
 
 function normalizeNovelAi(value: unknown): SceneNovelAi | null {
@@ -452,8 +468,8 @@ function normalizeNovelAi(value: unknown): SceneNovelAi | null {
     negative_prompt: str(raw.negative_prompt, '', 3000), steps: int(raw.steps, 28, 1, 50), cfg_scale: num(raw.cfg_scale, 5, 0, 20),
     sampler: /^[A-Za-z0-9_+.-]{1,80}$/.test(sampler) ? sampler : base.sampler, quality: bool(raw.quality, true),
     sample_count: int(raw.sample_count, 1, 1, 4), denoise: num(raw.denoise, DEFAULT_BASE_DENOISE, 0.05, 1),
-    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, 0.4, 0.05, 1),
-    regions: pick(raw.regions, ['faces', 'position'] as const, 'position') }
+    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, DEFAULT_UPSCALE_DENOISE, 0.05, 1),
+    upscale_model: upscaleModel(raw.upscale_model) }
 }
 
 function normalizeRegion(value: unknown): Region | null {
@@ -476,6 +492,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
   const raw = obj(value)
   const canvas = obj(raw.canvas), style = obj(raw.style), cn = obj(raw.controlnet), sampler = obj(raw.sampler)
   const coupling = obj(raw.coupling), repaint = obj(raw.repaint), seeds = obj(raw.seeds), face = obj(raw.face_detail)
+  const hand = obj(raw.hand_detail), lock = obj(raw.structure), low = num(lock.low, 0.4, 0.01, 0.99)
   const w = canvasSize(num(canvas.w, base.canvas.w, 256, 4096)), h = canvasSize(num(canvas.h, base.canvas.h, 256, 4096))
   const start = num(cn.start, 0, 0, 1)
   const passes = Array.isArray(repaint.passes) ? repaint.passes.filter((p): p is number => typeof p === 'number' && Number.isFinite(p))
@@ -518,6 +535,10 @@ export function normalizeDraft(value: unknown): SceneDraft {
     novelai: normalizeNovelAi(raw.novelai),
     face_detail: { enabled: bool(face.enabled, false), denoise: num(face.denoise, 0.4, 0.05, 1), steps: int(face.steps, 20, 1, 150),
       threshold: num(face.threshold, 0.4, 0.05, 0.95) },
+    hand_detail: { enabled: bool(hand.enabled, false), denoise: num(hand.denoise, 0.4, 0.05, 1), steps: int(hand.steps, 20, 1, 150),
+      threshold: num(hand.threshold, 0.3, 0.05, 0.95) },
+    structure: { enabled: bool(lock.enabled, true), model: str(lock.model, DEFAULT_CANNY_CONTROLNET, 200) || DEFAULT_CANNY_CONTROLNET,
+      strength: num(lock.strength, defaultStructure().strength, 0, 2), end: num(lock.end, 0.6, 0, 1), low, high: Math.max(low, num(lock.high, 0.8, 0.01, 0.99)) },
     keep_first_pass: bool(raw.keep_first_pass, false),
     seeds: { mode: pick(seeds.mode, ['random', 'fixed', 'increment'] as const, 'random'), value: seedValue === null ? null : Math.round(seedValue) },
     count: int(raw.count, 1, 1, 500),

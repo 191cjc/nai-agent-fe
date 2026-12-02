@@ -56,7 +56,6 @@ def test_full_auto_scene_generates_novelai_base_then_repaints(
     monkeypatch.setattr(auto_base, "POLL_SECONDS", 0.01)
     comfy = SceneComfy()
     comfy.classes |= IMPACT
-    comfy.faces = [[100.0, 10.0, 160.0, 70.0], [330.0, 12.0, 390.0, 72.0]]
     connector = SceneConnector(comfy)
     provider = FakeProvider([GeneratedImage(png("red", (512, 768)), "image/png")] * 2)
     with client_with(database, connector, provider) as client:
@@ -66,7 +65,8 @@ def test_full_auto_scene_generates_novelai_base_then_repaints(
             "items"]}
         scene = duo_scene(presets, canvas={"w": 512, "h": 768}, base_prompt="2girls, (smile:1.2)",
                           novelai={"model": "nai-diffusion-5-full", "style_prompt": "painterly",
-                                   "sample_count": 2, "denoise": 0.6, "regions": "faces"})
+                                   "sample_count": 2, "denoise": 0.6},
+                          structure={"strength": 0.3})
         scene["figures"][0]["prompt"] = f"{presets['Heilong']['trigger']}, black hair, standing"
         body = {"id": str(uuid.uuid4()), "server_id": server_id, "name": "auto", "scene": scene}
 
@@ -99,7 +99,11 @@ def test_full_auto_scene_generates_novelai_base_then_repaints(
         assert [run["scene"]["base"]["image_index"] for run in runs] == [0, 1]
         assert runs[0]["scene"]["base"]["generation_id"] == chain["generation_id"]
         assert runs[0]["scene"]["base"]["denoise"] == 0.6
-        assert runs[0]["notes"][0].startswith("按检测到的 2 张脸划分重绘区域")
+        assert runs[0]["scene"]["base"]["upscale_model"] == "4x-AnimeSharp.safetensors"
+        # The structure lock carries over from the chain's scene into every repaint run.
+        assert runs[0]["scene"]["structure"]["strength"] == 0.3
+        graph = comfy.submitted[-1][1]
+        assert graph["151"]["class_type"] == "Canny" and graph["2002"]["inputs"]["strength"] == 0.3
         assert [run["template_name"] for run in runs] == ["auto #1", "auto #2"]
 
 
