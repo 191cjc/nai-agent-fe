@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Cpu, X } from 'lucide-react'
 import { ApiFailure, type GenerationView, type WorkspaceApi } from './api'
-import { ComfyApi, DEFAULT_TRAINING_PARAMS, comfyErrorText, type ComfyServer, type ComfyTrainingParams } from './comfy-api'
+import { ComfyApi, DEFAULT_TRAINING_PARAMS, comfyErrorText, type ComfyServer, type ComfyTrainingParams, type ComfyTrainingSet } from './comfy-api'
 import { trainingItems } from './dataset-export'
 
 const TRIGGER = /^[A-Za-z0-9][A-Za-z0-9_]{1,39}$/
@@ -17,11 +17,18 @@ const PARAM_FIELDS: [keyof ComfyTrainingParams, string, number, number, number][
  * Sends the export selection (same captions as the zip) to a ready GPU server for LoRA
  * training. Only references and captions are posted; the API packs the stored images.
  */
-export function TrainingLauncher({ api, trigger, prefix, characterStyle, loadJobs, onClose }: {
-  api: WorkspaceApi; trigger: string; prefix: string; characterStyle: boolean
-  loadJobs: (signal: AbortSignal) => Promise<GenerationView[]>; onClose: () => void
+/** Where the pictures and captions come from. */
+export type TrainingSource =
+  | { kind: 'dataset'; trigger: string; prefix: string; characterStyle: boolean; loadJobs: (signal: AbortSignal) => Promise<GenerationView[]> }
+  | { kind: 'upload'; set: ComfyTrainingSet }
+
+export function TrainingLauncher({ api, client, source, onClose, onStarted }: {
+  api?: WorkspaceApi; client?: ComfyApi; source: TrainingSource; onClose: () => void; onStarted?: () => void
 }) {
-  const comfy = useRef(new ComfyApi(api)).current
+  const comfy = useRef(client ?? new ComfyApi(api!)).current
+  // Uploaded sets have no dataset trigger setting: the operator types it here.
+  const [typedTrigger, setTypedTrigger] = useState('')
+  const trigger = source.kind === 'dataset' ? source.trigger : typedTrigger
   const [servers, setServers] = useState<ComfyServer[] | null>(null)
   const [serverId, setServerId] = useState('')
   const [kind, setKind] = useState<'character' | 'style'>('character')
@@ -43,7 +50,7 @@ export function TrainingLauncher({ api, trigger, prefix, characterStyle, loadJob
     }).catch(() => setServers([]))
   }, [comfy])
   const name = outputName.trim() || (trigger.trim() ? `${trigger.trim()}_v1` : '')
-  const problem = !TRIGGER.test(trigger.trim()) ? '触发词必填：2–40 个字母、数字或下划线（上方「触发词」）。'
+  const problem = !TRIGGER.test(trigger.trim()) ? `触发词必填：2–40 个字母、数字或下划线${source.kind === 'dataset' ? '（上方「触发词」）' : ''}。`
     : !OUTPUT.test(name) ? '输出文件名只能用字母、数字、下划线、点和短横线。'
       : !serverId ? '需要一台已就绪的 GPU 服务器（ComfyUI → 服务器）。' : ''
 
@@ -53,15 +60,20 @@ export function TrainingLauncher({ api, trigger, prefix, characterStyle, loadJob
     controller.current = current
     setRunning(true); setError(''); setMessage('')
     try {
-      const jobs = await loadJobs(current.signal)
-      const { items, discarded, skipped } = trainingItems(jobs, trigger.trim(), prefix, characterStyle)
+      const common = { server_id: serverId, kind, trigger: trigger.trim(), output_name: name, display_name: displayName.trim(), stop_comfyui: stopComfy, params }
+      if (source.kind === 'upload') {
+        const created = await comfy.createTraining({ ...common, training_set_id: source.set.id })
+        setMessage(`已开始：${created.image_count} 张图片（上传的训练集「${source.set.name}」）。进度见下方训练记录；完成后「${created.display_name || created.output_name}」会自动加入本机 LoRA 库。`)
+        onStarted?.()
+        return
+      }
+      const jobs = await source.loadJobs(current.signal)
+      const { items, discarded, skipped } = trainingItems(jobs, trigger.trim(), source.prefix, source.characterStyle)
       if (!items.length) { setError('没有可训练的图片（都已弃置、失败或过期）。'); return }
       if (items.length > 5000) { setError(`图片太多（${items.length} 张，上限 5000），请减少条目。`); return }
-      const created = await comfy.createTraining({
-        server_id: serverId, kind, trigger: trigger.trim(), output_name: name, display_name: displayName.trim(),
-        stop_comfyui: stopComfy, params, items,
-      })
+      const created = await comfy.createTraining({ ...common, items })
       setMessage(`已开始：${items.length} 张图片（弃置 ${discarded} 张${skipped ? `，跳过 ${skipped} 张不可用` : ''}）。进度在 ComfyUI → LoRA 训练里查看；完成后「${created.display_name || created.output_name}」会自动加入本机 LoRA 库。`)
+      onStarted?.()
     } catch (exception) {
       if (!current.signal.aborted) setError(exception instanceof ApiFailure ? comfyErrorText(exception) : '提交训练失败，请重试。')
     } finally {
@@ -70,14 +82,18 @@ export function TrainingLauncher({ api, trigger, prefix, characterStyle, loadJob
   }
 
   return <div className="dataset-export training-launcher" role="group" aria-label="发送到 GPU 服务器训练">
-    <strong>发送到 GPU 服务器训练 LoRA</strong>
-    <p className="prompt-hint">使用上面的触发词、质量词前缀和画风设置生成 caption（与导出 zip 完全相同），已弃置的图片不参与。图片由本服务器去除元数据并按镜像标记处理后上传。</p>
+    <strong>{source.kind === 'upload' ? `训练「${source.set.name}」（${source.set.image_count} 张）` : '发送到 GPU 服务器训练 LoRA'}</strong>
+    {source.kind === 'upload'
+      ? <p className="prompt-hint">使用 zip 里的描述词，触发词自动加在每条描述词最前面（已在最前面的不重复加）。图片已在上传时去除元数据。</p>
+      : <p className="prompt-hint">使用上面的触发词、质量词前缀和画风设置生成 caption（与导出 zip 完全相同），已弃置的图片不参与。图片由本服务器去除元数据并按镜像标记处理后上传。</p>}
     {servers === null ? <p className="subtle">读取服务器…</p> : !servers.length
       ? <p className="alert">没有已就绪的 GPU 服务器。请先在 ComfyUI → 服务器里连接并初始化。</p>
       : <label className="field"><span>GPU 服务器</span><select value={serverId} disabled={running} onChange={event => setServerId(event.target.value)}>
         {servers.map(server => <option key={server.id} value={server.id}>{server.name} · {server.host}:{server.port} · 上次检测 {server.probed_at ? new Date(server.probed_at * 1000).toLocaleString() : '从未'}</option>)}</select></label>}
     {servers !== null && servers.length > 1 && <p className="prompt-hint">请确认选的是正在租用的那台；已退租的服务器仍显示为就绪，提交后会报「连不上 GPU 服务器」。</p>}
     <div className="comfy-row">
+      {source.kind === 'upload' && <label className="field"><span>触发词</span><input maxLength={40} value={typedTrigger} disabled={running} placeholder="aoqixxx" spellCheck={false}
+        onChange={event => setTypedTrigger(event.target.value)} /></label>}
       <label className="field"><span>类型</span><select value={kind} disabled={running} onChange={event => setKind(event.target.value as 'character' | 'style')}>
         <option value="character">角色 LoRA（完成后自动建角色预设）</option><option value="style">画风 LoRA</option></select></label>
       <label className="field"><span>中文名 / 显示名</span><input maxLength={80} value={displayName} disabled={running} placeholder="例如 秩序" onChange={event => setDisplayName(event.target.value)} /></label>

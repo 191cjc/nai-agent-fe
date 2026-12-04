@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Literal
 
 from PIL import Image, ImageOps
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..db import Database
 from ..image_results import FREE_DISK_RESERVE_BYTES
@@ -36,6 +36,7 @@ from .presets import CharacterPresetStore, ComfyCharacterPresetCreate
 from .provision import ProvisionService
 from .servers import ComfyFailure, ServerStore, remote_failure, run_probe
 from .ssh import RemoteConnector, RemoteError, SshTarget
+from .training_sets import TrainingSetStore
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,9 @@ class ComfyTrainingCreate(BaseModel):
     display_name: str = Field("", max_length=80)
     stop_comfyui: bool = True
     params: ComfyTrainingParams = Field(default_factory=ComfyTrainingParams)
-    items: list[ComfyTrainingItem] = Field(min_length=1, max_length=MAX_ITEMS)
+    # Exactly one source: site dataset items or an uploaded training set.
+    items: list[ComfyTrainingItem] = Field(default_factory=list, max_length=MAX_ITEMS)
+    training_set_id: str | None = Field(None, max_length=36)
 
     @field_validator("server_id")
     @classmethod
@@ -119,6 +122,17 @@ class ComfyTrainingCreate(BaseModel):
     @classmethod
     def _display(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("training_set_id")
+    @classmethod
+    def _set(cls, value: str | None) -> str | None:
+        return None if value is None else str(uuid.UUID(value))
+
+    @model_validator(mode="after")
+    def _one_source(self) -> ComfyTrainingCreate:
+        if bool(self.items) == (self.training_set_id is not None):
+            raise ValueError("Send either items or a training set")
+        return self
 
 
 class ComfyTrainingArtifact(BaseModel):
@@ -151,6 +165,7 @@ class ComfyTrainingView(BaseModel):
     created_at: int
     updated_at: int
     finished_at: int | None
+    training_set_id: str | None = None  # uploaded training set used as the source
 
 
 class ComfyTrainingList(BaseModel):
@@ -200,7 +215,8 @@ class TrainingService:
                  loras: LoraLibrary, characters: CharacterPresetStore,
                  provisioning: ProvisionService, read_image: ImageReader, *,
                  poll_interval: float = 30,
-                 free_reserve_bytes: int = FREE_DISK_RESERVE_BYTES):
+                 free_reserve_bytes: int = FREE_DISK_RESERVE_BYTES,
+                 training_sets: TrainingSetStore | None = None):
         self._database = database
         self._servers = servers
         self._connector = connector
@@ -208,6 +224,7 @@ class TrainingService:
         self._characters = characters
         self._provisioning = provisioning
         self._read_image = read_image
+        self._training_sets = training_sets
         self._poll_interval = poll_interval
         self._free_reserve = free_reserve_bytes
         self._staging = database.path.expanduser().resolve().parent / STAGING_DIRECTORY
@@ -269,6 +286,7 @@ class TrainingService:
             lora_sha256=row["lora_sha256"], preset_id=row["preset_id"],
             error_code=row["error_code"], created_at=row["created_at"],
             updated_at=row["updated_at"], finished_at=row["finished_at"],
+            training_set_id=row["training_set_id"],
         )
 
     def _row(self, user_id: str, training_id: str) -> sqlite3.Row:
@@ -312,9 +330,16 @@ class TrainingService:
                for item in self._loras.list()):
             raise ComfyFailure(409, "comfy_training_name_taken",
                                "A library LoRA already uses this output name")
-        if len({(item.generation_id, item.image_index) for item in request.items}) \
-                != len(request.items):
-            raise ComfyFailure(422, "comfy_training_duplicate_image", "Duplicate image")
+        if request.training_set_id is not None:
+            if self._training_sets is None:
+                raise ComfyFailure(404, "comfy_training_set_not_found", "Training set not found")
+            image_count = await asyncio.to_thread(self._training_sets.ready_count, user_id,
+                                                  request.training_set_id)
+        else:
+            image_count = len(request.items)
+            if len({(item.generation_id, item.image_index) for item in request.items}) \
+                    != len(request.items):
+                raise ComfyFailure(422, "comfy_training_duplicate_image", "Duplicate image")
         training_id = str(uuid.uuid4())
         now = int(time.time())
 
@@ -337,10 +362,12 @@ class TrainingService:
                 connection.execute(
                     "INSERT INTO comfy_trainings (id, user_id, server_id, kind, trigger, "
                     "output_name, display_name, params_json, image_count, status, created_at, "
-                    "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'preparing', ?, ?)",
+                    "updated_at, training_set_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'preparing', ?, ?, ?)",
                     (training_id, user_id, request.server_id, request.kind, request.trigger,
                      request.output_name, request.display_name,
-                     request.params.model_dump_json(), len(request.items), now, now),
+                     request.params.model_dump_json(), image_count, now, now,
+                     request.training_set_id),
                 )
 
         await asyncio.to_thread(insert)
@@ -402,9 +429,17 @@ class TrainingService:
                 "AND status IN ('running', 'stopping')", (server_id,),
             ).fetchone() is not None
 
-    def _pack(self, training_id: str, user_id: str, items: list[ComfyTrainingItem],
-              trigger: str) -> tuple[Path, int]:
-        """Write NNNN.png/NNNN.txt pairs into a private tar; returns (path, image count)."""
+    def _pack(self, training_id: str, user_id: str, request: ComfyTrainingCreate
+              ) -> tuple[Path, int]:
+        """Write NNNNN.png/NNNNN.txt pairs into a private tar; returns (path, image count)."""
+        if request.training_set_id is not None:
+            assert self._training_sets is not None
+            try:
+                pairs = list(self._training_sets.pairs(user_id, request.training_set_id))
+            except (OSError, ValueError, ComfyFailure):
+                raise _Failed("comfy_training_source_not_found") from None
+            return self._write_tar(training_id, pairs, request.trigger)
+        items, trigger = request.items, request.trigger
         ids = sorted({item.generation_id for item in items})
         with self._database.connect() as connection:
             owned = {row["id"] for row in connection.execute(
@@ -418,24 +453,29 @@ class TrainingService:
                 (user_id,))}
         if len(owned) != len(ids):
             raise _Failed("comfy_training_source_not_found")
+
+        def pairs():
+            for item in items:
+                key = (item.generation_id, item.image_index)
+                if key in discarded:
+                    continue
+                data = self._read_image(user_id, item.generation_id, item.image_index)
+                if data is not None:
+                    yield clean_png(data, key in mirrored), item.caption
+
+        return self._write_tar(training_id, pairs(), trigger)
+
+    def _write_tar(self, training_id: str, pairs, trigger: str) -> tuple[Path, int]:
         directory = self._staging / training_id
         self._staging.mkdir(mode=0o700, exist_ok=True)
         directory.mkdir(mode=0o700)
         path = directory / "dataset.tar"
         written = 0
         with tarfile.open(path, "w") as archive:
-            for item in items:
-                key = (item.generation_id, item.image_index)
-                if key in discarded:
-                    continue
-                data = self._read_image(user_id, item.generation_id, item.image_index)
-                if data is None:
-                    continue
-                png = clean_png(data, key in mirrored)
+            for png, caption in pairs:
                 if shutil.disk_usage(directory).free - len(png) < self._free_reserve:
                     raise _Failed("comfy_training_disk_full")
                 written += 1
-                caption = item.caption
                 if caption.split(",", 1)[0].strip() != trigger:  # keep_tokens=1 pins the trigger
                     caption = f"{trigger}, {caption}"
                 for suffix, payload in ((".png", png), (".txt", (caption + "\n").encode())):
@@ -454,8 +494,7 @@ class TrainingService:
         status, error_code = "failed", None
         monitor = False
         try:
-            path, count = await asyncio.to_thread(self._pack, training_id, user_id,
-                                                  request.items, request.trigger)
+            path, count = await asyncio.to_thread(self._pack, training_id, user_id, request)
             await asyncio.to_thread(self._update, training_id, status="uploading",
                                     image_count=count)
             if request.stop_comfyui:

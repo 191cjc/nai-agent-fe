@@ -168,7 +168,7 @@ def test_schema9_current_group_moves_into_in_flight_table(tmp_path) -> None:
         connection.execute("DROP TABLE dataset_collection_members")
         connection.execute("DROP TABLE dataset_collections")
         for comfy_table in (
-                "comfy_base_uploads",
+                "comfy_training_sets", "comfy_base_uploads",
                 "style_presets", "comfy_trainings", "comfy_images", "comfy_run_items", "comfy_runs",
                             "comfy_template_revisions", "comfy_templates", "comfy_provision_jobs",
                             "comfy_profiles", "comfy_servers"):
@@ -187,7 +187,7 @@ def test_schema9_current_group_moves_into_in_flight_table(tmp_path) -> None:
         )
     upgraded.migrate()
     with sqlite3.connect(upgraded.path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 27
         assert connection.execute(
             "SELECT run_id, job_id, ordinal FROM style_experiment_inflight",
         ).fetchall() == [("r", "job-2", "2")]

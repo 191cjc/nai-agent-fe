@@ -408,6 +408,39 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   trigger, image count); character kind creates a preset (name = display name with
   ` (n)` on conflict, trigger, strength 1.0). Epoch files are imported on request with
   display name `<name> 第N轮`.
+- Uploaded training sets (schema 27, 2026-12-04; `comfy/training_sets.py`): `POST
+  /api/comfy/training-sets/upload?name=` (raw `application/zip|x-zip-compressed|
+  octet-stream`, streamed to `<state>/comfy-training-sets/<id>/upload.zip` in 8 MiB
+  writes; > 4 GiB → 413 `comfy_training_set_too_large` while streaming or from
+  Content-Length; disk reserve → 503; abort/failure removes the directory, no row) → 202
+  view `processing`; `GET` list / one, `PATCH {name}`, `DELETE` (409 while processing);
+  ≤ 100 sets per owner. A worker thread (one conversion at a time) converts the zip
+  without extracting by name: ≤ 20 000 entries, ≤ 8 GiB uncompressed, ratio ≤ 200 for
+  members > 1 MiB, encrypted → error; ignores directories, `__MACOSX`, dot-paths, other
+  extensions and captions without a picture (`ignored_count`); pairs pictures
+  (png/jpg/jpeg/webp) with the same-stem `.txt` (case-insensitive, any folder); errors
+  `caption_missing|caption_empty|caption_invalid (non-UTF-8, > 4000)|duplicate_name|
+  image_invalid|empty|too_many (> 5000)|zip_invalid|zip_bomb|encrypted`
+  (`comfy_training_set_*`, up to 20 file names in `error_detail`). Captions: UTF-8 (BOM
+  ok), lines joined with ", ". Pictures: EXIF upright, transparency on white, RGB PNG
+  without metadata, longest side > 4096 → 4096. Output `data/NNNNN.png|txt` in sorted
+  path order + `manifest.json` (sizes, sha256), published by rename; the zip is deleted.
+  Startup sweep: `processing` → failed `interrupted`, orphan dirs / temp data removed.
+- Training from a set: create body takes exactly one of `items` and `training_set_id`
+  (422 otherwise); the set must be owned and `ready` (404 / 409
+  `comfy_training_set_not_ready`). `_pack` reads the pairs, verifies the manifest
+  (changed file → `comfy_training_source_not_found`) and writes the same tar with the
+  trigger rule; no discard/mirror handling. `comfy_trainings.training_set_id` (no FK)
+  is returned in the view. Uploaded sets are operator training-set content: the web
+  shows only names, counts, sizes, status and offending file names; assistants never
+  open them; tests use synthetic zips.
+- nginx: only `location = /novelai/api/comfy/training-sets/upload` gets
+  `client_max_body_size 4g`, `proxy_request_buffering off` and 300/600 s timeouts
+  (`deploy/nginx-novelai.conf.example`); the rest of the API keeps the site limit.
+- Web: 「LoRA 训练」 tab card 「上传的训练集」 (name + zip picker, XHR upload progress /
+  cancel via `xhrUpload`, list with status, 训练 / 改名 / 删除, polling while
+  processing); 「训练」 opens `TrainingLauncher` with `source {kind: 'upload'}` (trigger
+  typed there); dataset exports use `source {kind: 'dataset'}`.
 
 ## Multi-character workflows (verified 2026-11-16 on RTX 4090, ComfyUI-ppm 4826dfd)
 

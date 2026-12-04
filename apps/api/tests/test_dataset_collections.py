@@ -40,9 +40,9 @@ def rename(client: TestClient, run_id: str, name: str) -> None:
 
 
 def test_migration_and_readiness(database: Database) -> None:
-    assert SCHEMA_VERSION == 26
+    assert SCHEMA_VERSION == 27
     with sqlite3.connect(database.path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 27
         columns = {row[1] for row in connection.execute(
             "PRAGMA table_info(dataset_collection_members)")}
         assert columns == {"collection_id", "user_id", "experiment_id", "position"}

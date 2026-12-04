@@ -40,9 +40,16 @@ export const DEFAULT_TRAINING_PARAMS: ComfyTrainingParams = {
   batch_size: 4, resolution: 1024, save_every: 2, repeats: 1, seed: 42,
 }
 export interface ComfyTrainingItem { generation_id: string; image_index: number; caption: string }
+/** Exactly one source: site dataset items or an uploaded training set. */
 export interface ComfyTrainingCreate {
   server_id: string; kind: 'character' | 'style'; trigger: string; output_name: string; display_name: string
-  stop_comfyui: boolean; params: ComfyTrainingParams; items: ComfyTrainingItem[]
+  stop_comfyui: boolean; params: ComfyTrainingParams; items?: ComfyTrainingItem[]; training_set_id?: string
+}
+export type ComfyTrainingSetStatus = 'processing' | 'ready' | 'failed'
+/** An uploaded training set (zip of pictures + captions); only metadata reaches the browser. */
+export interface ComfyTrainingSet {
+  id: string; name: string; status: ComfyTrainingSetStatus; upload_size: number; image_count: number; byte_size: number
+  ignored_count: number; error_code: string | null; error_detail: string[]; created_at: number; updated_at: number
 }
 export interface ComfyTrainingArtifact { file_name: string; bytes: number; epoch: number | null; final: boolean; lora_sha256: string | null }
 export type ComfyTrainingStatus = 'preparing' | 'uploading' | 'training' | 'importing' | 'succeeded' | 'failed' | 'stopped'
@@ -50,7 +57,7 @@ export interface ComfyTraining {
   id: string; server_id: string; kind: 'character' | 'style'; trigger: string; output_name: string; display_name: string
   params: ComfyTrainingParams; image_count: number; status: ComfyTrainingStatus; step: number | null; total_steps: number | null
   epoch: number | null; loss: number | null; artifacts: ComfyTrainingArtifact[]; lora_sha256: string | null; preset_id: string | null
-  error_code: string | null; created_at: number; updated_at: number; finished_at: number | null
+  error_code: string | null; created_at: number; updated_at: number; finished_at: number | null; training_set_id?: string | null
 }
 export const TRAINING_ACTIVE: readonly ComfyTrainingStatus[] = ['preparing', 'uploading', 'training', 'importing']
 export interface ComfyLoraLabels { display_name: string; kind: ComfyLoraKind; note: string }
@@ -158,6 +165,15 @@ export class ComfyApi {
   loras() { return this.api.comfy<{ items: ComfyLora[] }>('/api/comfy/loras').then(page => page.items) }
   deleteLora(sha: string) { return this.api.comfy<void>(`/api/comfy/loras/${sha}`, { method: 'DELETE' }) }
   trainings() { return this.api.comfy<{ items: ComfyTraining[] }>('/api/comfy/trainings').then(page => page.items) }
+  trainingSets() { return this.api.comfy<{ items: ComfyTrainingSet[] }>('/api/comfy/training-sets').then(page => page.items) }
+  trainingSet(id: string) { return this.api.comfy<ComfyTrainingSet>(`/api/comfy/training-sets/${id}`) }
+  /** Streams the zip with upload progress; the server converts it afterwards (status processing). */
+  uploadTrainingSet(file: Blob, name: string, onProgress?: (loaded: number, total: number) => void, signal?: AbortSignal) {
+    const type = file.type === 'application/x-zip-compressed' ? file.type : 'application/zip'
+    return this.api.comfyUpload<ComfyTrainingSet>(`/api/comfy/training-sets/upload?name=${encodeURIComponent(name)}`, file, type, { onProgress, signal })
+  }
+  renameTrainingSet(id: string, name: string) { return this.api.comfy<ComfyTrainingSet>(`/api/comfy/training-sets/${id}`, json({ name }, 'PATCH')) }
+  deleteTrainingSet(id: string) { return this.api.comfy<void>(`/api/comfy/training-sets/${id}`, { method: 'DELETE' }) }
   createTraining(input: ComfyTrainingCreate) { return this.api.comfy<ComfyTraining>('/api/comfy/trainings', json(input)) }
   stopTraining(id: string) { return this.api.comfy<ComfyTraining>(`/api/comfy/trainings/${id}/stop`, { method: 'POST' }) }
   importTrainingArtifact(id: string, fileName: string) {
@@ -232,6 +248,9 @@ export class ComfyApi {
 }
 
 const MESSAGES: Record<string, string> = {
+  comfy_training_set_too_large: '训练集 zip 超过 4 GB。', comfy_training_set_limit: '上传的训练集太多（最多 100 个），请先删除一些。',
+  comfy_training_set_not_found: '训练集不存在或已删除。', comfy_training_set_not_ready: '训练集还没处理完或处理失败，不能训练。',
+  comfy_training_set_processing: '训练集正在处理，完成后才能删除。', comfy_training_set_name_invalid: '训练集名称需要 1–80 个字符。',
   ssh_key_missing: '所选 SSH 密钥不存在，请先在服务器上执行 novelai-admin comfy-import-key 导入。',
   ssh_unreachable: '无法通过 SSH 连接服务器，请检查地址、端口和服务器是否开机。',
   ssh_auth_failed: '服务器拒绝了这把密钥，请确认公钥已加入 authorized_keys。',
@@ -323,6 +342,12 @@ const ITEM_CODES: Record<string, string> = {
   comfy_training_empty: '没有可用的图片（都已弃置或过期）', comfy_training_internal_error: '内部错误',
   comfy_training_disk_full: '本服务器磁盘空间不足', comfy_training_download_failed: '下载 LoRA 失败',
   comfy_training_import_failed: 'LoRA 入库失败', ssh_unreachable: '连不上 GPU 服务器',
+  comfy_training_set_zip_invalid: '不是有效的 zip 文件', comfy_training_set_zip_bomb: 'zip 内容异常（条目过多、解压后过大或压缩比异常）',
+  comfy_training_set_encrypted: 'zip 里有加密文件，请去掉密码后重新打包', comfy_training_set_caption_missing: '有图片缺少同名 .txt 描述词',
+  comfy_training_set_caption_empty: '有描述词文件是空的', comfy_training_set_caption_invalid: '有描述词不是 UTF-8 文本或超过 4000 字符',
+  comfy_training_set_duplicate_name: '不同文件夹里有同名的图片或描述词', comfy_training_set_image_invalid: '有图片无法读取（损坏或格式不支持）',
+  comfy_training_set_empty: 'zip 里没有图片', comfy_training_set_too_many: '图片超过 5000 张',
+  comfy_training_set_interrupted: '处理时服务重启中断，请重新上传', comfy_training_set_failed: '处理失败',
 }
 
 export function failureText(code: string | null): string {

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
-import { Download, Plus, Type, RefreshCw, Server, Square, Trash2, X } from 'lucide-react'
+import { Download, Plus, Type, RefreshCw, Server, Square, Trash2, Upload, X } from 'lucide-react'
 import {
   MODEL_FOLDERS, failureText,
   TRAINING_ACTIVE, type ComfyCustomNode, type ComfyImage, type ComfyLora, type ComfyTrainingStatus, type ComfyLoraKind, type ComfyLoraLabels, type ComfyModelFile, type ComfyProfile,
-  type ComfyProfileDefinition, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
+  type ComfyProfileDefinition, type ComfyRunDetail, type ComfyServer, type ComfyServerInput, type ComfyTrainingSet, type ComfyTrainingSetStatus,
 } from './comfy-api'
+import { TrainingLauncher } from './TrainingLauncher'
 import type { ComfyStore, ComfyTab } from './comfy-store'
 import { ProvisionJobView, RUN_STATUS, RunLine, time } from './ComfyShared'
 import { LetteringEditor } from './LetteringEditor'
@@ -221,11 +222,62 @@ const TRAINING_STATUS: Record<ComfyTrainingStatus, string> = {
   succeeded: '已完成', failed: '失败', stopped: '已停止',
 }
 
+const SET_STATUS: Record<ComfyTrainingSetStatus, [string, string]> = {
+  processing: ['处理中', 'running'], ready: ['可用', 'succeeded'], failed: ['失败', 'failed'],
+}
+const mib = (bytes: number) => `${(bytes / 1024 ** 2).toFixed(bytes < 10 * 1024 ** 2 ? 1 : 0)} MiB`
+
+/** Uploaded training-set zips: upload with progress, status, train / rename / delete. Contents are never shown. */
+const TrainingSets = observer(({ store }: { store: ComfyStore }) => {
+  const input = useRef<HTMLInputElement>(null)
+  const [name, setName] = useState('')
+  const [training, setTraining] = useState<string | null>(null)
+  const upload = store.setUpload
+  const percent = upload && upload.total ? Math.min(100, Math.round(upload.loaded / upload.total * 100)) : 0
+  const rename = (item: ComfyTrainingSet) => {
+    const next = window.prompt('训练集名称（1–80 个字符）', item.name)?.trim()
+    if (next && next !== item.name) void store.renameTrainingSet(item.id, next)
+  }
+  return <section className="comfy-card" aria-label="上传的训练集">
+    <div className="comfy-card-head"><strong>上传的训练集</strong>
+      <span className="subtle">zip 里放图片（PNG / JPEG / WebP）和同名 .txt 描述词（如 001.png + 001.txt），可以有子文件夹；最大 4 GB、5000 张。图片保持原尺寸（长边超过 4096 的缩到 4096）并去掉元数据；缺描述词会整包拒绝。网页上不预览图片和描述词。</span>
+      <button className="icon-button" type="button" aria-label="刷新训练集" disabled={store.acting} onClick={() => void store.loadTrainingSets()}><RefreshCw size={14} aria-hidden="true" /></button></div>
+    <div className="comfy-row">
+      <label className="field"><span>名称（留空＝zip 文件名）</span><input maxLength={80} value={name} disabled={!!upload} placeholder="例如 秩序 第二版" onChange={event => setName(event.target.value)} /></label>
+      <input ref={input} type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden onChange={event => {
+        const file = event.target.files?.[0]
+        event.target.value = ''
+        if (!file) return
+        void store.uploadTrainingSet(file, name.trim() || file.name.replace(/\.zip$/i, '').slice(0, 80) || '训练集')
+        setName('')
+      }} />
+      <button className="secondary" type="button" disabled={!!upload} onClick={() => input.current?.click()}><Upload size={14} aria-hidden="true" /> 选择 zip 上传</button>
+    </div>
+    {upload && <p role="status"><progress max={100} value={percent} /> 正在上传「{upload.name}」{percent}%（{mib(upload.loaded)} / {mib(upload.total)}）
+      <button className="text-action" type="button" onClick={() => store.cancelTrainingSetUpload()}>取消</button></p>}
+    {!store.trainingSets.length && !upload && <p className="subtle">还没有上传的训练集。</p>}
+    {store.trainingSets.map(item => <article key={item.id} className="training-item">
+      <div className="comfy-card-head"><strong>{item.name}</strong>
+        <span className="subtle">{item.status === 'ready' ? `${item.image_count} 张 · ${mib(item.byte_size)}` : `zip ${mib(item.upload_size)}`} · {time(item.created_at)}{item.ignored_count ? ` · 忽略 ${item.ignored_count} 个非训练文件` : ''}</span>
+        <span className={`comfy-status ${SET_STATUS[item.status][1]}`}>{SET_STATUS[item.status][0]}</span>
+        {item.status === 'ready' && <button className="text-action" type="button" onClick={() => setTraining(training === item.id ? null : item.id)}>训练</button>}
+        <button className="text-action" type="button" disabled={store.acting} onClick={() => rename(item)}>改名</button>
+        <button className="text-action danger" type="button" disabled={store.acting || item.status === 'processing'}
+          onClick={() => { if (window.confirm(`删除训练集「${item.name}」？已开始的训练不受影响。`)) void store.deleteTrainingSet(item.id) }}>删除</button></div>
+      {item.status === 'processing' && <p className="subtle">正在检查和转换图片，图片多时需要几分钟。</p>}
+      {item.status === 'failed' && <p className="alert">{failureText(item.error_code)}{item.error_detail.length > 0 && `：${item.error_detail.join('、')}${item.error_detail.length >= 20 ? ' 等' : ''}`}</p>}
+      {training === item.id && <TrainingLauncher client={store.client} source={{ kind: 'upload', set: item }}
+        onClose={() => setTraining(null)} onStarted={() => void store.loadTrainings().catch(() => undefined)} />}
+    </article>)}
+  </section>
+})
+
 const TrainingTab = observer(({ store }: { store: ComfyStore }) => {
   const serverName = (id: string) => store.servers.find(server => server.id === id)?.name ?? '已删除的服务器'
-  return <section className="comfy-card" aria-label="LoRA 训练">
+  const setName = (id: string) => store.trainingSets.find(item => item.id === id)?.name ?? '已删除'
+  return <><TrainingSets store={store} /><section className="comfy-card" aria-label="LoRA 训练">
     <div className="comfy-card-head"><strong>LoRA 训练</strong>
-      <span className="subtle">在「训练集」页面打开一个训练集或合集 → 导出 → 「发送到 GPU 服务器训练」。训练完成后最终版自动加入本机 LoRA 库（角色 LoRA 同时建角色预设），中间存档可在这里按需入库。</span>
+      <span className="subtle">在「训练集」页面打开一个训练集或合集 → 导出 → 「发送到 GPU 服务器训练」，或在上方用上传的训练集训练。训练完成后最终版自动加入本机 LoRA 库（角色 LoRA 同时建角色预设），中间存档可在这里按需入库。</span>
       <button className="icon-button" type="button" aria-label="刷新" disabled={store.acting} onClick={() => void store.loadTrainings()}><RefreshCw size={14} aria-hidden="true" /></button></div>
     {!store.trainings.length && <p className="subtle">还没有训练记录。</p>}
     {store.trainings.map(item => {
@@ -233,7 +285,7 @@ const TrainingTab = observer(({ store }: { store: ComfyStore }) => {
       const percent = item.step && item.total_steps ? Math.min(100, Math.round(item.step / item.total_steps * 100)) : null
       return <article key={item.id} className="training-item">
         <div className="comfy-card-head"><strong>{item.display_name || item.output_name}</strong>
-          <span className="subtle">{item.kind === 'character' ? '角色' : '画风'} · 触发词 <code>{item.trigger}</code> · {item.output_name}.safetensors · {item.image_count} 张 · {serverName(item.server_id)} · {time(item.created_at)}</span>
+          <span className="subtle">{item.kind === 'character' ? '角色' : '画风'} · 触发词 <code>{item.trigger}</code> · {item.output_name}.safetensors · {item.image_count} 张{item.training_set_id ? `（上传的训练集「${setName(item.training_set_id)}」）` : ''} · {serverName(item.server_id)} · {time(item.created_at)}</span>
           <span className={`comfy-status ${item.status}`}>{TRAINING_STATUS[item.status]}</span>
           {active && <button className="text-action danger" type="button" disabled={store.acting}
             onClick={() => { if (window.confirm('停止这次训练？已保存的阶段存档仍可入库。')) void store.stopTraining(item.id) }}>停止</button>}</div>
@@ -251,7 +303,7 @@ const TrainingTab = observer(({ store }: { store: ComfyStore }) => {
         </tbody></table>}
       </article>
     })}
-  </section>
+  </section></>
 })
 
 // Profiles -----------------------------------------------------------------------------

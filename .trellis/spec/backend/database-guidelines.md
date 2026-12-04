@@ -28,7 +28,7 @@ generated image bytes to it.
   directories or change the process-wide umask.
 - Admin migrations run before API readiness. DB schema lives in the ordered SQL
   files under `migrations/`, from `0001_auth.sql` through
-  `0026_comfy_base_uploads.sql`, with `PRAGMA user_version` and transactional scripts.
+  `0027_comfy_training_sets.sql`, with `PRAGMA user_version` and transactional scripts.
   Store job parameters, effective
   seed, timestamps and outcome, including optional experiment metadata in
   settings_json. Durable compact run/cursor/seed/Stop state uses the schema3 run table; see

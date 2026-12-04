@@ -46,6 +46,7 @@ from .comfy.ssh import AsyncsshConnector, RemoteConnector
 from .comfy.style_presets import StylePresetStore
 from .comfy.templates import TemplateStore
 from .comfy.training import TrainingService
+from .comfy.training_sets import SET_DIRECTORY, TrainingSetStore
 from .config import Settings
 from .dataset_collections import (
     CollectionCreate,
@@ -268,9 +269,10 @@ def create_app(
                                    comfy_characters, comfy_loras)
 
     comfy_autos = AutoBaseService(manager, comfy_runs, comfy_characters)
+    comfy_training_sets = TrainingSetStore(database, database.path.parent / SET_DIRECTORY)
     comfy_training = TrainingService(
         database, comfy_servers.store, comfy_connector, comfy_loras, comfy_characters,
-        comfy_provisioning, read_owner_image,
+        comfy_provisioning, read_owner_image, training_sets=comfy_training_sets,
     )
 
     @asynccontextmanager
@@ -282,6 +284,7 @@ def create_app(
             comfy_provisioning.start()
             comfy_runs.start()
             comfy_training.start()
+            comfy_training_sets.sweep()
         try:
             yield
         finally:
@@ -1789,7 +1792,7 @@ def create_app(
                           characters=comfy_characters, poses=comfy_poses, connect=comfy_connect,
                           drafts=comfy_drafts, training=comfy_training,
                           styles=StylePresetStore(database), autos=comfy_autos,
-                          uploads=comfy_uploads)
+                          uploads=comfy_uploads, training_sets=comfy_training_sets)
     return app
 
 

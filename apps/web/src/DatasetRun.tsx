@@ -488,7 +488,7 @@ export function DatasetExportPanel({ api, source, fileName, onClose }: { api: Wo
       {!training && <button className="secondary" type="button" disabled={running} onClick={() => setTraining(true)}>发送到 GPU 服务器训练…</button>}
       <button className="text-action" type="button" disabled={running} onClick={onClose}>关闭</button>
     </div>
-    {training && <TrainingLauncher api={api} trigger={trigger} prefix={prefix} characterStyle={characterStyle}
-      loadJobs={async signal => (await sourceJobs(api, source, signal)).filter(job => !excluded.has(job.id))} onClose={() => setTraining(false)} />}
+    {training && <TrainingLauncher api={api} source={{ kind: 'dataset', trigger, prefix, characterStyle,
+      loadJobs: async signal => (await sourceJobs(api, source, signal)).filter(job => !excluded.has(job.id)) }} onClose={() => setTraining(false)} />}
   </div>
 }

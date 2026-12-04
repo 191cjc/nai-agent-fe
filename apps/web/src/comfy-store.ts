@@ -3,7 +3,7 @@ import type { GenerationView, WorkspaceApi } from './api'
 import {
   ComfyApi, comfyErrorText,
   TRAINING_ACTIVE, type ComfyKey, type ComfyLora, type ComfyLoraLabels, type ComfyPreset, type ComfyTraining, type ComfyProfile, type ComfyProfileDefinition,
-  type ComfyProvisionJob, type ComfyRun, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
+  type ComfyProvisionJob, type ComfyRun, type ComfyTrainingSet, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
 } from './comfy-api'
 import { SceneStore, type DraftStorage } from './scene-store'
 import { isSavedCommand, localServerStorage, rememberedServerId, saveServerId, sshCommand, type ServerStorage } from './comfy-server-memory.ts'
@@ -28,6 +28,9 @@ export class ComfyStore {
   presets: ComfyPreset[] = []
   loras: ComfyLora[] = []
   trainings: ComfyTraining[] = []
+  trainingSets: ComfyTrainingSet[] = []
+  /** The training-set zip being uploaded (progress), or null. */
+  setUpload: { name: string; loaded: number; total: number } | null = null
   runs: ComfyRun[] = []
   runsNext: number | null = null
   selectedRun: ComfyRunDetail | null = null
@@ -43,6 +46,7 @@ export class ComfyStore {
   private epoch = 0
   private timer: ReturnType<typeof setTimeout> | null = null
   private images = new Map<string, string>()
+  private uploadController: AbortController | null = null
 
   private readonly storage: ServerStorage | null
 
@@ -50,8 +54,8 @@ export class ComfyStore {
     this.client = new ComfyApi(api)
     this.storage = storage
     this.scene = new SceneStore({ client: this.client, errorText: comfyErrorText, legacyStorage: localDraftStorage(), onRun: run => this.addRun(run) })
-    makeAutoObservable<ComfyStore, 'client' | 'epoch' | 'timer' | 'images' | 'storage'>(this,
-      { client: false, epoch: false, timer: false, images: false, scene: false, storage: false }, { autoBind: true })
+    makeAutoObservable<ComfyStore, 'client' | 'epoch' | 'timer' | 'images' | 'storage' | 'uploadController'>(this,
+      { client: false, epoch: false, timer: false, images: false, scene: false, storage: false, uploadController: false }, { autoBind: true })
   }
 
   get api(): ComfyApi { return this.client }
@@ -88,7 +92,8 @@ export class ComfyStore {
   reset(): void {
     this.close()
     this.keys = []; this.servers = []; this.profiles = []; this.presets = []
-    this.runs = []; this.trainings = []; this.runsNext = null; this.selectedRun = null; this.provisionJobs = {}
+    this.cancelTrainingSetUpload()
+    this.runs = []; this.trainings = []; this.trainingSets = []; this.runsNext = null; this.selectedRun = null; this.provisionJobs = {}
     this.serverId = ''
     this.connectCommand = ''; this.connectConfirm = null; this.connectServerId = ''
     this.error = ''; this.notice = ''
@@ -100,7 +105,10 @@ export class ComfyStore {
   setTab(tab: ComfyTab): void {
     this.tab = tab; this.error = ''; this.notice = ''; this.scene.clearMessages()
     if (tab === 'scene' && this.open) void this.scene.loadDraft()
-    if (tab === 'training' && this.open) void this.loadTrainings().catch(() => undefined)
+    if (tab === 'training' && this.open) {
+      void this.loadTrainings().catch(() => undefined)
+      void this.loadTrainingSets().catch(() => undefined)
+    }
   }
 
   private schedule(): void {
@@ -115,6 +123,7 @@ export class ComfyStore {
       const work: Promise<unknown>[] = []
       if (this.activeRuns.length || this.tab === 'gallery') work.push(this.loadRuns(0, epoch))
       if (this.activeTrainings.length && this.tab === 'training') work.push(this.loadTrainings(epoch))
+      if (this.trainingSets.some(item => item.status === 'processing') && this.tab === 'training') work.push(this.loadTrainingSets(epoch))
       if (this.selectedRun && unfinished(this.selectedRun)) work.push(this.openRun(this.selectedRun.id, epoch))
       for (const [serverId, job] of Object.entries(this.provisionJobs)) {
         if (job?.status === 'running') work.push(this.loadProvision(serverId, epoch))
@@ -282,6 +291,52 @@ export class ComfyStore {
       this.trainings = items
       if (loras) this.loras = loras
     })
+  }
+
+  async loadTrainingSets(epoch = this.epoch): Promise<void> {
+    const items = await this.client.trainingSets()
+    runInAction(() => { if (epoch === this.epoch) this.trainingSets = items })
+  }
+
+  /** Upload a training-set zip with progress; the server converts it afterwards (polled). */
+  async uploadTrainingSet(file: File, name: string): Promise<void> {
+    if (this.setUpload) return
+    const controller = new AbortController()
+    this.uploadController = controller
+    this.setUpload = { name, loaded: 0, total: file.size }
+    this.error = ''; this.notice = ''
+    try {
+      const created = await this.client.uploadTrainingSet(file, name, (loaded, total) => runInAction(() => {
+        if (this.setUpload) this.setUpload = { name, loaded, total }
+      }), controller.signal)
+      runInAction(() => {
+        this.trainingSets = [created, ...this.trainingSets.filter(item => item.id !== created.id)]
+        this.notice = `「${name}」已上传，正在检查和处理图片，完成后可以训练。`
+      })
+    } catch (error) {
+      runInAction(() => {
+        this.error = controller.signal.aborted ? '' : comfyErrorText(error)
+        if (controller.signal.aborted) this.notice = '已取消上传。'
+      })
+    } finally {
+      runInAction(() => {
+        if (this.uploadController === controller) { this.uploadController = null; this.setUpload = null }
+      })
+    }
+  }
+
+  cancelTrainingSetUpload(): void {
+    this.uploadController?.abort()
+  }
+
+  async renameTrainingSet(id: string, name: string): Promise<void> {
+    const saved = await this.guarded(() => this.client.renameTrainingSet(id, name), '已改名。')
+    if (saved) runInAction(() => { this.trainingSets = this.trainingSets.map(item => item.id === id ? saved : item) })
+  }
+
+  async deleteTrainingSet(id: string): Promise<void> {
+    const done = await this.guarded(async () => { await this.client.deleteTrainingSet(id); return true }, '训练集已删除。')
+    if (done) runInAction(() => { this.trainingSets = this.trainingSets.filter(item => item.id !== id) })
   }
 
   async stopTraining(id: string): Promise<void> {

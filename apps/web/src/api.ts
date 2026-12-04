@@ -1,3 +1,4 @@
+import { xhrUpload } from './upload-xhr'
 import { isRecipeSnapshotList } from './recipe-snapshots'
 import { isSnapshot, isSnapshotPage, validRequestSections, type PromptSections, type PromptSnapshot, type PromptSnapshotCreate, type PromptSnapshotPage } from './prompt-sections'
 import type { DatasetDraw, DatasetRecipeSnapshot, RecipeReference, Recipe, RecipeSummary, SampleResult, StoredRecipe, StyleEdits } from './recipe'
@@ -1051,6 +1052,31 @@ export class WorkspaceApi {
   }
 
   /** JSON calls for the remote ComfyUI page; restricted to its own route prefix. */
+  /** Creates the XMLHttpRequest used for uploads with progress (replaceable in tests). */
+  xhrFactory: () => XMLHttpRequest = () => new XMLHttpRequest()
+
+  /**
+   * Raw-body upload under /api/comfy/ with upload progress (fetch has none). Same credentials,
+   * error shape and 401 handling as ``request``; aborting rejects with an AbortError.
+   */
+  comfyUpload<T>(path: string, body: Blob, contentType: string,
+    options: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal } = {}): Promise<T> {
+    if (!path.startsWith('/api/comfy/') || path.includes('..')) {
+      return Promise.reject(new ApiFailure(0, 'invalid_request_path', 'Invalid ComfyUI path.'))
+    }
+    const version = this.sessionVersion
+    return xhrUpload<T>(this.xhrFactory(), `${this.webBasePath}${path}`, body, contentType, {
+      ...options,
+      onUnauthorized: () => { if (version === this.sessionVersion) this.onUnauthorized() },
+      failure: (status, parsed, retryAfter) => {
+        const error: Partial<ErrorBody> = parsed ? readErrorBody(parsed) : {}
+        return new ApiFailure(status, typeof error.code === 'string' ? error.code : status ? 'request_error' : 'network_error',
+          typeof error.message === 'string' ? error.message : status ? `Request failed (${status}).` : 'Network error during upload.',
+          status === 0 || error.retryable === true, retryAfterSeconds(retryAfter))
+      },
+    })
+  }
+
   comfy<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (!path.startsWith('/api/comfy/') || path.includes('..')) {
       return Promise.reject(new ApiFailure(0, 'invalid_request_path', 'Invalid ComfyUI path.'))

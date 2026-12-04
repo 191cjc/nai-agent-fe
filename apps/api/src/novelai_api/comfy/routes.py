@@ -84,6 +84,14 @@ from .training import (
     ComfyTrainingView,
     TrainingService,
 )
+from .training_sets import (
+    MAX_ZIP_BYTES,
+    ComfyTrainingSetList,
+    ComfyTrainingSetRename,
+    ComfyTrainingSetView,
+    TrainingSetStore,
+    check_name,
+)
 
 
 def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles: ProfileStore,
@@ -94,7 +102,8 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
                           training: TrainingService | None = None,
                           styles: StylePresetStore | None = None,
                           autos: AutoBaseService | None = None,
-                          uploads: BaseUploadStore | None = None):
+                          uploads: BaseUploadStore | None = None,
+                          training_sets: TrainingSetStore | None = None):
     store = servers.store
     read_errors = {code: {"model": error_model} for code in (401, 404, 422, 503)}
     write_errors = {code: {"model": error_model} for code in (401, 403, 404, 409, 422, 503)}
@@ -210,6 +219,57 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
         if not loras.remove(sha256):
             raise ComfyFailure(404, "comfy_lora_not_found", "LoRA not found")
         return Response(status_code=204)
+
+    if training_sets is not None:
+        zip_types = ("application/zip", "application/x-zip-compressed",
+                     "application/octet-stream")
+
+        @app.post("/api/comfy/training-sets/upload", status_code=202,
+                  response_model=ComfyTrainingSetView,
+                  responses={c: {"model": error_model}
+                             for c in (401, 403, 409, 413, 415, 422, 503)},
+                  openapi_extra={"requestBody": {"required": True, "content": {
+                      kind: {"schema": {"type": "string", "format": "binary"}}
+                      for kind in zip_types}}})
+        async def comfy_training_set_upload(
+                request: Request, user: Annotated[object, Depends(require_user)],
+                name: str = Query(min_length=1, max_length=80)):
+            # Raw zip body streamed to disk; converted in a background thread afterwards.
+            try:
+                name = check_name(name)
+            except ValueError:
+                raise ComfyFailure(422, "comfy_training_set_name_invalid",
+                                   "Name must be 1-80 characters") from None
+            kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            if kind not in zip_types:
+                raise ComfyFailure(415, "unsupported_media_type", "Upload a zip file")
+            length = request.headers.get("content-length", "")
+            if length.isdigit() and int(length) > MAX_ZIP_BYTES:
+                raise ComfyFailure(413, "comfy_training_set_too_large", "The zip exceeds 4 GiB")
+            return await training_sets.receive(user.id, name, request.stream())
+
+        @app.get("/api/comfy/training-sets", response_model=ComfyTrainingSetList,
+                 responses={c: {"model": error_model} for c in (401, 422, 503)})
+        def comfy_training_sets(user: Annotated[object, Depends(require_user)]):
+            return ComfyTrainingSetList(items=training_sets.list(user.id))
+
+        @app.get("/api/comfy/training-sets/{set_id}", response_model=ComfyTrainingSetView,
+                 responses=read_errors)
+        def comfy_training_set(set_id: UUID, user: Annotated[object, Depends(require_user)]):
+            return training_sets.get(user.id, str(set_id))
+
+        @app.patch("/api/comfy/training-sets/{set_id}", response_model=ComfyTrainingSetView,
+                   responses=write_errors)
+        def comfy_training_set_rename(set_id: UUID, body: ComfyTrainingSetRename,
+                                      user: Annotated[object, Depends(require_user)]):
+            return training_sets.rename(user.id, str(set_id), body.name)
+
+        @app.delete("/api/comfy/training-sets/{set_id}", status_code=204,
+                    responses=write_errors)
+        def comfy_training_set_delete(set_id: UUID,
+                                      user: Annotated[object, Depends(require_user)]):
+            training_sets.delete(user.id, str(set_id))
+            return Response(status_code=204)
 
     if training is not None:
         @app.get("/api/comfy/trainings", response_model=ComfyTrainingList,
