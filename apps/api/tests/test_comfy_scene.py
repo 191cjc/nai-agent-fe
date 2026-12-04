@@ -5,6 +5,7 @@ test pages (assistant-authored prompts, no private data). Pose parity is checked
 a port of the reference pose script; all images are synthetic skeletons.
 """
 
+import dataclasses
 import hashlib
 import io
 import json
@@ -26,8 +27,10 @@ from novelai_api.comfy.scene import (
     auto_region,
     base_text,
     compile_scene,
+    figure_detail_texts,
     figure_negatives,
     render_pose,
+    rendered_conflicts,
     repaint_seed,
 )
 
@@ -110,7 +113,8 @@ def fixture(name: str, seed: int | None = None) -> dict:
 
 
 def test_duo_t4_matches_verified_graph() -> None:
-    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG])
+    # The verified graphs predate conflict negatives.
+    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG], conflict_negatives="off")
     compiled = compile_scene(scene, PRESETS, SEED)
     expected = fixture("verified_duo_t4.json", SEED)
     assert canonical(compiled.graph) == canonical(expected)
@@ -125,7 +129,7 @@ def test_duo_t4_matches_verified_graph() -> None:
 
 def test_duo_regional_repaint_matches_verified_graph() -> None:
     scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG],
-                            repaint={"mode": "regional"})
+                            repaint={"mode": "regional"}, conflict_negatives="off")
     compiled = compile_scene(scene, PRESETS, SEED)
     # The verified job also carried the unused T4 prompt nodes 61/62; ComfyUI only runs
     # nodes reachable from outputs, which is what the canonical form compares.
@@ -137,7 +141,7 @@ def test_duo_regional_repaint_matches_verified_graph() -> None:
 
 
 def test_trio_t4_matches_verified_graph() -> None:
-    scene = scene_from_pose("close-trio", [HEILONG, MIYA, BAILONG])
+    scene = scene_from_pose("close-trio", [HEILONG, MIYA, BAILONG], conflict_negatives="off")
     expected = fixture("verified_trio_t4.json", SEED)
     # Known slip in the verified job: its repaint negative still said "3girls" while the
     # first pass said "4girls". The compiler uses one scene negative for both.
@@ -220,24 +224,89 @@ def test_many_figures_get_unique_nodes_and_warning() -> None:
                                                     "aoqiheilong_v2.safetensors"]
 
 
-def test_cross_negatives_exclude_shared_tags_and_follow_toggle() -> None:
-    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG], cross_negatives=True)
-    negatives = figure_negatives(scene, PRESETS, 0)
-    assert "brown hair" in negatives and "white gloves" in negatives
+def test_conflict_negatives_default_on_for_several_figures_and_follow_toggle() -> None:
+    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG])
+    assert scene.conflict_negatives == "auto"
+    negatives = dict(figure_negatives(scene, PRESETS, 0))
+    # Heilong vs Bailong: preset negatives stay as written (1.0), the other's horn colour
+    # only (both have dragon horns), clothes lightly; shared tags and body words never.
+    assert negatives["brown hair"] == 1.0 and negatives["purple eyes"] == 1.0
+    assert negatives["white horns"] == 1.0 and "horns" not in negatives
+    assert negatives["white gloves"] == 0.8 and negatives["double bun"] == 1.0
     shared = {"very long hair", "dragon horns", "huge breasts", "frilled leotard", "leg ribbon",
               "single thighhigh"}
     assert shared.isdisjoint(negatives)
-    assert len(negatives) == len(set(negatives))
-    assert negatives[:12] == [tag.strip() for tag in PRESETS[HEILONG].negative.split(",")]
-    off = scene_from_pose("close-duo-stand", [HEILONG, BAILONG])
-    assert "white gloves" not in figure_negatives(off, PRESETS, 0)
+    tags = [tag for tag, _weight in figure_negatives(scene, PRESETS, 0)]
+    assert len(tags) == len({tag.lower() for tag in tags})
+    manual = [tag.strip() for tag in PRESETS[HEILONG].negative.split(",")]
+    assert tags[:len(manual)] == manual  # manual negatives first, unchanged
+    text = compile_scene(scene, PRESETS, 1).graph["1101"]["inputs"]["text"]
+    assert "(brown hair:-1.0)" in text and "(white gloves:-0.8)" in text
+    assert "(white horns:-1.0)" in text and "(hat" not in text
+
+    off = scene_from_pose("close-duo-stand", [HEILONG, BAILONG], conflict_negatives="off")
+    assert dict(figure_negatives(off, PRESETS, 0)) == {tag: 1.0 for tag in manual}
+    single = scene_from_pose("single-stand", [HEILONG])
+    assert dict(figure_negatives(single, PRESETS, 0)) == {tag: 1.0 for tag in manual}
+
     extra = off.model_copy(update={"figures": [
         off.figures[0].model_copy(update={"extra_negative": "hat, (cat ears:-0.5), white hair"}),
         off.figures[1]]})
-    tags = figure_negatives(extra, PRESETS, 0)
+    tags = [tag for tag, _weight in figure_negatives(extra, PRESETS, 0)]
     assert "hat" in tags and "(cat ears:-0.5)" in tags and "white hair" not in tags
     text = compile_scene(extra, PRESETS, 1).graph["1101"]["inputs"]["text"]
     assert "(hat:-1.0)" in text and "(cat ears:-0.5)" in text
+
+
+def test_conflict_negatives_legacy_cross_negatives() -> None:
+    pose = POSES["close-duo-stand"]
+    body = {"figures": [{"joints": figure.joints} for figure in pose.figures]}
+    assert ComfyScene.model_validate(body).conflict_negatives == "auto"
+    for legacy, mode in ((False, "off"), (True, "auto")):
+        scene = ComfyScene.model_validate({**body, "cross_negatives": legacy})
+        assert scene.conflict_negatives == mode
+    # The new key wins over a stale legacy one.
+    scene = ComfyScene.model_validate({**body, "cross_negatives": False,
+                                       "conflict_negatives": "auto"})
+    assert scene.conflict_negatives == "auto"
+
+
+def test_conflict_negatives_without_presets_and_trio_limit() -> None:
+    no_other = scene_from_pose("close-duo-stand", [HEILONG, None])
+    assert [w for _tag, w in figure_negatives(no_other, PRESETS, 0)] == \
+        [1.0] * len(PRESETS[HEILONG].negative.split(","))
+    # A figure without a preset is still protected from the others' features.
+    assert ("white hair", 1.0) in figure_negatives(no_other, PRESETS, 1)
+    trio = scene_from_pose("close-trio", [HEILONG, MIYA, BAILONG])
+    for index in range(3):
+        automatic = [tag for tag, _weight in figure_negatives(trio, PRESETS, index)
+                     if tag not in split_tags_of(trio, index)]
+        assert len(automatic) <= 24
+    miya = dict(figure_negatives(trio, PRESETS, 1))
+    assert miya["horns"] == 1.0 and miya["dragon horns"] == 1.0 and miya["wings"] == 1.0
+    assert "mature female" not in dict(figure_negatives(trio, PRESETS, 0))
+
+
+def test_conflict_negatives_plain_form_for_base_and_face_detailer() -> None:
+    # Presets without hand-written negatives: the conflicts carry the whole job.
+    presets = {key: dataclasses.replace(preset, negative="") for key, preset in PRESETS.items()}
+    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG])
+    _positive, negative = figure_detail_texts(scene, presets, 0)
+    assert negative.startswith(scene.negative)
+    assert "(brown hair:1.3)" in negative and "(white gloves:0.8)" in negative
+    assert ", white horns" in negative and "-1." not in negative
+    skeleton = rendered_conflicts(scene, presets)
+    assert "(brown hair:-1.3)" in skeleton[0] and "(white hair:-1.3)" in skeleton[1]
+    based = ComfyScene.model_validate({**scene.model_dump(mode="json"), "base": {
+        "generation_id": "00000000-0000-4000-8000-000000000009"}})
+    assert "(brown hair:1.3)" in rendered_conflicts(based, presets)[0]
+    off = scene.model_copy(update={"conflict_negatives": "off"})
+    assert rendered_conflicts(off, presets) == [[], []]
+
+
+def split_tags_of(scene: ComfyScene, index: int) -> set[str]:
+    preset = PRESETS[str(scene.figures[index].character_preset)]
+    return {tag.strip() for tag in preset.negative.split(",")}
 
 
 def test_position_hints_placement_placeholder_and_vertical_skip() -> None:

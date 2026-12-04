@@ -3059,6 +3059,15 @@
           "canvas": {
             "$ref": "#/components/schemas/ComfySceneCanvas"
           },
+          "conflict_negatives": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "off"
+            ],
+            "title": "Conflict Negatives",
+            "type": "string"
+          },
           "controlnet": {
             "$ref": "#/components/schemas/ComfySceneControlNet"
           },
@@ -3073,9 +3082,15 @@
             "$ref": "#/components/schemas/ComfySceneCoupling"
           },
           "cross_negatives": {
-            "default": false,
-            "title": "Cross Negatives",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cross Negatives"
           },
           "face_detail": {
             "$ref": "#/components/schemas/ComfySceneFaceDetail"
@@ -3393,6 +3408,17 @@
       },
       "ComfySceneCompileResult": {
         "properties": {
+          "figure_negatives": {
+            "default": [],
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Figure Negatives",
+            "type": "array"
+          },
           "graph": {
             "additionalProperties": true,
             "title": "Graph",

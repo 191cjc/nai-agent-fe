@@ -127,8 +127,28 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   editor defaults new drafts and drafts without the field to 0.35; run summaries read the
   frozen value (missing = 0).
 - Character LoRAs are always `LoraLoaderModelOnly` (also for one figure). Figures without
-  a LoRA get no trigger. Cross-negatives = other figures' preset feature tags minus the
-  figure's own tags, rendered `(tag:-1.0)` (NegPiP); preset negatives always apply.
+  a LoRA get no trigger. Preset and extra negatives always apply (weight 1.0).
+- Conflict negatives (`ComfyScene.conflict_negatives`, `"auto"` default / `"off"`;
+  `comfy/feature_conflicts.py`): with 2+ figures each figure negates the other figures'
+  preset positive tags that conflict with its own tags (figure prompt + preset positive),
+  in all three paths (skeleton, NovelAI base, full-auto) and in the face detailer.
+  Tier 1 exclusive slots (hair colour, eye colour, hair length, skin): 1.3 when the
+  figure states a different value, 1.0 when it states none; colour groups (white/silver/
+  grey, blonde/yellow/amber, aqua/light blue, ...) never negate each other; hair length
+  only 2+ steps apart. Tier 2 parts (horns, animal/pointy ears, tail, wings, halo, mark,
+  mole, scar, glasses, fang, freckles) and hairstyles: 1.0; a missing part also negates
+  the generic part tag (`dragon horns` → + `horns`); both having the part → only the
+  other's specific tag. Tier 3 (clothes, misc): 0.8. Never: count/group, quality, style
+  and LoRA triggers, body/age words, tags the author weighted negative. At most 24
+  (`CONFLICT_LIMIT`) per figure, cut tier 3 first. Preset/extra negatives stay as written
+  (1.0) and are not repeated by the conflicts; character presets are meant to carry no
+  hand-written negatives (the conflicts replace them). Figures without a
+  preset contribute nothing but still receive. Rendering: NegPiP regions `(tag:-w)`;
+  plain negatives (base/full-auto regions, face detailer) `tag` at 1.0 else `(tag:w)`.
+  Legacy: scene JSON without `conflict_negatives` and with `cross_negatives: false` maps
+  to `"off"` (frozen runs replay unchanged); `true`/missing → `"auto"`; the web
+  normaliser applies the same rule. The compile preview returns `figure_negatives`
+  (per figure, as rendered) for the 「自动负面词」 block in each figure card.
   Position hints (`<hair> girl on left|in middle|on right`) come from region centres and
   go at `{positions}` in the base prompt, else after its leading count/group tags.
 - Pose PNG: COCO-18 limb table/colours of the reference scripts, joints normalized to
@@ -200,7 +220,7 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   pipe b+3, provider b+4, LatentToMaskBB b+5, RegionalPrompt b+6, Combine 2200,
   `base_only_steps` 2). Region = figure box, else equal vertical strips by figure order.
   Character LoRA per figure (1001+i, model-only); prompts are plain text (trigger, style
-  trigger, quality, figure prompt, scene prompt) and cross-negatives go into each
+  trigger, quality, figure prompt, scene prompt) and conflict negatives go into each
   region's negative text, not NegPiP. Ancestral sampler names are reduced to the plain
   sampler with a warning (ancestral + RegionalSampler = colour noise). Upscale > 1 adds
   ImageScaleBy "82" + VAEEncode "83" and a second regional pass "88" (suffix `u` on its
@@ -213,7 +233,7 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   weights dropped); `matchPresets` assigns each preset once by share of its feature tags
   (≥ 0.5, or its trigger present). `withBase`: canvas = image size, figures sorted by x,
   regions = `midpointRegions` (split halfway between neighbouring centres, no overlap),
-  joints cleared, cross-negatives on, face detail switched on the first time.
+  joints cleared, conflict negatives kept as set, face detail switched on the first time.
 - Figure regions of NovelAI-base scenes are always the manual boxes / brush masks as sent.
   The `regions` = `faces` split (face detection over SSH before the run, `face_regions`)
   was removed on 2026-12-02 (operator request: always manual regions); `ComfySceneBase` /
@@ -252,7 +272,7 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   every face). Model = the figure's own
   character LoRA (base scenes reuse 1001+i; skeleton scenes add model-only 3000+10i+5 on
   the style model, no NegPiP/coupling); text = `figure_detail_texts` (trigger, style
-  trigger, quality, figure prompt, scene prompt / negative + cross-negatives). Seeds
+  trigger, quality, figure prompt, scene prompt / negative + conflict negatives). Seeds
   `face_seed(seed, i) = repaint_seed(seed, 10 + i)` (figure index), re-derived by `reseed_repaint`.
   Requirement checks read `model_name` choices for `NAMED_MODEL_LOADERS`
   (UpscaleModelLoader, UltralyticsDetectorProvider). Verified on the 4090 2026-11-28/29.

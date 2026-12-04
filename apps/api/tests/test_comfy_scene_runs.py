@@ -518,8 +518,9 @@ def test_novelai_base_scene_uploads_base_and_repaints_regionally(
         assert prompt["2101"]["inputs"]["text"].startswith("aoqiheilong, ")
         assert prompt["1001"]["inputs"]["lora_name"] == "aoqiheilong_v2.safetensors"
         assert prompt["2103"]["inputs"]["model"] == ["1001", 0]
-        # Cross-negatives go to the region's negative text (no NegPiP weights).
-        assert "(" not in prompt["2102"]["inputs"]["text"].split(",")[-1]
+        # Conflict negatives go to the region's negative text (no NegPiP weights).
+        assert ":-" not in prompt["2102"]["inputs"]["text"]
+        assert "(white high heels:0.8)" in prompt["2102"]["inputs"]["text"]
         run_dir = database.path.parent / "comfy-images" / run["id"]
         assert (run_dir / ".base.png").read_bytes() == content
         assert not any("脸" in note for note in run["notes"])

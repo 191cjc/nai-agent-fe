@@ -31,6 +31,7 @@ from .scene import (
     SceneError,
     compile_scene,
     render_pose,
+    rendered_conflicts,
     reseed_repaint,
 )
 from .servers import ComfyFailure, ServerStore, remote_failure
@@ -95,6 +96,8 @@ class ComfySceneCompileResult(BaseModel):
     outputs: dict[str, Literal["final", "first_pass"]]
     loras: list[str]
     warnings: list[str]
+    # Per figure: the automatic conflict negatives as rendered into its region prompt.
+    figure_negatives: list[list[str]] = []
 
 
 class ComfyRequirementCheck(BaseModel):
@@ -734,7 +737,8 @@ class RunService:
         return ComfySceneCompileResult(graph=compiled.graph,
                                        pose_png_sha256=compiled.pose_sha256,
                                        outputs=compiled.outputs, loras=compiled.loras,
-                                       warnings=compiled.warnings)
+                                       warnings=compiled.warnings,
+                                       figure_negatives=rendered_conflicts(scene, presets))
 
     async def stop_run(self, user_id: str, run_id: str) -> ComfyRunDetail:
         await asyncio.to_thread(self.store.request_stop, user_id, run_id)

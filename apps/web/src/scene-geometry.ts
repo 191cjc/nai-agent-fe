@@ -46,6 +46,10 @@ export const defaultStructure = (): SceneStructure => ({ enabled: true, model: D
 export type SceneSeedMode = 'random' | 'fixed' | 'increment'
 export const UPSCALE_METHODS = ['lanczos', 'bicubic', 'bilinear', 'nearest-exact', 'area'] as const
 
+export type ConflictNegatives = 'auto' | 'off'
+/** Most automatic conflict negatives per figure (API feature_conflicts.CONFLICT_LIMIT). */
+export const CONFLICT_LIMIT = 24
+
 export interface Scene {
   version: 1
   canvas: { w: number; h: number; line_width: number | null }
@@ -58,7 +62,8 @@ export interface Scene {
   sampler: { checkpoint: string; steps: number; cfg: number; name: string; scheduler: string }
   coupling: { base: number; region: number }
   figures: SceneFigure[]
-  cross_negatives: boolean
+  /** auto = with two or more figures, each region negates the other figures' conflicting features. */
+  conflict_negatives: ConflictNegatives
   repaint: { mode: RepaintMode; scale: number; passes: number[]; steps: number; regional_lora_scale: number; character_lora_scale: number; upscale_method: typeof UPSCALE_METHODS[number] }
   base: SceneBase | null
   face_detail: SceneFaceDetail
@@ -371,7 +376,7 @@ export function defaultDraft(): SceneDraft {
     style: { lora: DEFAULT_STYLE_LORA, strength: 1, trigger: 'aoqistyle' }, base_prompt: '', negative: DEFAULT_NEGATIVE,
     position_hints: true, controlnet: { model: DEFAULT_CONTROLNET, strength: 0.6, start: 0, end: 0.6 },
     sampler: { checkpoint: DEFAULT_CHECKPOINT, steps: 28, cfg: 5, name: 'euler_ancestral', scheduler: 'normal' },
-    coupling: { base: 0.3, region: 0.7 }, figures: [newFigure(1216 / 832)], cross_negatives: false,
+    coupling: { base: 0.3, region: 0.7 }, figures: [newFigure(1216 / 832)], conflict_negatives: 'auto',
     repaint: { mode: 't4', scale: 1.5, passes: [0.4, 0.35, 0.3], steps: 20, regional_lora_scale: 0.5, character_lora_scale: DEFAULT_CHARACTER_LORA_SCALE, upscale_method: 'lanczos' },
     base: null, face_detail: defaultFaceDetail(), hand_detail: defaultHandDetail(), structure: defaultStructure(), novelai: null, keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
   }
@@ -414,7 +419,7 @@ export function withBase(draft: SceneDraft, base: Pick<SceneBase, 'generation_id
       extra_negative: fromNovelAi ? '' : previous?.extra_negative ?? '' }
   })
   return {
-    ...draft, ...(basePrompt !== undefined ? { base_prompt: basePrompt } : {}), canvas: { ...draft.canvas, w: canvasSize(w), h: canvasSize(h) }, figures, cross_negatives: true,
+    ...draft, ...(basePrompt !== undefined ? { base_prompt: basePrompt } : {}), canvas: { ...draft.canvas, w: canvasSize(w), h: canvasSize(h) }, figures,
     // Multi-figure NovelAI bases have small faces; detailing them was the verified fix (11-28).
     face_detail: { ...draft.face_detail, enabled: draft.base ? draft.face_detail.enabled : true },
     sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
@@ -525,7 +530,10 @@ export function normalizeDraft(value: unknown): SceneDraft {
       steps: int(sampler.steps, 28, 1, 150), cfg: num(sampler.cfg, 5, 0, 30),
       name: str(sampler.name, base.sampler.name, 64) || base.sampler.name, scheduler: str(sampler.scheduler, base.sampler.scheduler, 64) || base.sampler.scheduler },
     coupling: { base: num(coupling.base, 0.3, 0, 1), region: num(coupling.region, 0.7, 0, 1) },
-    figures, cross_negatives: bool(raw.cross_negatives, false),
+    figures,
+    // Drafts saved before conflict_negatives: an explicit cross_negatives=false stays off (same rule as the API).
+    conflict_negatives: raw.conflict_negatives === undefined && raw.cross_negatives === false ? 'off'
+      : pick(raw.conflict_negatives, ['auto', 'off'] as const, 'auto'),
     repaint: { mode: pick(repaint.mode, ['t4', 'regional', 'off'] as const, 't4'), scale: num(repaint.scale, 1.5, 1, 2),
       passes: passes.length ? passes : base.repaint.passes, steps: int(repaint.steps, 20, 1, 150),
       regional_lora_scale: num(repaint.regional_lora_scale, 0.5, 0, 1),

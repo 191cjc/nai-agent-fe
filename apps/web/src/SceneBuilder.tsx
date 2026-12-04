@@ -7,7 +7,7 @@ import {
 import { webPath } from './api'
 import type { ComfyStore } from './comfy-store'
 import { ActiveRuns, ProvisionJobView } from './ComfyShared'
-import { CANVAS_PRESETS, DEFAULT_BASE_DENOISE, DEFAULT_UPSCALE_DENOISE, DEFAULT_UPSCALE_MODEL, JOINT_NAMES, MAX_FIGURES, NOVELAI_BASE_MODELS, UPSCALE_METHODS, canvasSize, defaultNovelAi, joinPrompt, splitActionTags, type DraftFigure, type SceneNovelAi } from './scene-geometry'
+import { CANVAS_PRESETS, CONFLICT_LIMIT, DEFAULT_BASE_DENOISE, DEFAULT_UPSCALE_DENOISE, DEFAULT_UPSCALE_MODEL, JOINT_NAMES, MAX_FIGURES, NOVELAI_BASE_MODELS, UPSCALE_METHODS, canvasSize, defaultNovelAi, joinPrompt, splitActionTags, type DraftFigure, type SceneNovelAi } from './scene-geometry'
 import type { SceneStore } from './scene-store'
 import { CharacterPresetManager, PosePresetDrawer, loraLabel } from './ScenePresets'
 import { SkeletonEditor, figureColor } from './SkeletonEditor'
@@ -216,8 +216,9 @@ const FigurePanel = observer(({ scene, figure, index, onCharacters }: { scene: S
     <label className="field comfy-text-field"><span>动作 / 构图（姿势预设带入）</span>
       <textarea rows={2} maxLength={2000} value={figure.action} placeholder="例：full body, standing, waving" onChange={event => { const value = event.target.value; scene.updateFigure(figure.id, item => { item.action = value }, 'action') }} /></label>
     <p className="subtle scene-final-prompt">最终提示词（触发词自动添加）：{joinPrompt(figure.prompt, figure.action)}</p>
-    <label className="field comfy-text-field"><span>额外负向（NegPiP 负权重）</span>
+    <label className="field comfy-text-field"><span>额外负向（只作用于本人物区域）</span>
       <textarea rows={2} maxLength={20000} value={figure.extra_negative} onChange={event => { const value = event.target.value; scene.updateFigure(figure.id, item => { item.extra_negative = value }, 'negative') }} /></label>
+    {scene.draft.figures.length > 1 && scene.draft.conflict_negatives === 'auto' && <ConflictNegatives scene={scene} index={index} />}
     <fieldset className="scene-radio"><legend>区域框</legend>
       <label><input type="radio" name={`region-${figure.id}`} checked={figure.region === null} onChange={() => scene.setRegionManual(figure.id, false)} /> 自动（随骨架）</label>
       <label><input type="radio" name={`region-${figure.id}`} checked={figure.region !== null} onChange={() => scene.setRegionManual(figure.id, true)} /> 手动</label>
@@ -228,6 +229,17 @@ const FigurePanel = observer(({ scene, figure, index, onCharacters }: { scene: S
         <input type="checkbox" checked={figure.joints[jointIndex] !== null} onChange={() => scene.toggleJoint(figure.id, jointIndex)} /><span>{name}</span></label>)}</div>
     </details>
   </section>
+})
+
+/** The automatic conflict negatives of one figure, straight from the server's compile preview. */
+const ConflictNegatives = observer(({ scene, index }: { scene: SceneStore; index: number }) => {
+  const tags = scene.compiled?.figure_negatives?.[index]
+  return <details className="scene-joints">
+    <summary>自动负面词{tags ? `（${tags.length}）` : ''}</summary>
+    {tags ? <p className="subtle scene-final-prompt">{tags.length ? tags.join(', ') : '没有与其他人物冲突的特征。'}</p>
+      : <p className="subtle">修改后需要刷新才能查看。</p>}
+    <button className="secondary" type="button" disabled={scene.acting} onClick={() => void scene.checkWorkflow()}>刷新</button>
+  </details>
 })
 
 // Connect and server -----------------------------------------------------------------------
@@ -404,7 +416,9 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
       <label className="field comfy-text-field"><span>负向提示词</span>
         <textarea rows={3} maxLength={20000} value={d.negative} onChange={event => { const value = event.target.value; set(draft => { draft.negative = value }, 'negative') }} /></label>
       {!base && <Check label="自动位置提示（如 white hair girl on left）" checked={d.position_hints} onChange={value => set(draft => { draft.position_hints = value })} />}
-      <Check label="交叉负向（其他人物的特征标签作为本人物的负权重）" checked={d.cross_negatives} onChange={value => set(draft => { draft.cross_negatives = value })} />
+      <Check label="冲突特征自动互斥（多人时，把其他人物与本人物冲突的特征加入本人物区域的负面词）" checked={d.conflict_negatives === 'auto'}
+        onChange={value => set(draft => { draft.conflict_negatives = value ? 'auto' : 'off' })} />
+      {d.conflict_negatives === 'auto' && <p className="subtle">按优先级挑词：发色、瞳色、发长、肤色不同时加重否定（1.3）；角、兽耳、尾巴、翅膀、印记、发型等对方独有的部件连同部件本身一起否定；服装配饰轻度否定（0.8）。人数、质量、画风、体型词不加；每人最多 {CONFLICT_LIMIT} 个，超出先减服装。各人物卡片里可查看。</p>}
     </section>
     <details className="scene-section" data-step="style">
       <summary>{base ? '采样' : 'ControlNet 与采样'}</summary>

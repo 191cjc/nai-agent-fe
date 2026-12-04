@@ -105,7 +105,9 @@ export interface ComfyCharacterPreset extends ComfyCharacterPresetInput { id: st
 export interface ComfyPoseFigure { joints: Joint[]; region: Region | null; action: string }
 export interface ComfyPosePresetInput { name: string; aspect_w: number; aspect_h: number; line_width: number | null; base_prompt: string; figures: ComfyPoseFigure[] }
 export interface ComfyPosePreset extends ComfyPosePresetInput { id: string; key: string | null; builtin: boolean; created_at: number; updated_at: number }
-export interface ComfySceneCompileResult { graph: Record<string, unknown>; pose_png_sha256: string | null; outputs: Record<string, ComfyImageRole>; loras: string[]; warnings: string[] }
+export interface ComfySceneCompileResult { graph: Record<string, unknown>; pose_png_sha256: string | null; outputs: Record<string, ComfyImageRole>; loras: string[]; warnings: string[]
+  /** Per figure: automatic conflict negatives as rendered into its region prompt. */
+  figure_negatives?: string[][] }
 export interface ComfyConnectResult {
   status: 'needs_confirmation' | 'provisioning'; server: ComfyServer; fingerprint: string | null; auto_trusted: boolean; job: ComfyProvisionJob | null
 }

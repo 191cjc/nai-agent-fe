@@ -29,6 +29,8 @@ from typing import Any, Literal
 from PIL import Image, ImageDraw
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .feature_conflicts import GROUP_TAG as _GROUP_TAG
+from .feature_conflicts import bare, conflict_tags
 from .loras import FILE_NAME as LORA_FILE_NAME
 
 QUALITY = "masterpiece, best quality, newest, absurdres, highres"
@@ -71,9 +73,6 @@ _HAIR = re.compile(
     r"^(?:(?:light|dark|very light|platinum|pale) )?"
     r"(?:white|black|brown|blonde|red|blue|green|pink|purple|silver|grey|gray|orange|aqua)"
     r" hair$"
-)
-_GROUP_TAG = re.compile(
-    r"^(?:\d+\+?(?:girl|boy|other)s?|multiple (?:girls|boys|others)|side-by-side|solo)$"
 )
 _POSITIONS = "{positions}"
 
@@ -425,7 +424,10 @@ class ComfyScene(BaseModel):
     sampler: ComfySceneSampler = Field(default_factory=ComfySceneSampler)
     coupling: ComfySceneCoupling = Field(default_factory=ComfySceneCoupling)
     figures: list[ComfySceneFigure] = Field(default_factory=list, max_length=MAX_FIGURES)
-    cross_negatives: bool = False
+    # auto = each figure's region negates the other figures' conflicting features when
+    # there are two or more figures (see feature_conflicts).
+    conflict_negatives: Literal["auto", "off"] = "auto"
+    cross_negatives: bool | None = None  # deprecated; read only for scenes without the above
     repaint: ComfySceneRepaint = Field(default_factory=ComfySceneRepaint)
     base: ComfySceneBase | None = None  # set = repaint this NovelAI image instead of drawing
     face_detail: ComfySceneFaceDetail = Field(default_factory=ComfySceneFaceDetail)
@@ -441,6 +443,16 @@ class ComfyScene(BaseModel):
     @classmethod
     def check_text(cls, value: str) -> str:
         return _clean_text(value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_cross_negatives(cls, data: Any) -> Any:
+        # Scenes saved before conflict_negatives: an explicit cross_negatives=false stays
+        # off so frozen runs replay as they were; true or missing becomes auto.
+        if isinstance(data, dict) and "conflict_negatives" not in data \
+                and data.get("cross_negatives") is False:
+            data = {**data, "conflict_negatives": "off"}
+        return data
 
 
 @dataclass(frozen=True)
@@ -510,17 +522,26 @@ def _join(*parts: str) -> str:
 _WEIGHTED = re.compile(r"^\((.+):\s*([+-]?\d+(?:\.\d+)?)\s*\)$", re.S)
 
 
-def _negative_tag(tag: str) -> str:
+def _negative_tag(tag: str, weight: float = 1.0) -> str:
+    """NegPiP form of a negative tag: ``(tag:-weight)``."""
     tag = tag.strip()
     weighted = _WEIGHTED.match(tag)
     if weighted:
         if float(weighted.group(2)) < 0:
             return tag  # already a negative weight chosen by the author
         # A positively weighted feature (e.g. "(center part:1.4)") must be negated, not kept.
-        return f"({weighted.group(1).strip()}:-1.0)"
+        return f"({weighted.group(1).strip()}:-{weight})"
     if tag.startswith("(") and tag.endswith(")"):
-        return f"({tag[1:-1].strip()}:-1.0)"  # bare emphasis "(tag)"
-    return f"({tag}:-1.0)"
+        return f"({tag[1:-1].strip()}:-{weight})"  # bare emphasis "(tag)"
+    return f"({tag}:-{weight})"
+
+
+def _plain_negative(tag: str, weight: float = 1.0) -> str:
+    """Negative-prompt form: weight 1.0 or an author-weighted tag as is, else ``(tag:w)``."""
+    tag = tag.strip()
+    if weight == 1.0 or _WEIGHTED.match(tag):
+        return tag
+    return f"({tag}:{weight})"
 
 
 def _dedupe(tags: list[str], exclude: set[str]) -> list[str]:
@@ -534,26 +555,76 @@ def _dedupe(tags: list[str], exclude: set[str]) -> list[str]:
     return result
 
 
-def figure_negatives(scene: ComfyScene, presets: dict[str, CharacterPreset],
-                     index: int) -> list[str]:
-    """Negative tags for one figure: preset negatives, extra negatives, cross-negatives.
+def _figure_preset(figure: ComfySceneFigure,
+                   presets: dict[str, CharacterPreset]) -> CharacterPreset | None:
+    return presets.get(str(figure.character_preset)) if figure.character_preset else None
 
-    Cross-negatives are other figures' preset feature tags minus this figure's own tags,
-    so tags shared by both characters (e.g. ``very long hair``) are never negated.
+
+def _own_tags(figure: ComfySceneFigure, preset: CharacterPreset | None) -> list[str]:
+    return split_tags(figure.prompt) + (split_tags(preset.positive) if preset else [])
+
+
+def _conflicts(scene: ComfyScene, presets: dict[str, CharacterPreset], index: int,
+               exclude: set[str]) -> list[tuple[str, float]]:
+    """Automatic conflict negatives of one figure (empty when off or with one figure).
+
+    Own features are the figure prompt plus its preset positive; the other figures
+    contribute their preset positive only (figures without a preset contribute nothing).
+    """
+    if scene.conflict_negatives != "auto" or len(scene.figures) < 2:
+        return []
+    figure = scene.figures[index]
+    others = []
+    for other_index, other in enumerate(scene.figures):
+        other_preset = _figure_preset(other, presets) if other_index != index else None
+        if other_preset is not None:
+            others.append(split_tags(other_preset.positive))
+    if not others:
+        return []
+    skip = {_norm(tag) for tag in split_tags(scene.quality) + split_tags(scene.style.trigger)}
+    for item in presets.values():
+        skip.update(_norm(tag) for tag in split_tags(item.trigger))
+    own = _own_tags(figure, _figure_preset(figure, presets))
+    return conflict_tags(own, others, skip=skip, exclude=exclude)
+
+
+def _negative_parts(scene: ComfyScene, presets: dict[str, CharacterPreset], index: int
+                    ) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
+    """(manual, automatic) negative (tag, weight) pairs of one figure.
+
+    Manual: preset negatives then extra negatives as written, minus the figure's own tags
+    (so tags shared by both characters, e.g. ``very long hair``, are never negated).
+    Automatic: conflict negatives not already among the manual ones.
     """
     figure = scene.figures[index]
-    preset = presets.get(str(figure.character_preset)) if figure.character_preset else None
-    own_tags = split_tags(figure.prompt) + (split_tags(preset.positive) if preset else [])
-    own = {_norm(tag) for tag in own_tags}
+    preset = _figure_preset(figure, presets)
+    own = {_norm(tag) for tag in _own_tags(figure, preset)}
     tags = (split_tags(preset.negative) if preset else []) + split_tags(figure.extra_negative)
-    if scene.cross_negatives:
-        for other_index, other in enumerate(scene.figures):
-            if other_index == index or other.character_preset is None:
-                continue
-            other_preset = presets.get(str(other.character_preset))
-            if other_preset is not None:
-                tags.extend(split_tags(other_preset.positive))
-    return _dedupe(tags, own)
+    manual = _dedupe(tags, own)
+    exclude = {_norm(bare(tag)[0]) for tag in manual}
+    return [(tag, 1.0) for tag in manual], _conflicts(scene, presets, index, exclude)
+
+
+def figure_negatives(scene: ComfyScene, presets: dict[str, CharacterPreset],
+                     index: int) -> list[tuple[str, float]]:
+    """All negative (tag, weight) pairs of one figure: manual first, then automatic."""
+    manual, automatic = _negative_parts(scene, presets, index)
+    return manual + automatic
+
+
+def negpip_negatives(scene: ComfyScene, presets: dict[str, CharacterPreset],
+                     index: int) -> str:
+    return ", ".join(_negative_tag(tag, weight)
+                     for tag, weight in figure_negatives(scene, presets, index))
+
+
+def rendered_conflicts(scene: ComfyScene, presets: dict[str, CharacterPreset]
+                       ) -> list[list[str]]:
+    """Each figure's automatic conflict negatives as they appear in its region prompt."""
+    plain = scene.base is not None or scene.novelai is not None
+    render = _plain_negative if plain else _negative_tag
+    return [[render(tag, weight) for tag, weight in _negative_parts(scene, presets, index)[1]]
+            for index in range(len(scene.figures))]
 
 
 # Geometry ----------------------------------------------------------------------------------
@@ -696,8 +767,7 @@ def figure_text(scene: ComfyScene, presets: dict[str, CharacterPreset], index: i
     figure = scene.figures[index]
     preset = _preset_for(figure, presets)
     trigger = preset.trigger if preset and preset.lora_name else ""
-    negatives = ", ".join(_negative_tag(tag) for tag in figure_negatives(scene, presets, index))
-    return _join(trigger, scene.quality, figure.prompt, negatives)
+    return _join(trigger, scene.quality, figure.prompt, negpip_negatives(scene, presets, index))
 
 
 # Graph ---------------------------------------------------------------------------------------
@@ -775,7 +845,8 @@ def figure_detail_texts(scene: ComfyScene, presets: dict[str, CharacterPreset],
     trigger = preset.trigger if preset is not None and preset.lora_name else ""
     base = ", ".join(split_tags(scene.base_prompt.replace(_POSITIONS, "")))
     positive = _join(trigger, scene.style.trigger, scene.quality, figure.prompt, base)
-    negative = _join(scene.negative, *figure_negatives(scene, presets, index))
+    negative = _join(scene.negative, *(_plain_negative(tag, weight)
+                                       for tag, weight in figure_negatives(scene, presets, index)))
     return positive, negative
 
 
@@ -1164,7 +1235,7 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
         # Single figure: one merged prompt, no regional coupling.
         preset = resolved[0]
         trigger = preset.trigger if preset and preset.lora_name else ""
-        negatives = ", ".join(_negative_tag(tag) for tag in figure_negatives(scene, presets, 0))
+        negatives = negpip_negatives(scene, presets, 0)
         base = ", ".join(split_tags(scene.base_prompt.replace(_POSITIONS, "")))
         main_text = _join(trigger, scene.style.trigger, scene.quality, figures[0].prompt, base,
                           negatives)

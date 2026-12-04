@@ -336,3 +336,18 @@ test('edge-centre region handles move one edge only', () => {
   near(dragRegion(region, 'n', 0.3, -0.1), { x: 0.2, y: 0.1, w: 0.4, h: 0.5 })
   near(dragRegion(region, 's', 0.3, 0.1), { x: 0.2, y: 0.2, w: 0.4, h: 0.5 })
 })
+
+test('conflict negatives default to auto and legacy cross_negatives=false stays off', () => {
+  const draft = defaultDraft()
+  assert.equal(draft.conflict_negatives, 'auto')
+  assert.equal('cross_negatives' in toScene(draft), false)
+  const legacy: Record<string, unknown> = { ...toScene(draft) }
+  delete legacy.conflict_negatives
+  assert.equal(normalizeDraft({ ...legacy, cross_negatives: false }).conflict_negatives, 'off')
+  assert.equal(normalizeDraft({ ...legacy, cross_negatives: true }).conflict_negatives, 'auto')
+  assert.equal(normalizeDraft(legacy).conflict_negatives, 'auto')
+  assert.equal(normalizeDraft({ ...legacy, cross_negatives: false, conflict_negatives: 'auto' }).conflict_negatives, 'auto')
+  assert.equal(normalizeDraft({ ...legacy, conflict_negatives: 'bogus' }).conflict_negatives, 'auto')
+  const based = withBase({ ...draft, conflict_negatives: 'off' }, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 0 }, 1216, 832, [{ x: 0.3 }, { x: 0.7 }])
+  assert.equal(based.conflict_negatives, 'off')
+})
