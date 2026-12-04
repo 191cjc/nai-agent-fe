@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
-  JOINTS, LIMBS, applyPosePreset, dragJointPose, splitActionTags, autoRegion, canvasForAspect, defaultDraft, defaultHandDetail, featurePrompt, joinPrompt, stripAction, freeSlot, dragRegion, figureCenter,
+  JOINTS, LIMBS, applyPosePreset, baseImagePath, dragJointPose, splitActionTags, autoRegion, canvasForAspect, defaultDraft, defaultHandDetail, featurePrompt, joinPrompt, stripAction, freeSlot, dragRegion, figureCenter,
   limbColor, limbPolygon, lineWidthPx, mirrorFigure, normalizeDraft, pyRound, refitFigure, restoreJoint,
   rotateFigure, scaleFigure, standingJoints, toScene, translateFigure, withBase, type Joint, type Point, type Region, type SceneDraft,
 } from './scene-geometry.ts'
@@ -284,7 +284,7 @@ test('withBase sizes the canvas to the image and splits figures left to right', 
   assert.equal(based.figures[0].character_preset, 'preset-a')
   assert.ok(based.figures.every(figure => figure.joints.every(joint => joint === null)))
   assert.equal(based.sampler.name, 'euler')
-  assert.deepEqual(based.base, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1, denoise: 0.55, upscale: 1.5, upscale_denoise: 0.5, upscale_model: '4x-AnimeSharp.safetensors' })
+  assert.deepEqual(based.base, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1, upload_id: null, denoise: 0.55, upscale: 1.5, upscale_denoise: 0.5, upscale_model: '4x-AnimeSharp.safetensors' })
   const restored = normalizeDraft(JSON.parse(JSON.stringify(toScene(based))))
   assert.deepEqual(restored.base, based.base)
   assert.equal(normalizeDraft({ ...toScene(based), base: { generation_id: 'not-a-uuid' } }).base, null)
@@ -350,4 +350,25 @@ test('conflict negatives default to auto and legacy cross_negatives=false stays 
   assert.equal(normalizeDraft({ ...legacy, conflict_negatives: 'bogus' }).conflict_negatives, 'auto')
   const based = withBase({ ...draft, conflict_negatives: 'off' }, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 0 }, 1216, 832, [{ x: 0.3 }, { x: 0.7 }])
   assert.equal(based.conflict_negatives, 'off')
+})
+
+test('bases from an upload: withBase keeps figures, normalizeBase and image paths', () => {
+  const upload = '00000000-0000-4000-8000-0000000000bb'
+  const draft = { ...defaultDraft(), figures: [defaultDraft().figures[0], { ...defaultDraft().figures[0], id: 'f2', prompt: 'black hair' }] }
+  const based = withBase(draft, { upload_id: upload }, 1256, 840)
+  assert.deepEqual(based.base && [based.base.upload_id, based.base.generation_id, based.base.image_index], [upload, null, 0])
+  assert.equal(based.figures.length, 2)
+  assert.equal(based.figures[1].prompt, 'black hair')
+  assert.equal(baseImagePath(based.base!), `/api/comfy/base-uploads/${upload}/image`)
+  assert.equal(baseImagePath(based.base!, true), `/api/comfy/base-uploads/${upload}/thumbnail`)
+  const restored = normalizeDraft(JSON.parse(JSON.stringify(toScene(based))))
+  assert.deepEqual(restored.base, based.base)
+  // A NovelAI base keeps its old shape; both ids -> the upload wins; neither -> no base.
+  const nai = withBase(draft, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 2 }, 1216, 832, [])
+  assert.equal(nai.base?.upload_id, null)
+  assert.equal(baseImagePath(nai.base!), '/api/generation-results/00000000-0000-4000-8000-0000000000aa/images/2')
+  assert.equal(normalizeDraft({ ...toScene(nai), base: { ...nai.base, upload_id: upload } }).base?.generation_id, null)
+  assert.equal(normalizeDraft({ ...toScene(nai), base: { upload_id: 'x' } }).base, null)
+  const legacy = normalizeDraft({ ...toScene(nai), base: { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1 } })
+  assert.deepEqual(legacy.base && [legacy.base.upload_id, legacy.base.image_index], [null, 1])
 })

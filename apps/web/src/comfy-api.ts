@@ -105,6 +105,8 @@ export interface ComfyCharacterPreset extends ComfyCharacterPresetInput { id: st
 export interface ComfyPoseFigure { joints: Joint[]; region: Region | null; action: string }
 export interface ComfyPosePresetInput { name: string; aspect_w: number; aspect_h: number; line_width: number | null; base_prompt: string; figures: ComfyPoseFigure[] }
 export interface ComfyPosePreset extends ComfyPosePresetInput { id: string; key: string | null; builtin: boolean; created_at: number; updated_at: number }
+/** An owner-uploaded repaint base (stored scaled to about one megapixel). */
+export interface ComfyBaseUpload { id: string; width: number; height: number; source_width: number; source_height: number; byte_size: number; created_at: number }
 export interface ComfySceneCompileResult { graph: Record<string, unknown>; pose_png_sha256: string | null; outputs: Record<string, ComfyImageRole>; loras: string[]; warnings: string[]
   /** Per figure: automatic conflict negatives as rendered into its region prompt. */
   figure_negatives?: string[][] }
@@ -208,6 +210,12 @@ export class ComfyApi {
   deletePosePreset(id: string) { return this.api.comfy<void>(`/api/comfy/pose-presets/${id}`, { method: 'DELETE' }) }
   sceneDraft() { return this.api.comfy<ComfySceneDraft>('/api/comfy/scene-draft') }
   saveSceneDraft(body: ComfySceneDraftSave, keepalive = false) { return this.api.comfySaveSceneDraft<ComfySceneDraft>(body, keepalive) }
+  baseUploads() { return this.api.comfy<{ items: ComfyBaseUpload[] }>('/api/comfy/base-uploads').then(page => page.items) }
+  /** Raw picture body; the server scales it to about one megapixel. */
+  uploadBase(file: Blob) {
+    return this.api.comfy<ComfyBaseUpload>('/api/comfy/base-uploads', { method: 'POST', body: file, headers: { 'Content-Type': file.type } })
+  }
+  deleteBaseUpload(id: string) { return this.api.comfy<void>(`/api/comfy/base-uploads/${id}`, { method: 'DELETE' }) }
   compileScene(scene: Scene) { return this.api.comfy<ComfySceneCompileResult>('/api/comfy/scenes/compile', json({ scene })) }
   poseImage(scene: Scene) { return this.api.comfyPoseImage(scene) }
   createSceneRun(body: { id: string; server_id: string; name: string | null; scene: Scene }) {

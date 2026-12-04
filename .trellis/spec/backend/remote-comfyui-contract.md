@@ -234,6 +234,28 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   (≥ 0.5, or its trigger present). `withBase`: canvas = image size, figures sorted by x,
   regions = `midpointRegions` (split halfway between neighbouring centres, no overlap),
   joints cleared, conflict negatives kept as set, face detail switched on the first time.
+- Uploaded bases (2026-12-04): `ComfySceneBase` has exactly one source, `generation_id`
+  (+ `image_index`) or `upload_id` (`comfy_base_uploads`); both or neither → 422. Old JSON
+  (generation_id only) is unchanged. `comfy/base_uploads.py`: `POST /api/comfy/base-uploads`
+  (raw `image/png|jpeg|webp` body, ≤ 20 MiB streamed; 415/413/422
+  `comfy_base_upload_invalid|_aspect`, 409 `comfy_base_upload_limit` at 1000, 503
+  `result_storage_unavailable`) → `{id, width, height, source_width, source_height,
+  byte_size, created_at}`; `GET` list (newest 100), `GET {id}/image` (PNG) and
+  `{id}/thumbnail` (WebP), `DELETE {id}`; all owner-scoped (other owners → 404).
+  Normalisation once at upload: EXIF transpose, transparency on white, aspect ≤ 4:1, source
+  edge ≤ 8192, scaled (LANCZOS cover + centre crop) to about 1024² pixels with sides that
+  are multiples of 8 in 256..4096; pictures already at 0.85–1.15 MP with sides multiple of
+  8 (NovelAI sizes) stay pixel-identical; fresh RGB PNG without metadata. Same picture →
+  same row (UNIQUE user_id + sha256 of the stored PNG). Files `<state>/comfy-base-uploads/
+  <id>/base.png` + `.base.png.thumb.webp` via `ComfyImageStore` (0700/0600, atomic, disk
+  reserve); schema 26 holds metadata only. `RunService(uploads=...)` reads the upload for
+  `_base_image`; a run copies it to `.base.png`, so deleting an upload never touches
+  started runs, but new runs on it get `comfy_scene_base_unavailable`. Uploads are operator
+  content: never view or decode them; tests use synthetic pictures. Web: 「上传图片重绘」
+  in the 底图 step (file picker + 最近上传 grid, pick / delete); `SceneStore.uploadBase` →
+  `useUploadedBase` = `withBase(draft, {upload_id}, w, h)` keeping the current figures
+  (count ≥ 1, equal strips), clearing `novelai`; `baseImagePath(base, thumbnail)` serves
+  both sources (builder thumbnail, canvas background).
 - Figure regions of NovelAI-base scenes are always the manual boxes / brush masks as sent.
   The `regions` = `faces` split (face detection over SSH before the run, `face_regions`)
   was removed on 2026-12-02 (operator request: always manual regions); `ComfySceneBase` /

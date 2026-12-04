@@ -528,3 +528,36 @@ test('brush strokes paint the selected figure and take the cells from others', a
   store.clearMask(a)
   assert.equal(store.draft.figures[0].mask, null)
 })
+
+test('an uploaded picture becomes the base: stored size, figures kept, list and delete', async () => {
+  const upload = { id: '00000000-0000-4000-8000-0000000000bb', width: 1256, height: 840, source_width: 3000, source_height: 2000, byte_size: 9, created_at: 1 }
+  const old = { ...upload, id: '00000000-0000-4000-8000-0000000000cc', width: 1024, height: 1024, source_width: 1024, source_height: 1024 }
+  const fake = fakeClient({
+    uploadBase: () => Promise.resolve(upload),
+    baseUploads: () => Promise.resolve([old]),
+    deleteBaseUpload: () => Promise.resolve(undefined),
+  })
+  const { store } = makeStore({ client: fake.client })
+  store.addFigure()
+  store.updateFigure(store.draft.figures[0].id, figure => { figure.prompt = 'white hair' })
+  store.update(draft => { draft.novelai = { ...defaultNovelAi() } })
+  await store.loadBaseUploads()
+  assert.deepEqual(store.baseUploads.map(item => item.id), [old.id])
+  await store.uploadBase(new Blob(['x'], { type: 'image/png' }))
+  assert.deepEqual(store.baseUploads.map(item => item.id), [upload.id, old.id])
+  const base = store.draft.base!
+  assert.equal(base.upload_id, upload.id)
+  assert.equal(base.generation_id, null)
+  assert.equal(store.draft.novelai, null)
+  assert.deepEqual([store.draft.canvas.w, store.draft.canvas.h], [1256, 840])
+  assert.equal(store.draft.figures.length, 2)
+  assert.equal(store.draft.figures[0].prompt, 'white hair')
+  assert.deepEqual(store.draft.figures.map(figure => figure.region?.x), [0, 0.5])
+  assert.match(store.notice, /3000×2000/)
+  store.undo()
+  assert.equal(store.draft.base, null)
+  store.redo()
+  await store.deleteBaseUpload(upload.id)
+  assert.deepEqual(store.baseUploads.map(item => item.id), [old.id])
+  assert.match(store.notice, /已删除/)
+})

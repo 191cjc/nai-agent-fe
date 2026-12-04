@@ -599,7 +599,7 @@ class RunStore:
 class RunService:
     def __init__(self, database: Database, store: RunStore, servers: ServerStore,
                  connector: RemoteConnector, images: ComfyImageStore, *, characters=None,
-                 base_reader=None,
+                 base_reader=None, uploads=None,
                  poll_interval: float = 2, tick: float = 1, item_timeout: float = 1800,
                  backoff: tuple[float, float] = (15, 120), missing_checks: int = 3):
         self._database = database
@@ -610,6 +610,7 @@ class RunService:
         self.characters = characters
         # (user_id, generation_id, image_index) -> stored NovelAI PNG bytes or None
         self._base_reader = base_reader
+        self._uploads = uploads  # BaseUploadStore: owner-uploaded bases
         self._poll = poll_interval
         self._tick = tick
         self._item_timeout = item_timeout
@@ -676,11 +677,15 @@ class RunService:
         return await asyncio.to_thread(self.store.get, user_id, run_id)
 
     def _base_image(self, user_id: str, scene: ComfyScene) -> tuple[bytes, str] | None:
-        """Metadata-free copy of the owner's NovelAI base image; checks it fits the canvas."""
+        """Metadata-free copy of the owner's base image; checks it fits the canvas."""
         if scene.base is None:
             return None
-        data = self._base_reader(user_id, str(scene.base.generation_id),
-                                 scene.base.image_index) if self._base_reader else None
+        if scene.base.upload_id is not None:
+            data = self._uploads.read(user_id, str(scene.base.upload_id)) \
+                if self._uploads else None
+        else:
+            data = self._base_reader(user_id, str(scene.base.generation_id),
+                                     scene.base.image_index) if self._base_reader else None
         if data is None:
             raise ComfyFailure(404, "comfy_scene_base_unavailable",
                                "The base image is unavailable")

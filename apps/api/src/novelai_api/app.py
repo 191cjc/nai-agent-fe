@@ -30,6 +30,7 @@ from .auth import current_user, issue_session, revoke_session
 from .character_workflows import WorkflowFailure, WorkflowService, WorkflowStore
 from .codex_advice import CodexAdviceRunner
 from .comfy.auto_base import AutoBaseService
+from .comfy.base_uploads import UPLOAD_DIRECTORY, BaseUploadStore
 from .comfy.connect import ConnectService
 from .comfy.drafts import SceneDraftStore
 from .comfy.images import IMAGE_DIRECTORY, ComfyImageStore
@@ -257,10 +258,11 @@ def create_app(
         image = manager.cache.image(job_id, user_id, index)
         return image.data if image is not None else None
 
+    comfy_uploads = BaseUploadStore(database, database.path.parent / UPLOAD_DIRECTORY)
     comfy_runs = RunService(
         database, RunStore(database, comfy_servers.store, comfy_templates), comfy_servers.store,
         comfy_connector, ComfyImageStore(database.path.parent / IMAGE_DIRECTORY),
-        characters=comfy_characters, base_reader=read_owner_image,
+        characters=comfy_characters, base_reader=read_owner_image, uploads=comfy_uploads,
     )
     comfy_connect = ConnectService(comfy_servers, comfy_keys, comfy_provisioning,
                                    comfy_characters, comfy_loras)
@@ -1786,7 +1788,8 @@ def create_app(
                           error_model=ApiError, thumbnails=thumbnails,
                           characters=comfy_characters, poses=comfy_poses, connect=comfy_connect,
                           drafts=comfy_drafts, training=comfy_training,
-                          styles=StylePresetStore(database), autos=comfy_autos)
+                          styles=StylePresetStore(database), autos=comfy_autos,
+                          uploads=comfy_uploads)
     return app
 
 

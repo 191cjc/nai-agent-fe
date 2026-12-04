@@ -1,7 +1,7 @@
 import { makeAutoObservable, reaction, runInAction } from 'mobx'
 import type {
   ComfyApi, ComfyCharacterPreset, ComfyCharacterPresetInput, ComfyPosePreset, ComfyPosePresetInput, ComfyRunDetail,
-  ComfySceneAuto, ComfySceneCompileResult, ComfySceneDraft,
+  ComfyBaseUpload, ComfySceneAuto, ComfySceneCompileResult, ComfySceneDraft,
 } from './comfy-api'
 import {
   MAX_FIGURES, applyPosePreset, dragJointPose, splitActionTags, type JointDragMode, autoRegion, defaultDraft, featurePrompt, dragRegion, freeSlot, mirrorFigure, newFigure,
@@ -14,7 +14,7 @@ import type { GenerationView } from './api'
 
 export type SceneClient = Pick<ComfyApi, 'characterPresets' | 'createCharacterPreset' | 'updateCharacterPreset' | 'deleteCharacterPreset'
   | 'posePresets' | 'createPosePreset' | 'updatePosePreset' | 'deletePosePreset' | 'compileScene' | 'poseImage' | 'createSceneRun'
-  | 'sceneDraft' | 'saveSceneDraft'> & Partial<Pick<ComfyApi, 'createSceneAuto' | 'sceneAutos' | 'run'>>
+  | 'sceneDraft' | 'saveSceneDraft'> & Partial<Pick<ComfyApi, 'createSceneAuto' | 'sceneAutos' | 'run' | 'baseUploads' | 'uploadBase' | 'deleteBaseUpload'>>
 export type DraftStorage = Pick<Storage, 'getItem' | 'removeItem'>
 export type DraftSyncStatus = 'loading' | 'load_error' | 'conflict' | 'saving' | 'error' | 'unsaved' | 'saved'
 export type RegionHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w'
@@ -73,6 +73,8 @@ export class SceneStore {
   error = ''
   notice = ''
   compiled: ComfySceneCompileResult | null = null
+  /** Recently uploaded repaint bases (newest first); loaded on demand. */
+  baseUploads: ComfyBaseUpload[] = []
   past: string[] = []
   future: string[] = []
   // Server draft sync
@@ -626,6 +628,46 @@ export class SceneStore {
     const missing = characters.map((item, index) => item.preset ? null : index + 1).filter(item => item !== null)
     this.notice = `已载入 NovelAI 底图和原提示词，重绘区域按人物位置自动划分。${missing.length
       ? `人物 ${missing.join('、')} 没有匹配到角色预设，请手动选择。` : '每个人物都已自动匹配角色预设，确认后点「开始作图」。'}`
+  }
+
+  async loadBaseUploads(): Promise<void> {
+    const list = this.options.client.baseUploads
+    if (!list) return
+    const items = await this.guarded(() => list.call(this.options.client))
+    if (items) runInAction(() => { this.baseUploads = items })
+  }
+
+  /** Upload a picture (scaled to about one megapixel by the server) and repaint it. */
+  async uploadBase(file: Blob): Promise<void> {
+    const upload = this.options.client.uploadBase
+    if (!upload) return
+    const item = await this.guarded(() => upload.call(this.options.client, file))
+    if (item) runInAction(() => {
+      this.baseUploads = [item, ...this.baseUploads.filter(other => other.id !== item.id)]
+      this.useUploadedBase(item)
+    })
+  }
+
+  /** Repaint an uploaded picture: canvas = its stored size; the current figures are kept. */
+  useUploadedBase(item: ComfyBaseUpload): void {
+    // An uploaded base replaces any full-auto NovelAI base setting.
+    const draft = { ...withBase(this.draft, { upload_id: item.id }, item.width, item.height), novelai: null }
+    this.checkpoint()
+    this.replace(draft)
+    this.selectedId = draft.figures[0]?.id ?? null
+    const scaled = item.source_width !== item.width || item.source_height !== item.height
+    this.notice = `已载入上传的底图${scaled ? `（原图 ${item.source_width}×${item.source_height}，已缩放为 ${item.width}×${item.height}）` : ''}。`
+      + '上传的图没有提示词：请为每个人物选择角色、填写特征，并调整区域框或用画笔涂出范围。'
+  }
+
+  async deleteBaseUpload(id: string): Promise<void> {
+    const remove = this.options.client.deleteBaseUpload
+    if (!remove) return
+    const done = await this.guarded(async () => { await remove.call(this.options.client, id); return true })
+    if (done) runInAction(() => {
+      this.baseUploads = this.baseUploads.filter(item => item.id !== id)
+      if (this.draft.base?.upload_id === id) this.notice = '当前使用的底图已删除，作图前请重新上传或换一张底图。'
+    })
   }
 
   /** Back to drawing from the skeleton: standing poses spread across the canvas. */

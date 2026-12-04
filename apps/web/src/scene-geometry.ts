@@ -19,8 +19,17 @@ export interface SceneFigure {
 }
 
 export type RepaintMode = 't4' | 'regional' | 'off'
-/** A stored NovelAI result repainted with character LoRAs instead of drawing from the skeleton. */
-export interface SceneBase { generation_id: string; image_index: number; denoise: number; upscale: number; upscale_denoise: number; upscale_model: string }
+/**
+ * The picture repainted with character LoRAs instead of drawing from the skeleton: a stored NovelAI result
+ * (generation_id + image_index) or an owner-uploaded picture (upload_id); exactly one is set.
+ */
+export interface SceneBase { generation_id: string | null; image_index: number; upload_id: string | null; denoise: number; upscale: number; upscale_denoise: number; upscale_model: string }
+export type BaseSource = { generation_id: string; image_index: number } | { upload_id: string }
+/** Same-origin API path of the base picture (or its thumbnail). */
+export function baseImagePath(base: Pick<SceneBase, 'generation_id' | 'image_index' | 'upload_id'>, thumbnail = false): string {
+  if (base.upload_id) return `/api/comfy/base-uploads/${base.upload_id}/${thumbnail ? 'thumbnail' : 'image'}`
+  return `/api/generation-results/${base.generation_id}/images/${base.image_index}${thumbnail ? '/thumbnail' : ''}`
+}
 export const DEFAULT_BASE_DENOISE = 0.55
 export const DEFAULT_UPSCALE_DENOISE = 0.5
 /** Upscale pass: model 4x then scale down (sharper lines); '' = plain interpolation. */
@@ -403,10 +412,12 @@ export interface BaseFigureSource { x: number; prompt?: string; preset?: string 
  * character centres, joints cleared. Characters with a prompt bring it and their matched
  * preset; otherwise presets/prompts already chosen are kept by position.
  */
-export function withBase(draft: SceneDraft, base: Pick<SceneBase, 'generation_id' | 'image_index'>, w: number, h: number,
-  characters: BaseFigureSource[], basePrompt?: string): SceneDraft {
+export function withBase(draft: SceneDraft, base: BaseSource, w: number, h: number,
+  characters: BaseFigureSource[] = [], basePrompt?: string): SceneDraft {
   const sources = characters.slice(0, MAX_FIGURES)
-  const count = Math.max(1, sources.length)
+  // An uploaded picture brings no figures: keep the draft's figures (at least one).
+  const uploaded = 'upload_id' in base
+  const count = uploaded && !sources.length ? Math.max(1, draft.figures.length) : Math.max(1, sources.length)
   const regions = sources.length > 1 ? midpointRegions(sources.map(item => item.x)) : stripRegions(count)
   const figures = Array.from({ length: count }, (_value, index) => {
     const previous = draft.figures[index]
@@ -423,7 +434,8 @@ export function withBase(draft: SceneDraft, base: Pick<SceneBase, 'generation_id
     // Multi-figure NovelAI bases have small faces; detailing them was the verified fix (11-28).
     face_detail: { ...draft.face_detail, enabled: draft.base ? draft.face_detail.enabled : true },
     sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
-    base: { generation_id: base.generation_id, image_index: base.image_index, denoise: draft.base?.denoise ?? DEFAULT_BASE_DENOISE,
+    base: { generation_id: uploaded ? null : base.generation_id, image_index: uploaded ? 0 : base.image_index,
+      upload_id: uploaded ? base.upload_id : null, denoise: draft.base?.denoise ?? DEFAULT_BASE_DENOISE,
       upscale: draft.base?.upscale ?? 1.5, upscale_denoise: draft.base?.upscale_denoise ?? DEFAULT_UPSCALE_DENOISE,
       upscale_model: draft.base?.upscale_model ?? DEFAULT_UPSCALE_MODEL },
   }
@@ -460,8 +472,10 @@ const upscaleModel = (value: unknown) =>
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 function normalizeBase(value: unknown): SceneBase | null {
   const raw = obj(value)
-  if (typeof raw.generation_id !== 'string' || !UUID.test(raw.generation_id)) return null
-  return { generation_id: raw.generation_id.toLowerCase(), image_index: int(raw.image_index, 0, 0, 7), denoise: num(raw.denoise, DEFAULT_BASE_DENOISE, 0.05, 1),
+  const id = (key: string) => typeof raw[key] === 'string' && UUID.test(raw[key] as string) ? (raw[key] as string).toLowerCase() : null
+  const upload = id('upload_id'), generation = upload ? null : id('generation_id')
+  if (!upload && !generation) return null
+  return { generation_id: generation, image_index: upload ? 0 : int(raw.image_index, 0, 0, 7), upload_id: upload, denoise: num(raw.denoise, DEFAULT_BASE_DENOISE, 0.05, 1),
     upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, DEFAULT_UPSCALE_DENOISE, 0.05, 1), upscale_model: upscaleModel(raw.upscale_model) }
 }
 

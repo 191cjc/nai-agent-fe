@@ -296,11 +296,12 @@ def _drop_legacy_regions(data: Any) -> Any:
 
 
 class ComfySceneBase(BaseModel):
-    """A stored NovelAI result used as the img2img base (the NovelAI-base workflow)."""
+    """The img2img base: a stored NovelAI result or an owner-uploaded picture (exactly one)."""
 
     model_config = ConfigDict(extra="forbid")
-    generation_id: uuid.UUID
+    generation_id: uuid.UUID | None = None
     image_index: int = Field(0, ge=0, le=7)
+    upload_id: uuid.UUID | None = None  # comfy_base_uploads
     denoise: float = Field(0.55, ge=0.05, le=1)
     # 1 = no second pass; otherwise upscale by this factor and repaint at upscale_denoise
     upscale: float = Field(1.5, ge=1, le=2)
@@ -317,6 +318,12 @@ class ComfySceneBase(BaseModel):
     @classmethod
     def check_upscale_model(cls, value: str) -> str:
         return _upscale_model(value)
+
+    @model_validator(mode="after")
+    def _one_source(self) -> ComfySceneBase:
+        if (self.generation_id is None) == (self.upload_id is None):
+            raise ValueError("The base needs either a NovelAI result or an uploaded picture")
+        return self
 
 
 NOVELAI_BASE_MODELS = ("nai-diffusion-5-full", "nai-diffusion-5-curated",

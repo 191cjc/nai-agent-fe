@@ -1,13 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { observer } from 'mobx-react-lite'
 import { useIsMobile } from './mobile'
 import {
-  Copy, FlipHorizontal2, Image as ImageIcon, Link2, Play, Plus, Redo2, RotateCcw, RotateCw, Trash2, Undo2, Users, X, ZoomIn, ZoomOut,
+  Copy, FlipHorizontal2, Image as ImageIcon, ImageUp, Link2, Play, Plus, Redo2, RotateCcw, RotateCw, Trash2, Undo2, Users, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { webPath } from './api'
 import type { ComfyStore } from './comfy-store'
 import { ActiveRuns, ProvisionJobView } from './ComfyShared'
-import { CANVAS_PRESETS, CONFLICT_LIMIT, DEFAULT_BASE_DENOISE, DEFAULT_UPSCALE_DENOISE, DEFAULT_UPSCALE_MODEL, JOINT_NAMES, MAX_FIGURES, NOVELAI_BASE_MODELS, UPSCALE_METHODS, canvasSize, defaultNovelAi, joinPrompt, splitActionTags, type DraftFigure, type SceneNovelAi } from './scene-geometry'
+import { CANVAS_PRESETS, CONFLICT_LIMIT, DEFAULT_BASE_DENOISE, DEFAULT_UPSCALE_DENOISE, DEFAULT_UPSCALE_MODEL, JOINT_NAMES, MAX_FIGURES, NOVELAI_BASE_MODELS, UPSCALE_METHODS, baseImagePath, canvasSize, defaultNovelAi, joinPrompt, splitActionTags, type DraftFigure, type SceneNovelAi } from './scene-geometry'
 import type { SceneStore } from './scene-store'
 import { CharacterPresetManager, PosePresetDrawer, loraLabel } from './ScenePresets'
 import { SkeletonEditor, figureColor } from './SkeletonEditor'
@@ -77,7 +77,7 @@ export const SceneTab = observer(({ store }: { store: ComfyStore }) => {
       {drawer === 'poses' && <PosePresetDrawer scene={scene} onClose={() => setDrawer(null)} />}
       {drawer === 'characters' && <CharacterPresetManager scene={scene} loras={store.loras} onClose={() => setDrawer(null)} />}
       <SkeletonEditor scene={scene} />
-      {scene.draft.base ? <p className="subtle">底图模式：背景是 NovelAI 原图（骨架已淡化）。用画布上方的「画笔」选中人物后直接涂出他的范围（涂抹时方框会隐藏）；或选中人物，在左侧「区域框」选「手动」，拖动框或四角对准这个人，区域之间尽量不要重叠。</p> : <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物。「关节联动」开启时拖鼻子会带着双眼双耳一起移动，拖脖子带动整个头，拖肩/肘带动手臂，拖髋/膝带动腿；按住 Alt 只动单个关节，按住 Shift 绕上级关节转动（如歪头、抬手）。选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>}
+      {scene.draft.base ? <p className="subtle">底图模式：背景是底图（骨架已淡化）。用画布上方的「画笔」选中人物后直接涂出他的范围（涂抹时方框会隐藏）；或选中人物，在左侧「区域框」选「手动」，拖动框或四角对准这个人，区域之间尽量不要重叠。</p> : <p className="subtle">拖动彩色关节调整姿势，拖动肢体移动整个人物。「关节联动」开启时拖鼻子会带着双眼双耳一起移动，拖脖子带动整个头，拖肩/肘带动手臂，拖髋/膝带动腿；按住 Alt 只动单个关节，按住 Shift 绕上级关节转动（如歪头、抬手）。选中人物后可缩放、旋转、镜像，并在左侧隐藏被遮挡的关节或改为手动区域框（拖动框或四角）。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>}
       {!scene.draft.base && <PosePreview scene={scene} />}
     </div>
     <aside className="scene-column scene-right" aria-label="服务器与设置">
@@ -231,6 +231,35 @@ const FigurePanel = observer(({ scene, figure, index, onCharacters }: { scene: S
   </section>
 })
 
+/** Upload a picture as the repaint base, or pick a recent upload. */
+const BaseUploads = observer(({ scene }: { scene: SceneStore }) => {
+  const input = useRef<HTMLInputElement>(null)
+  const [listed, setListed] = useState(false)
+  return <section className="scene-section scene-base-uploads" data-step="base" aria-label="上传图片重绘">
+    <h3>上传图片重绘</h3>
+    <input ref={input} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={event => {
+      const file = event.target.files?.[0]
+      event.target.value = ''
+      if (file) void scene.uploadBase(file)
+    }} />
+    <button className="secondary" type="button" disabled={scene.acting} onClick={() => input.current?.click()}><ImageUp size={14} aria-hidden="true" /> 选择图片上传</button>
+    <p className="subtle">PNG / JPEG / WebP，最大 20 MB。服务器按原比例缩放到约 100 万像素（如 1216×832），宽高比不能超过 4:1。上传后保留当前人物，区域先从左到右等分。</p>
+    <details onToggle={event => { if (event.currentTarget.open && !listed) { setListed(true); void scene.loadBaseUploads() } }}>
+      <summary>最近上传{listed ? `（${scene.baseUploads.length}）` : ''}</summary>
+      {scene.baseUploads.length > 0 && <div className="scene-upload-grid">{scene.baseUploads.map(item => <figure key={item.id}>
+        <button type="button" className="scene-upload-pick" title="用这张图重绘" disabled={scene.acting} onClick={() => scene.useUploadedBase(item)}>
+          <img src={webPath(baseImagePath({ upload_id: item.id, generation_id: null, image_index: 0 }, true))} alt={`上传的图片 ${item.width}×${item.height}`} loading="lazy" />
+        </button>
+        <figcaption>{item.width}×{item.height}
+          <button className="icon-button danger" type="button" aria-label={`删除上传的图片 ${item.width}×${item.height}`} title="删除" disabled={scene.acting}
+            onClick={() => { if (window.confirm('删除这张上传的图片？已开始的作图任务不受影响，但用它的旧任务不能再重新作图。')) void scene.deleteBaseUpload(item.id) }}>
+            <Trash2 size={14} aria-hidden="true" /></button></figcaption>
+      </figure>)}</div>}
+      {listed && !scene.acting && !scene.baseUploads.length && <p className="subtle">还没有上传过图片。</p>}
+    </details>
+  </section>
+})
+
 /** The automatic conflict negatives of one figure, straight from the server's compile preview. */
 const ConflictNegatives = observer(({ scene, index }: { scene: SceneStore; index: number }) => {
   const tags = scene.compiled?.figure_negatives?.[index]
@@ -353,10 +382,12 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
   const repaint = d.repaint
   const base = d.base
   return <>
-    {base && <section className="scene-section scene-base" data-step="base" aria-label="NovelAI 底图">
-      <h3>NovelAI 底图</h3>
-      <img src={webPath(`/api/generation-results/${base.generation_id}/images/${base.image_index}/thumbnail`)} alt="NovelAI 底图" />
-      <p className="subtle">用这张图重绘：原图的场景提示词和人物提示词已带入，角色预设按特征自动匹配；每个人物只在自己的区域（按 NovelAI 人物位置从中间分开）用自己的角色 LoRA 和提示词重绘，再整体加画风。人物顺序 = 从左到右。</p>
+    {base && <section className="scene-section scene-base" data-step="base" aria-label={base.upload_id ? '上传的底图' : 'NovelAI 底图'}>
+      <h3>{base.upload_id ? '上传的底图' : 'NovelAI 底图'}</h3>
+      <img src={webPath(baseImagePath(base, true))} alt={base.upload_id ? '上传的底图' : 'NovelAI 底图'} />
+      {base.upload_id
+        ? <p className="subtle">用这张图重绘：上传的图没有提示词，请为每个人物选择角色、填写特征，并用区域框或画笔对准每个人；每个人物只在自己的区域用自己的角色 LoRA 和提示词重绘，再整体加画风。人物顺序 = 从左到右。画布尺寸 {d.canvas.w}×{d.canvas.h} 跟随底图。</p>
+        : <p className="subtle">用这张图重绘：原图的场景提示词和人物提示词已带入，角色预设按特征自动匹配；每个人物只在自己的区域（按 NovelAI 人物位置从中间分开）用自己的角色 LoRA 和提示词重绘，再整体加画风。人物顺序 = 从左到右。</p>}
       <div className="scene-grid2">
         <NumberField label="重绘强度" value={base.denoise} min={0.05} max={1} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.denoise = value ?? DEFAULT_BASE_DENOISE }, 'base-denoise')} />
         <NumberField label="放大倍数（1＝不放大）" value={base.upscale} min={1} max={2} step={0.05} onChange={value => set(draft => { if (draft.base) draft.base.upscale = value ?? 1.5 }, 'base-upscale')} />
@@ -367,6 +398,7 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
       <p className="subtle">重绘强度越低越像 NovelAI 原图，越高角色 LoRA 和画风越明显；放大后再重绘能让多人图的小脸和眼睛更清楚。</p>
       <button className="text-action" type="button" onClick={() => { if (window.confirm('移除底图，回到按骨架作图？')) scene.clearBase() }}>移除底图</button>
     </section>}
+    {!base && <BaseUploads scene={scene} />}
     {!base && <section className="scene-section" data-step="base" aria-label="NovelAI 自动底图">
       <h3>NovelAI 自动底图</h3>
       <Check label="先用 NovelAI 按人物和位置生成底图，再自动用角色 LoRA 重绘" checked={d.novelai !== null}

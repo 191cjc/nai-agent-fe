@@ -5,10 +5,11 @@ import asyncio
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, Query, Response
+from fastapi import Depends, Query, Request, Response
 
 from ..thumbnails import ThumbnailBusy
 from .auto_base import AutoBaseService, ComfySceneAutoCreate, ComfySceneAutoList, ComfySceneAutoView
+from .base_uploads import MAX_UPLOAD_BYTES, BaseUploadStore, ComfyBaseUpload, ComfyBaseUploadList
 from .connect import ComfyConnectRequest, ComfyConnectResult, ConnectService
 from .drafts import (
     ComfySceneDraftSave,
@@ -92,7 +93,8 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
                           connect: ConnectService, drafts: SceneDraftStore,
                           training: TrainingService | None = None,
                           styles: StylePresetStore | None = None,
-                          autos: AutoBaseService | None = None):
+                          autos: AutoBaseService | None = None,
+                          uploads: BaseUploadStore | None = None):
     store = servers.store
     read_errors = {code: {"model": error_model} for code in (401, 404, 422, 503)}
     write_errors = {code: {"model": error_model} for code in (401, 403, 404, 409, 422, 503)}
@@ -381,6 +383,67 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
         return Response(data, media_type="image/png",
                         headers={"X-Content-Type-Options": "nosniff",
                                  "Cache-Control": "no-store"})
+
+    if uploads is not None:
+        upload_types = ("image/png", "image/jpeg", "image/webp")
+
+        @app.post("/api/comfy/base-uploads", status_code=201, response_model=ComfyBaseUpload,
+                  responses={c: {"model": error_model}
+                             for c in (401, 403, 409, 413, 415, 422, 503)},
+                  openapi_extra={"requestBody": {"required": True, "content": {
+                      kind: {"schema": {"type": "string", "format": "binary"}}
+                      for kind in upload_types}}})
+        async def comfy_base_upload_create(request: Request,
+                                           user: Annotated[object, Depends(require_user)]):
+            # Raw picture body, bounded while streaming; normalised off the event loop.
+            kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            if kind not in upload_types:
+                raise ComfyFailure(415, "unsupported_media_type",
+                                   "Upload a PNG, JPEG or WebP picture")
+            body = bytearray()
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > MAX_UPLOAD_BYTES:
+                    raise ComfyFailure(413, "comfy_base_upload_too_large",
+                                       "The picture exceeds 20 MiB")
+            return await asyncio.to_thread(uploads.add, user.id, bytes(body))
+
+        @app.get("/api/comfy/base-uploads", response_model=ComfyBaseUploadList,
+                 responses={c: {"model": error_model} for c in (401, 422, 503)})
+        def comfy_base_upload_list(user: Annotated[object, Depends(require_user)]):
+            return ComfyBaseUploadList(items=uploads.list(user.id))
+
+        @app.get("/api/comfy/base-uploads/{upload_id}/image", response_class=Response,
+                 responses={200: {"content": {"image/png": {}}}, **read_errors})
+        def comfy_base_upload_image(upload_id: UUID,
+                                    user: Annotated[object, Depends(require_user)]):
+            uploads.get(user.id, str(upload_id))
+            data = uploads.read(user.id, str(upload_id))
+            if data is None:
+                raise ComfyFailure(404, "comfy_base_upload_not_found",
+                                   "Uploaded picture not found")
+            return Response(data, media_type="image/png",
+                            headers={"X-Content-Type-Options": "nosniff",
+                                     "Cache-Control": "no-store"})
+
+        @app.get("/api/comfy/base-uploads/{upload_id}/thumbnail", response_class=Response,
+                 responses={200: {"content": {"image/webp": {}}}, **read_errors})
+        def comfy_base_upload_thumbnail(upload_id: UUID,
+                                        user: Annotated[object, Depends(require_user)]):
+            data = uploads.thumbnail(user.id, str(upload_id))
+            if data is None:
+                raise ComfyFailure(404, "comfy_base_upload_not_found",
+                                   "Uploaded picture not found")
+            return Response(data, media_type="image/webp",
+                            headers={"X-Content-Type-Options": "nosniff",
+                                     "Cache-Control": "no-store"})
+
+        @app.delete("/api/comfy/base-uploads/{upload_id}", status_code=204,
+                    responses=write_errors)
+        def comfy_base_upload_delete(upload_id: UUID,
+                                     user: Annotated[object, Depends(require_user)]):
+            uploads.delete(user.id, str(upload_id))
+            return Response(status_code=204)
 
     @app.post("/api/comfy/scene-runs", status_code=202, response_model=ComfyRunDetail,
               responses={c: {"model": error_model} for c in (401, 403, 404, 409, 422, 503)})
