@@ -8,3 +8,4 @@ export const DatasetItemGloss = lazy(() => import('./PromptGloss').then(module =
 export const CaptionEditor = lazy(() => import('./CaptionEditor').then(module => ({ default: module.CaptionEditor })))
 export const ReviewGrid = lazy(() => import('./ReviewGrid').then(module => ({ default: module.ReviewGrid })))
 export const ComfyWorkspace = lazy(() => import('./ComfyWorkspace').then(module => ({ default: module.ComfyWorkspace })))
+export const DatasetReviewRequests = lazy(() => import('./DatasetReviewRequests').then(module => ({ default: module.DatasetReviewRequests })))

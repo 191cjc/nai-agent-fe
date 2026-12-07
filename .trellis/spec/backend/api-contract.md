@@ -71,6 +71,10 @@ and review how the web app consumes the change.
   `mirrored_images` and experiment summaries expose `cover_mirrored`; original
   byte routes retain their meaning. See [Dataset Image Editing](./dataset-image-edit-contract.md)
   for schema20, errors, browser presentation and sanitized export behavior.
+- `/api/dataset-review-requests` imports scorer/tagger change requests, lists them and
+  their items (action/status filters, score sort) and applies owner decisions;
+  `GenerationView.caption_tag_edits` exposes accepted per-image training-word edits. See
+  [Training-set Change Requests](./dataset-review-request-contract.md).
 - `POST /api/advice` has a typed suggestion response. A default runner is
   wired only when `NAI_CODEX_API_KEY` is configured. Optional endpoint/model
   settings remain backend-only and do not change the browser schema; see

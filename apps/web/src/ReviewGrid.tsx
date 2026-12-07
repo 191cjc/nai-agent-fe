@@ -3,6 +3,7 @@ import { Ban, CheckSquare, Dices, Maximize2, PencilLine, RefreshCw, Replace, Sea
 import { ApiFailure, errorText, type ExperimentRunState, type GenerationView, type ImagePurgeResult, type RerunBatchItem, type ReviewSource, type WorkspaceApi } from './api'
 import { CHARACTER_CATEGORIES } from './character-prompts'
 import { translatePrompt } from './prompt-zh'
+import { imageTagEdit } from './caption-tag-edits'
 import { contentCaption } from './dataset-export'
 import { datasetItemZh } from './PromptGloss'
 import { allImagesPurged, imageMirrored, imagePurged, retainedImageIndexes, withImageMirror } from './result-images'
@@ -949,7 +950,7 @@ export function ReviewGrid({ api, source, memberNames, setName, onQueued, onOpen
         <button className="icon-button review-grid-check" type="button" aria-pressed={chosen} disabled={batch !== null}
           title={chosen ? '取消选择' : '选择'} aria-label={`${chosen ? '取消选择' : '选择'}${labelOf(tile.job)}${tile.index !== null ? `，图像 ${tile.index + 1}` : ''}`}
           onClick={() => selectKeys([tile.key], !chosen)}>{chosen ? <CheckSquare size={16} aria-hidden="true" /> : <Square size={16} aria-hidden="true" />}</button>
-        <span className="review-grid-label">{labelOf(tile.job)}{tile.job.image_urls.length > 1 && tile.index !== null ? ` · ${tile.index + 1}` : ''}{override ? ' · 训练词已改' : ''}{tile.index !== null && imageMirrored(tile.job, tile.index) ? ' · 已镜像' : ''}</span>
+        <span className="review-grid-label">{labelOf(tile.job)}{tile.job.image_urls.length > 1 && tile.index !== null ? ` · ${tile.index + 1}` : ''}{override ? ' · 训练词已改' : ''}{tile.index !== null && imageTagEdit(tile.job, tile.index) ? ' · 单图训练词已改' : ''}{tile.index !== null && imageMirrored(tile.job, tile.index) ? ' · 已镜像' : ''}</span>
         {zh && <span className="review-grid-zh" title={`${prompt}\n${zh}`}>{zh}</span>}
         {tile.index !== null && <button className={`icon-button review-grid-discard${discarded ? ' restore' : ''}`} type="button" disabled={busyKeys.has(tile.key)}
           title={discarded ? '恢复（导出时包含）' : '弃置（导出时跳过，可恢复）'} aria-pressed={discarded}

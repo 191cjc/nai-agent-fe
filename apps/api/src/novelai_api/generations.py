@@ -505,6 +505,13 @@ class HistoryItem(BaseModel):
     _provider_request_json: str | None | object = PrivateAttr(default=_NOT_LOADED)
 
 
+class CaptionTagEdit(BaseModel):
+    """One image's accepted training-word edits, applied after its group caption."""
+
+    add: list[str] = Field(default_factory=list)
+    remove: list[str] = Field(default_factory=list)
+
+
 class GenerationView(HistoryItem):
     image_urls: list[str]
     result_expires_at: int | None
@@ -518,6 +525,8 @@ class GenerationView(HistoryItem):
     purge_pending_images: list[int] = Field(default_factory=list)
     # Owner-edited training caption (content tags) of a training-set group; None = derived.
     caption_override: str | None = None
+    # Per-image training-word edits keyed by original image index (accepted review requests).
+    caption_tag_edits: dict[int, CaptionTagEdit] = Field(default_factory=dict)
 
 
 class HistoryPage(BaseModel):
@@ -1009,6 +1018,27 @@ class JobStore:
                 ).fetchall())
         return captions
 
+    def caption_tag_edits(
+        self, user_id: str, job_ids: Sequence[str],
+    ) -> dict[str, dict[int, CaptionTagEdit]]:
+        edits: dict[str, dict[int, CaptionTagEdit]] = {job_id: {} for job_id in job_ids}
+        if not job_ids:
+            return edits
+        with self.database.connect() as connection:
+            for start in range(0, len(job_ids), 500):
+                chunk = list(job_ids[start:start + 500])
+                for row in connection.execute(
+                    "SELECT job_id, image_index, add_json, remove_json FROM image_caption_tags "
+                    f"WHERE user_id = ? AND job_id IN ({','.join('?' * len(chunk))}) "
+                    "ORDER BY image_index", (user_id, *chunk),
+                ).fetchall():
+                    edit = CaptionTagEdit(
+                        add=json.loads(row["add_json"]), remove=json.loads(row["remove_json"]),
+                    )
+                    if edit.add or edit.remove:
+                        edits[row["job_id"]][row["image_index"]] = edit
+        return edits
+
     def set_captions(
         self, user_id: str, experiment_id: str, entries: Sequence[tuple[str, str | None]],
     ) -> str | None:
@@ -1496,12 +1526,13 @@ class GenerationManager:
         marks = self.store.discarded(user_id, ids)
         mirrored = self.store.mirrored(user_id, ids)
         captions = self.store.caption_overrides(user_id, ids)
+        tag_edits = self.store.caption_tag_edits(user_id, ids)
         purged, pending = self.store.purged(user_id, ids)
         return [
             self.view(
                 job, user_id, discarded=marks[job.id], caption=captions.get(job.id, ""),
                 purged=purged[job.id], purge_pending=pending[job.id],
-                mirrored=mirrored[job.id],
+                mirrored=mirrored[job.id], tag_edits=tag_edits[job.id],
             )
             for job in jobs
         ]
@@ -1511,6 +1542,7 @@ class GenerationManager:
         caption: str | None = None,
         purged: list[int] | None = None, purge_pending: list[int] | None = None,
         mirrored: list[int] | None = None,
+        tag_edits: dict[int, CaptionTagEdit] | None = None,
     ) -> GenerationView:
         # caption: "" = looked up, none set; None = not looked up yet.
         if caption is None:
@@ -1540,6 +1572,10 @@ class GenerationManager:
             ),
             purged_images=purged,
             purge_pending_images=purge_pending,
+            caption_tag_edits=(
+                tag_edits if tag_edits is not None
+                else self.store.caption_tag_edits(user_id, [job.id])[job.id]
+            ),
         )
 
     def is_inflight(self, job_id: str) -> bool:

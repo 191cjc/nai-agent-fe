@@ -21,6 +21,7 @@ import { PromptSnapshotStore } from './prompt-snapshots'
 import { BalanceStore } from './balance-store'
 import { ComfyStore } from './comfy-store'
 import { CharacterWorkflowStore } from './character-workflow-store'
+import { DatasetReviewStore } from './dataset-review-store'
 import { applyImageMirrorUpdates, imagePurged, withImageMirror, type ImageMirrorUpdate } from './result-images'
 import { DEFAULT_NOVELAI_NEGATIVE_PROMPT } from './generation-defaults'
 import { appendPromptText, compilePromptComments } from './prompt-weights'
@@ -975,6 +976,7 @@ export class AppStore {
   readonly balance: BalanceStore
   readonly characterWorkflows: CharacterWorkflowStore
   readonly comfy: ComfyStore
+  readonly datasetReview: DatasetReviewStore
   private workspaceUser: UserInfo | null = null
   private workspaceEntryVersion = 0
 
@@ -988,10 +990,15 @@ export class AppStore {
       this.promptSnapshots.reset()
       this.balance.reset()
       this.characterWorkflows.detach()
+      this.datasetReview.reset()
       this.comfy.close()
     })
     this.balance = new BalanceStore(this.api)
     this.comfy = new ComfyStore(this.api)
+    // Accepted review requests change discard/mirror marks; drop a matching idle result.
+    this.datasetReview = new DatasetReviewStore(changed => {
+      changed.forEach(id => this.generation.invalidateDatasetResult(id))
+    })
     this.characterWorkflows = new CharacterWorkflowStore(this.api, () => {
       this.history.refresh(); this.balance.noteActivity(); void this.styleRuns.refresh()
     })
@@ -1059,6 +1066,7 @@ export class AppStore {
     this.styleRuns.reset()
     this.balance.reset()
     this.characterWorkflows.reset()
+    this.datasetReview.reset()
     this.comfy.reset()
   }
 
@@ -1072,6 +1080,7 @@ export class AppStore {
     this.promptSnapshots.reset()
     this.balance.reset()
     this.characterWorkflows.reset()
+    this.datasetReview.reset()
     this.comfy.reset()
   }
 }

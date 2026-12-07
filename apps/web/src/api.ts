@@ -200,6 +200,76 @@ export interface GenerationView extends HistoryItem {
   purge_pending_images?: number[]
   /** Training-set groups: owner-edited training caption (content tags); null = derived from the item. */
   caption_override?: string | null
+  /** Accepted per-image training-word edits keyed by original image index; absent = none. */
+  caption_tag_edits?: Record<string, CaptionTagEdit>
+}
+
+/** One image's training-word edits, applied after its group caption on export. */
+export interface CaptionTagEdit { add: string[]; remove: string[] }
+
+export type ReviewAction = 'discard' | 'add_tags' | 'remove_tags' | 'mirror'
+export type ReviewItemStatus = 'pending' | 'accepted' | 'rejected'
+export type ReviewDecision = 'accept' | 'reject' | 'undo'
+export type ReviewSort = 'item' | 'score_asc' | 'score_desc'
+
+/** An imported training-set change request (scorer/tagger output awaiting owner review). */
+export interface ReviewRequestSummary {
+  id: string
+  title: string
+  source: string
+  thresholds: Record<string, number>
+  score_keys: string[]
+  created_at: number
+  item_count: number
+  pending_count: number
+  accepted_count: number
+  rejected_count: number
+  action_counts: Partial<Record<ReviewAction, number>>
+}
+
+export interface ReviewRequestPage { items: ReviewRequestSummary[]; next_offset: number | null }
+
+export interface ReviewItem {
+  item_no: number
+  job_id: string
+  image_index: number
+  action: ReviewAction
+  tags: string[]
+  scores: Record<string, number>
+  reason: string | null
+  status: ReviewItemStatus
+  decided_at: number | null
+  image_url: string
+  experiment_id: string | null
+  ordinal: string | null
+  discarded: boolean
+  mirrored: boolean
+  purged: boolean
+}
+
+export interface ReviewItemPage { items: ReviewItem[]; total: number; next_offset: number | null }
+
+export interface ReviewItemQuery {
+  action?: ReviewAction | null
+  status?: ReviewItemStatus | null
+  sort?: ReviewSort
+  scoreKey?: string | null
+  offset?: number
+  limit?: number
+}
+
+export type ReviewDecisionTarget =
+  | { item_nos: number[] }
+  | { filter: { action?: ReviewAction | null; status?: ReviewItemStatus | null } }
+
+export interface ReviewDecisionResult {
+  accepted: number
+  rejected: number
+  reset: number
+  unchanged: number
+  failed: number
+  failures: { item_no: number; code: string }[]
+  items: { item_no: number; status: ReviewItemStatus; decided_at: number | null }[]
 }
 
 export interface HistoryPage {
@@ -485,6 +555,8 @@ export class ApiFailure extends Error {
     message: string,
     readonly retryable = false,
     readonly retryAfterSeconds: number | null = null,
+    /** The parsed JSON error body, for routes that return structured problem lists. */
+    readonly details: unknown = undefined,
   ) {
     super(message)
   }
@@ -510,6 +582,9 @@ export function errorText(error: unknown): string {
       result_storage_unavailable: '图片保存空间暂不可用，本次未提交生成，请稍后再试或联系管理员。',
       result_storage_error: '图片保存失败，请检查历史记录；请勿自动重新生成。',
       image_purged: '这张图片已永久清理，无法恢复。',
+      invalid_review_items: '请求里有条目不是你的训练集图片，或有重复条目；整份请求未导入。',
+      review_request_invalid: '请求文件格式不符合要求，整份请求未导入。',
+      request_has_accepted: '这份请求还有已接受的条目，请先撤销后再删除。',
       mirror_dataset_required: '只能修改训练集中的图片。',
       experiment_conflict: '这组画风实验已经提交或实验信息不一致，请先检查历史记录。',
       experiment_run_active: '已有进行中的画风实验或训练集批跑，请查看其进度或手动停止。',
@@ -614,9 +689,11 @@ export class WorkspaceApi {
       headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
     })
     if (!response.ok) {
+      let raw: unknown
       let body: Partial<ErrorBody> = {}
       try {
-        body = readErrorBody(await response.json() as unknown)
+        raw = await response.json() as unknown
+        body = readErrorBody(raw)
       } catch {
         body = {}
       }
@@ -627,6 +704,7 @@ export class WorkspaceApi {
         typeof body.message === 'string' ? body.message : `Request failed (${response.status}).`,
         body.retryable === true,
         retryAfterSeconds(response.headers.get('Retry-After')),
+        raw,
       )
     }
     return response.status === 204 ? undefined as T : await response.json() as T
@@ -833,6 +911,40 @@ export class WorkspaceApi {
 
   setImageMirrored(jobId: string, index: number, mirrored: boolean): Promise<void> {
     return this.request(`/api/generations/${encodeURIComponent(jobId)}/images/${index}/mirror`, { method: mirrored ? 'PUT' : 'DELETE' })
+  }
+
+  reviewRequests(offset = 0, signal?: AbortSignal): Promise<ReviewRequestPage> {
+    return this.request(`/api/dataset-review-requests?offset=${offset}&limit=50`, { signal })
+  }
+
+  reviewRequest(id: string, signal?: AbortSignal): Promise<ReviewRequestSummary> {
+    return this.request(`/api/dataset-review-requests/${encodeURIComponent(id)}`, { signal })
+  }
+
+  /** Import one scorer request file (already parsed JSON); the server validates every item. */
+  createReviewRequest(body: unknown): Promise<ReviewRequestSummary> {
+    return this.request('/api/dataset-review-requests', { method: 'POST', body: JSON.stringify(body) })
+  }
+
+  deleteReviewRequest(id: string): Promise<void> {
+    return this.request(`/api/dataset-review-requests/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  }
+
+  reviewItems(id: string, query: ReviewItemQuery, signal?: AbortSignal): Promise<ReviewItemPage> {
+    const params = new URLSearchParams({ offset: String(query.offset ?? 0), limit: String(query.limit ?? 60) })
+    if (query.action) params.set('action', query.action)
+    if (query.status) params.set('status', query.status)
+    if (query.sort && query.sort !== 'item' && query.scoreKey) {
+      params.set('sort', query.sort)
+      params.set('score_key', query.scoreKey)
+    }
+    return this.request(`/api/dataset-review-requests/${encodeURIComponent(id)}/items?${params}`, { signal })
+  }
+
+  decideReviewItems(id: string, decision: ReviewDecision, target: ReviewDecisionTarget): Promise<ReviewDecisionResult> {
+    return this.request(`/api/dataset-review-requests/${encodeURIComponent(id)}/decisions`, {
+      method: 'POST', body: JSON.stringify({ decision, ...target }),
+    })
   }
 
   /** One paid generation: the same training-set group, one sample, a new random seed. */

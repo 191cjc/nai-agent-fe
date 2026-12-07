@@ -1,0 +1,117 @@
+# Training-set Change Requests (Dataset Review Requests)
+
+## Scope / Trigger
+
+Use when changing the import, listing or decision routes for scorer/tagger change
+requests, the per-image training-word edits they produce, or the browser caption
+builders that apply those edits. An offline program (WD14 tagger, CCIP, aesthetic
+scorer, head detector on the GPU host) proposes changes; nothing changes a training
+set until the owner accepts an item on the 「训练集修改请求」 page.
+
+Request contents (titles, tags, reasons, scores) are training-set metadata: assistants
+never read real requests or the database; develop and verify with synthetic data only.
+
+## Signatures
+
+- `POST /api/dataset-review-requests` (201, `ReviewRequestSummary`) imports one
+  version-1 JSON document:
+  `{version: 1, title, source?, thresholds?: {name: number}, items: [{job_id, image_index,
+  action, tags?, scores?, reason?}]}`.
+- `GET /api/dataset-review-requests?limit=1..100&offset=` → `{items, next_offset}`, newest first.
+- `GET /api/dataset-review-requests/{id}` → summary: counts per status, `action_counts`,
+  `thresholds`, `score_keys` (sorted union of item score names, first 100).
+- `DELETE /api/dataset-review-requests/{id}` → 204; `409 request_has_accepted` while any
+  item is accepted (deleting would otherwise orphan applied effects).
+- `GET /api/dataset-review-requests/{id}/items?action=&status=&sort=item|score_asc|score_desc&score_key=&limit=1..200&offset=`
+  → `{items: ReviewItem[], total, next_offset}`. Items carry `image_url` (existing original
+  route; append `/thumbnail` for previews), `experiment_id`, `ordinal` and the image's
+  current `discarded` / `mirrored` / `purged` state (batched reads, never per item).
+- `POST /api/dataset-review-requests/{id}/decisions`
+  `{decision: accept|reject|undo, item_nos: int[1..1000] | filter: {action?, status?}}`
+  (exactly one target) → `{accepted, rejected, reset, unchanged, failed, failures[≤100],
+  items}`; `items` lists the resulting state of each named item (item_nos mode only).
+- `GenerationView.caption_tag_edits: {index: {add: string[], remove: string[]}}`, default `{}`,
+  batched in `GenerationManager.views()` via `JobStore.caption_tag_edits`.
+- Browser: `applyCaptionTagEdit(protected, content, edit)` and `imageTagEdit(job, index)` in
+  `caption-tag-edits.ts`; `datasetCaption(..., override, edit)` in `dataset-caption.ts`
+  (re-exported by `dataset-export.ts`). Both modules are pure and tested by `node --test`.
+
+## Schema 28 (`0028_dataset_review_requests.sql`)
+
+- `dataset_review_requests(id PK, user_id, title, source, thresholds_json, score_keys_json, created_at)`.
+- `dataset_review_items(request_id → CASCADE, item_no ≥1, user_id, job_id → generation_jobs
+  CASCADE, image_index 0..7, action, tags_json, scores_json, reason, status
+  pending|accepted|rejected, decided_at, decided_seq, applied, PK(request_id, item_no))`.
+  `decided_seq` is a per-owner acceptance order; `applied` marks that this item's
+  acceptance created the discard/mirror mark.
+- `image_caption_tags(user_id, job_id → CASCADE, image_index, add_json, remove_json,
+  updated_at, PK(user_id, job_id, image_index))`.
+- Registered in `Database.migrate`; `check_ready` probes all three tables (including
+  `score_keys_json`, `decided_seq`, `applied`, `add_json`, `remove_json`). Tests that
+  simulate an older schema must drop the three tables before lowering `user_version`.
+
+## Contracts
+
+- Import validation is all-or-nothing. Structural problems return
+  `422 review_request_invalid` with the first problem's location and
+  `items: [{item_no, reason: "invalid"}]`; target problems return
+  `422 invalid_review_items` with `items: [{item_no, reason}]` (≤100) and `invalid_count`.
+  Reasons: `not_found` (missing, foreign, unfinished or out-of-range — indistinguishable,
+  no data about other owners), `not_dataset` (owned image outside a training set),
+  `duplicate` (same job/index/action repeated). `item_no` is the 1-based position.
+- Bounds: ≤20000 items; tag actions need 1..64 tags (trimmed, whitespace-collapsed,
+  no commas/control characters, ≤100 chars, deduplicated); other actions carry no tags;
+  `scores` ≤32 finite numbers, `thresholds` ≤64; `reason` ≤64 chars; title ≤200, source ≤200.
+- Targets are checked and the request inserted in one write transaction.
+- Accept: discard → `discarded_images` row; mirror → `mirrored_images` row (export applies
+  it); add/remove tags → `image_caption_tags` is rebuilt from the image's accepted tag
+  items in `decided_seq` order, so a later acceptance of the same tag wins and add/remove
+  stay disjoint. Reject never changes the training set.
+- Undo returns an item to pending; reject of an accepted item reverts it too. A discard or
+  mirror mark is removed only if this item created it (`applied`) and no other accepted
+  item for the same image/action still wants it (ownership transfers to that item).
+  A mark that existed before acceptance (manual review) is never removed by undo.
+- Durable purge intent (including pending physical cleanup) makes accepting any action,
+  and reverting a created discard/mirror mark, fail per item with `image_purged`. Other
+  items in the batch continue; failed items keep their status.
+- Every decision call runs in one `BEGIN IMMEDIATE` transaction, serialized with discard
+  restore, mirror writes and `begin_discarded_cleanup`. Decisions invoke no generation.
+- Deleting a generation job cascades its items and per-image edits; deleting a request
+  with no accepted items leaves the training set unchanged.
+- Browser captions: group caption (override or derived), then the image's edit. Content
+  tags exactly matching a removed tag are dropped; added tags not yet present are
+  appended. The trigger, shared prefix and character style lead can never be removed.
+  Zip export and server training items (`trainingItems`) build captions per image.
+
+## Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| Missing session / mutation without Origin | 401 / 403 |
+| Foreign or unknown request id | Safe 404 `not_found` on every route |
+| Malformed JSON shape, NaN/Infinity score, >20000 items | 422 `review_request_invalid`, nothing stored |
+| Foreign/missing/failed/out-of-range target | 422 `invalid_review_items`, reason `not_found` |
+| Owned non-dataset target / repeated target | reason `not_dataset` / `duplicate` |
+| Both or neither of `item_nos` / `filter` | 422 |
+| Accept on purged image | per-item `image_purged`, status unchanged |
+| Unknown `item_no` in item_nos | per-item `not_found` |
+| Delete request with accepted items | 409 `request_has_accepted` |
+
+## Tests Required
+
+`apps/api/tests/test_dataset_review_requests.py` (synthetic data, fake providers): import
+validation, owner isolation, accept/reject/undo per action, later-wins tag replay,
+pre-existing manual marks, cross-request mark ownership, purged failures, filter batch
+counts, paging/filter/score sort, delete/cascade, schema27→28 preservation and readiness
+probes. `apps/web/src/caption-tag-edits.test.ts` covers caption application. Review the
+OpenAPI snapshot and `apps/web/src/api.ts` together.
+
+## Wrong vs Correct
+
+- Wrong: write accepted tag edits into `caption_overrides` (group-wide) or let a removal
+  drop the trigger word.
+- Correct: keep per-image edits in `image_caption_tags` and apply them after the group
+  caption with the lead protected.
+- Wrong: undo by deleting the discard mark unconditionally, restoring an image the owner
+  discarded by hand before the request.
+- Correct: track whether the acceptance created the mark and transfer that ownership.

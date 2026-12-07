@@ -1,5 +1,5 @@
 import { observer } from 'mobx-react-lite'
-import { BookUser, ChevronRight, FlaskConical, GraduationCap, History, LogOut, Package, Server, Settings2, Sparkles, Tags } from 'lucide-react'
+import { BookUser, ChevronRight, FlaskConical, GraduationCap, History, ListChecks, LogOut, Package, Server, Settings2, Sparkles, Tags } from 'lucide-react'
 import type { AppStore } from './store'
 import type { ComfyTab } from './comfy-store'
 
@@ -22,6 +22,7 @@ export const MorePage = observer(({ store, onPanel, onHistoryMode }: {
     <h3>角色与训练</h3>
     {item('角色预设', BookUser, () => comfy('scene'), '在重绘页「角色预设」管理')}
     {item('角色 LoRA 工作流', History, () => { void store.characterWorkflows.show() })}
+    {item('训练集修改请求', ListChecks, store.datasetReview.show, '审核打分程序的弃置、训练词、镜像建议')}
     {item('LoRA 训练', GraduationCap, () => comfy('training'))}
     <h3>ComfyUI</h3>
     {item('GPU 服务器', Server, () => comfy('servers'))}

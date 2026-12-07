@@ -66,6 +66,7 @@ from .dataset_recipes import (
     SampleRequest,
     StoredRecipe,
 )
+from .dataset_review import DatasetReviewStore, register_dataset_review_routes
 from .db import Database
 from .generations import (
     DiscardedImagesDeleted,
@@ -337,6 +338,26 @@ def create_app(
             message = str(first.get("msg", "Invalid recipe")).removeprefix("Value error, ")
             return error(422, "recipe_invalid", f"{where}: {message}"[:500] if where
                          else message[:500])
+        if request.url.path == "/api/dataset-review-requests" and exception.errors():
+            # Imported review requests are the owner's own scorer output: name the first
+            # problem and every invalid item number (1-based, as stored) so it can be fixed.
+            numbers = sorted({
+                int(location[2]) + 1 for problem in exception.errors()
+                if len(location := problem.get("loc", ())) > 2
+                and location[:2] == ("body", "items") and isinstance(location[2], int)
+            })
+            first = exception.errors()[0]
+            where = ".".join(str(part) for part in first.get("loc", ())[1:])
+            message = str(first.get("msg", "Invalid request")).removeprefix("Value error, ")
+            content = ApiError(
+                code="review_request_invalid",
+                message=(f"{where}: {message}" if where else message)[:500],
+            ).model_dump()
+            content["items"] = [{"item_no": number, "reason": "invalid"}
+                                for number in numbers[:100]]
+            content["invalid_count"] = len(numbers)
+            return JSONResponse(status_code=422, content=content,
+                                headers={"Cache-Control": "no-store"})
         return error(422, "validation_error", "Invalid request")
 
     @app.exception_handler(sqlite3.Error)
@@ -1779,6 +1800,10 @@ def create_app(
                 retryable=exception.retryable,
             )
 
+    register_dataset_review_routes(
+        app, DatasetReviewStore(database), require_user=require_user, error_model=ApiError,
+        error=error,
+    )
     register_workflow_routes(
         app, workflows, workflow_service, require_user=require_user, error_model=ApiError,
         thumbnails=thumbnails, gpt_model=settings.gpt_image_model,

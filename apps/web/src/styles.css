@@ -691,6 +691,25 @@ img.image-mirrored { transform: scaleX(-1); }
 .review-grid-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 12px; }
 .review-grid-selection strong { color: var(--gold); }
 .review-grid-pages { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; padding: 6px 0; background: #11131a; font-size: 12px; }
+/* Training-set change requests (修改请求): reuses the review grid tiles. */
+.review-request-main { display: grid; align-content: start; gap: 10px; }
+.review-request-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; }
+.review-request-head > div { display: grid; gap: 3px; min-width: 0; }
+.review-request-head h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.review-request-problem { white-space: pre-line; overflow-wrap: anywhere; }
+.review-request-tiles { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+.review-request-badge { position: absolute; top: 4px; right: 4px; display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border-radius: 4px; background: rgba(20, 20, 26, 0.85); color: #d8d5cc; font-size: 11px; font-weight: 650; pointer-events: none; }
+.review-request-badge.action-discard { color: #e08a90; }
+.review-request-badge.action-add_tags { color: #8fd19e; }
+.review-request-badge.action-remove_tags { color: #e0b26a; }
+.review-request-badge.action-mirror { color: #9cc3ef; }
+.review-request-tags { overflow: hidden; color: #c9c4b4; font-size: 11px; white-space: nowrap; text-overflow: ellipsis; }
+.review-request-actions { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; }
+.review-request-tiles li.review-request-accepted .review-grid-tile { border-color: #4f8f5e; }
+.review-request-tiles li.review-request-rejected .review-grid-tile { opacity: 0.6; }
+.review-request-viewer { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; gap: 8px; padding: 12px; background: #090b12ee; }
+.review-request-viewer-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+.review-request-viewer img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
 .experiment-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 4px; }
 .experiment-title strong { font-size: 14px; overflow-wrap: anywhere; }
 .experiment-title .icon-button { width: 26px; height: 26px; }

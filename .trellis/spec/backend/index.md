@@ -30,6 +30,7 @@ templates and do not establish project conventions.
 | [Dataset Runs and Export](./dataset-run-contract.md) | Fixed-style LoRA training runs, per-item seeds, content-only captions and zip export | In use |
 | [Random Dataset Recipes](./dataset-recipe-contract.md) | Stored recipes, deterministic sampler, per-item style edits and draw filters | In use |
 | [Dataset Review and Cleanup](./dataset-review-contract.md) | Thumbnail defaults, current-set permanent purge, stable image indexes and retryable physical cleanup | In use |
+| [Training-set Change Requests](./dataset-review-request-contract.md) | Imported scorer/tagger requests, all-or-nothing import, accept/reject/undo, per-image training-word edits (schema28) | In use |
 | [Private LoRA Training Operations](./lora-training-contract.md) | Private exports, immutable queues, concurrent uploads, dependent stages, shared GPU locks and verified final backups | In use |
 | [Source-first Dataset Staging](./source-first-dataset-upload-contract.md) | Private recorded-link benchmarks, verified source downloads, local fallback and upload-only readiness | In use |
 | [Merged Style Training](./merged-style-training-contract.md) | Pinned uploaded sources, private remote merge, isolated latent caches and single accepted style trainer | In use |

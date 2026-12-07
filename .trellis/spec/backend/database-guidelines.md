@@ -28,7 +28,7 @@ generated image bytes to it.
   directories or change the process-wide umask.
 - Admin migrations run before API readiness. DB schema lives in the ordered SQL
   files under `migrations/`, from `0001_auth.sql` through
-  `0027_comfy_training_sets.sql`, with `PRAGMA user_version` and transactional scripts.
+  `0028_dataset_review_requests.sql`, with `PRAGMA user_version` and transactional scripts.
   Store job parameters, effective
   seed, timestamps and outcome, including optional experiment metadata in
   settings_json. Durable compact run/cursor/seed/Stop state uses the schema3 run table; see
@@ -127,6 +127,12 @@ settings_json)`, unique per (owner, target, model, name). Every migration file o
 set the version). Readiness checks `comfy_trainings` and `style_presets`; tests that
 simulate an older schema drop `style_presets` too. See
 [Remote ComfyUI](./remote-comfyui-contract.md#style-presets-schema-25-2026-11-29).
+
+Schema28 adds owner-scoped `dataset_review_requests`, their `dataset_review_items`
+(cascading with the request and the generation job) and per-image `image_caption_tags`.
+They hold identifiers, short codes, tags and numbers only. Readiness probes all three;
+tests that simulate an older schema drop them too. See
+[Training-set Change Requests](./dataset-review-request-contract.md).
 
 ## Validation & Error Matrix
 

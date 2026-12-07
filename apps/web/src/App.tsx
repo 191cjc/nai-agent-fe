@@ -2,7 +2,7 @@ import { Suspense, useEffect, useRef, useState, type FormEvent, type KeyboardEve
 import { observer } from 'mobx-react-lite'
 import {
   ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp,
-  Download, FlaskConical, History, Image as ImageIcon, Layers, LogOut, RefreshCw, Search, Send, Server, Settings2,
+  Download, FlaskConical, History, Image as ImageIcon, Layers, ListChecks, LogOut, RefreshCw, Search, Send, Server, Settings2,
   Sparkles, Tags, Trash2, WandSparkles, X,
 } from 'lucide-react'
 import { ApiFailure, errorText } from './api'
@@ -13,7 +13,7 @@ import { effectiveCharacterPrompt, promptTextTargetKey, type PromptTextTarget } 
 import { SectionAssistantButton, SectionAssistantPopover, type AssistantOpening } from './SectionAssistant'
 import { PromptEditor } from './PromptEditor'
 import { StyleExperimentConfig, StyleExperimentProgress } from './StyleExperiment'
-import { CharacterWorkflow, ComfyWorkspace, DatasetExportPanel, DatasetRunConfig } from './dataset-lazy'
+import { CharacterWorkflow, ComfyWorkspace, DatasetExportPanel, DatasetReviewRequests, DatasetRunConfig } from './dataset-lazy'
 import { PromptSummary } from './PromptSummary'
 import { GenerationParameters } from './GenerationParameters'
 import { SavedExperimentList, SavedResultViewer } from './SavedResults'
@@ -173,7 +173,8 @@ const Editor = observer(({ store, active }: { store: AppStore; active: boolean }
               onClick={() => setExperimentOpen(!experimentOpen)}><FlaskConical size={14} aria-hidden="true" /> 画风实验</button>
             <button className="text-action" type="button" aria-expanded={datasetOpen} aria-controls="dataset-run-config"
               onClick={() => { setDatasetLoaded(true); setDatasetOpen(!datasetOpen) }}><Layers size={14} aria-hidden="true" /> 训练集批跑</button>
-            <button className="text-action" type="button" aria-haspopup="dialog" onClick={() => void store.characterWorkflows.show()}><Sparkles size={14} aria-hidden="true" /> 角色 LoRA 工作流</button></div></div>
+            <button className="text-action" type="button" aria-haspopup="dialog" onClick={() => void store.characterWorkflows.show()}><Sparkles size={14} aria-hidden="true" /> 角色 LoRA 工作流</button>
+            <button className="text-action" type="button" aria-haspopup="dialog" title="审核打分 / 打标程序提出的训练集修改（弃置、增删训练词、镜像）" onClick={store.datasetReview.show}><ListChecks size={14} aria-hidden="true" /> 修改请求</button></div></div>
             <PromptEditor id="style-prompt" label="画风" value={draft.style_prompt} rows={2} placeholder="画风、媒介与画质标签"
               onFocus={() => generation.setPositiveTagTarget('style_prompt')}
               onChange={value => generation.setField('style_prompt', value)} />
@@ -706,6 +707,7 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
     </main>
     {mobile && <MobileNav store={store} />}
     {store.comfy.open && <Suspense fallback={<div className="workflow-loading" role="status">正在加载 ComfyUI 页面…<button className="secondary" type="button" onClick={store.comfy.close}>关闭</button></div>}><ComfyWorkspace store={store.comfy} footer={mobile ? <MobileNav store={store} /> : null} /></Suspense>}
+    {store.datasetReview.open && <Suspense fallback={<div className="workflow-loading" role="status">正在加载修改请求…<button className="secondary" type="button" onClick={store.datasetReview.close}>关闭</button></div>}><DatasetReviewRequests app={store} /></Suspense>}
     {store.characterWorkflows.open && <Suspense fallback={<div className="workflow-loading" role="status">正在加载角色工作流…<button className="secondary" type="button" onClick={store.characterWorkflows.close}>关闭</button></div>}><CharacterWorkflow app={store} /></Suspense>}
   </div>
 })
