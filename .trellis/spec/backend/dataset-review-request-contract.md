@@ -44,6 +44,10 @@ never read real requests or the database; develop and verify with synthetic data
   both tested against `apps/web/src/test-fixtures/tag-filter-cases.json`.
 - `GenerationView.caption_tag_edits: {index: {add: string[], remove: string[]}}`, default `{}`,
   batched in `GenerationManager.views()` via `JobStore.caption_tag_edits`.
+- Browser review UI must work without hover (iPad shows the desktop layout): tile tag lists expand on tap
+  (`TagChips`, every tag with its Chinese gloss from the shared `prompt-zh` dictionary via
+  `review-tag-gloss.ts`, loaded lazily), and the image viewer shows the full tags, reason, scores and the
+  item actions with previous/next navigation. Never put information only in `title` tooltips.
 - Browser: `applyCaptionTagEdit(protected, content, edit)` and `imageTagEdit(job, index)` in
   `caption-tag-edits.ts`; `datasetCaption(..., override, edit)` in `dataset-caption.ts`
   (re-exported by `dataset-export.ts`). Both modules are pure and tested by `node --test`.

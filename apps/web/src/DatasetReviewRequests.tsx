@@ -9,6 +9,7 @@ import {
 } from './api'
 import { ReviewThumbnailCache } from './review-thumbnail-cache'
 import { cleanPatterns, compileTagFilter, splitPatternText, TagPatternError } from './tag-filter'
+import { glossTag, loadTagGlossary, type TagGlossary } from './review-tag-gloss'
 import type { AppStore } from './store'
 
 /** Tiles per page: bounds preview requests and Blob memory like the training-set grid. */
@@ -132,6 +133,24 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
   const [filterError, setFilterError] = useState('')
   const previewCache = useMemo(() => new ReviewThumbnailCache(), [])
   const summary = requests.find(request => request.id === selectedId) ?? null
+  // Touch screens cannot hover: tag lists expand on tap, and the viewer shows the details.
+  const [expanded, setExpanded] = useState<Set<number>>(() => new Set())
+  const [glossary, setGlossary] = useState<TagGlossary | null>(null)
+  useEffect(() => {
+    let live = true
+    loadTagGlossary().then(table => { if (live) setGlossary(table) }).catch(() => { /* glosses are optional */ })
+    return () => { live = false }
+  }, [])
+  useEffect(() => { setExpanded(new Set()) }, [selectedId])
+  const toggleExpanded = (itemNo: number) => setExpanded(current => {
+    const next = new Set(current)
+    if (next.has(itemNo)) next.delete(itemNo); else next.add(itemNo)
+    return next
+  })
+  // The viewer follows the refreshed item after a decision; it falls back to its own copy.
+  const viewerItem = viewer ? items?.find(item => item.item_no === viewer.item.item_no) ?? viewer.item : null
+  const viewerIndex = viewerItem && items ? items.findIndex(item => item.item_no === viewerItem.item_no) : -1
+  const openViewer = (item: ReviewItem) => setViewer({ item, url: null, error: '' })
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -447,6 +466,19 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
   const current = Math.floor(offset / PAGE_SIZE)
   const close = store.close
 
+  function itemActions(item: ReviewItem) {
+    return <>
+      {item.status !== 'accepted' && <button className="text-action" type="button" disabled={busy} onClick={() => void decide('accept', { item_nos: [item.item_no] })}>接受</button>}
+      {item.status === 'pending' && <button className="text-action" type="button" disabled={busy} onClick={() => void decide('reject', { item_nos: [item.item_no] })}>拒绝</button>}
+      {item.status !== 'pending' && <button className="text-action" type="button" disabled={busy} onClick={() => void decide('undo', { item_nos: [item.item_no] })}>撤销</button>}
+      {(item.action === 'add_tags' || item.action === 'remove_tags') && (item.discarded
+        ? <button className="text-action" type="button" disabled={busy || item.purged} title={item.purged ? '图片已永久清理，无法恢复' : '去掉这张图片的弃置标记'}
+          onClick={() => void setDiscarded([item], false)}>恢复图片</button>
+        : <button className="text-action danger-text" type="button" disabled={busy} title="用训练集的手动弃置标记弃置这张图片（可恢复）"
+          onClick={() => void setDiscarded([item], true)}>弃置图片</button>)}
+    </>
+  }
+
   return createPortal(<dialog ref={dialogRef} className="snapshot-dialog workflow-dialog review-request-dialog" aria-labelledby="review-request-heading"
     onCancel={event => { if (event.target === event.currentTarget) { event.preventDefault(); if (viewer) setViewer(null); else close() } }}
     onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
@@ -556,7 +588,7 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
             const label = `第 ${item.item_no} 条`
             const scores = Object.entries(item.scores)
             return <li key={item.item_no} className={[item.discarded || item.purged ? 'discarded' : '', isChosen ? 'selected' : '', `review-request-${item.status}`].filter(Boolean).join(' ')}>
-              <button type="button" className="review-grid-tile" title="查看原图" aria-label={`${label}：查看原图`} onClick={() => setViewer({ item, url: null, error: '' })}>
+              <button type="button" className="review-grid-tile" title="查看原图" aria-label={`${label}：查看原图`} onClick={() => openViewer(item)}>
                 {preview && preview !== 'error' ? <img src={preview} alt="" loading="lazy" className={item.mirrored ? 'image-mirrored' : undefined} />
                   : <span className="review-grid-empty">{preview === 'error' ? '预览不可用' : '加载中…'}</span>}
                 {item.purged ? <span className="review-grid-mark">已永久清理</span>
@@ -567,19 +599,21 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
                 {isChosen ? <CheckSquare size={16} aria-hidden="true" /> : <Square size={16} aria-hidden="true" />}</button>
               <span className={`review-request-badge action-${item.action}`}>{item.action === 'mirror' && <FlipHorizontal2 size={12} aria-hidden="true" />}{ACTION_LABELS[item.action]}</span>
               <span className="review-grid-label">{label} · {STATUS_LABELS[item.status]}{item.ordinal ? ` · 训练集第 ${item.ordinal} 条` : ''} · 图 {item.image_index + 1}{item.mirrored ? ' · 已镜像' : ''}</span>
-              {item.tags.length > 0 && <TagList item={item} filtered={filtered} />}
-              {(item.reason || scores.length > 0) && <span className="review-grid-label" title={scores.map(([key, value]) => `${key}: ${value}`).join('\n')}>
+              {item.tags.length > 0 && (expanded.has(item.item_no)
+                ? <div className="review-request-tags-open">
+                  <TagChips item={item} filtered={filtered} glossary={glossary} />
+                  {(item.reason || scores.length > 0) && <p className="review-request-scores">
+                    {[item.reason, ...scores.map(([key, value]) => `${key} ${score(value)}`)].filter(Boolean).join(' · ')}</p>}
+                  <button className="text-action" type="button" aria-expanded="true" onClick={() => toggleExpanded(item.item_no)}>收起</button>
+                </div>
+                : <button type="button" className="review-request-tags-toggle" aria-expanded="false"
+                  aria-label={`${label}：展开全部 ${item.tags.length} 个词`} onClick={() => toggleExpanded(item.item_no)}>
+                  <TagLine item={item} filtered={filtered} glossary={glossary} />
+                  <span className="review-request-tags-more">展开 {item.tags.length} 个词</span>
+                </button>)}
+              {(item.reason || scores.length > 0) && !(item.tags.length > 0 && expanded.has(item.item_no)) && <span className="review-grid-label" title={scores.map(([key, value]) => `${key}: ${value}`).join('\n')}>
                 {[item.reason, ...scores.map(([key, value]) => `${key} ${score(value)}`)].filter(Boolean).join(' · ')}</span>}
-              <span className="review-request-actions">
-                {item.status !== 'accepted' && <button className="text-action" type="button" disabled={busy} onClick={() => void decide('accept', { item_nos: [item.item_no] })}>接受</button>}
-                {item.status === 'pending' && <button className="text-action" type="button" disabled={busy} onClick={() => void decide('reject', { item_nos: [item.item_no] })}>拒绝</button>}
-                {item.status !== 'pending' && <button className="text-action" type="button" disabled={busy} onClick={() => void decide('undo', { item_nos: [item.item_no] })}>撤销</button>}
-                {(item.action === 'add_tags' || item.action === 'remove_tags') && (item.discarded
-                  ? <button className="text-action" type="button" disabled={busy || item.purged} title={item.purged ? '图片已永久清理，无法恢复' : '去掉这张图片的弃置标记'}
-                    onClick={() => void setDiscarded([item], false)}>恢复图片</button>
-                  : <button className="text-action danger-text" type="button" disabled={busy} title="用训练集的手动弃置标记弃置这张图片（可恢复）"
-                    onClick={() => void setDiscarded([item], true)}>弃置图片</button>)}
-              </span>
+              <span className="review-request-actions">{itemActions(item)}</span>
             </li>
           })}</ul>}
           {pages > 1 && <div className="review-grid-pages">
@@ -590,21 +624,66 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
         </>}
       </div></div>
     </div>
-    {viewer && <div className="review-request-viewer" role="dialog" aria-label={`第 ${viewer.item.item_no} 条原图`} onClick={event => { if (event.target === event.currentTarget) setViewer(null) }}>
-      <div className="review-request-viewer-bar"><span>第 {viewer.item.item_no} 条 · {ACTION_LABELS[viewer.item.action]} · {STATUS_LABELS[viewer.item.status]}</span>
-        <button className="icon-button" type="button" aria-label="关闭原图" onClick={() => setViewer(null)}><X size={18} aria-hidden="true" /></button></div>
-      {viewer.url ? <img src={viewer.url} alt={`第 ${viewer.item.item_no} 条原图`} className={viewer.item.mirrored ? 'image-mirrored' : undefined} />
-        : <p className="subtle" role="status">{viewer.error || '正在读取原图…'}</p>}
+    {viewer && viewerItem && <div className="review-request-viewer" role="dialog" aria-label={`第 ${viewerItem.item_no} 条原图`} onClick={event => { if (event.target === event.currentTarget) setViewer(null) }}>
+      <div className="review-request-viewer-bar"><span>第 {viewerItem.item_no} 条 · {ACTION_LABELS[viewerItem.action]} · {STATUS_LABELS[viewerItem.status]}{viewerItem.discarded ? ' · 已弃置' : ''}</span>
+        <span className="review-request-viewer-nav">
+          <button className="secondary" type="button" disabled={viewerIndex <= 0} onClick={() => items && openViewer(items[viewerIndex - 1])}>上一条</button>
+          <button className="secondary" type="button" disabled={viewerIndex < 0 || !items || viewerIndex >= items.length - 1} onClick={() => items && openViewer(items[viewerIndex + 1])}>下一条</button>
+          <button className="icon-button" type="button" aria-label="关闭原图" onClick={() => setViewer(null)}><X size={18} aria-hidden="true" /></button>
+        </span></div>
+      <div className="review-request-viewer-body">
+        <div className="review-request-viewer-image">
+          {viewer.url ? <img src={viewer.url} alt={`第 ${viewerItem.item_no} 条原图`} className={viewerItem.mirrored ? 'image-mirrored' : undefined} />
+            : <p className="subtle" role="status">{viewer.error || '正在读取原图…'}</p>}
+        </div>
+        <aside className="review-request-viewer-panel" aria-label="条目详情">
+          {viewerItem.tags.length > 0 && <TagChips item={viewerItem} filtered={filtered} glossary={glossary} />}
+          {viewerItem.reason && <p className="review-request-scores">原因：{viewerItem.reason}</p>}
+          {Object.keys(viewerItem.scores).length > 0 && <dl className="review-request-score-list">
+            {Object.entries(viewerItem.scores).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{score(value)}</dd></div>)}
+          </dl>}
+          <div className="review-request-actions">{itemActions(viewerItem)}</div>
+          {message && <p className="subtle" role="status">{message}</p>}
+          {actionError && <p className="alert" role="alert">{actionError}</p>}
+        </aside>
+      </div>
     </div>}
   </dialog>, document.body)
 })
 
-/** Proposed tags; pending items strike what the current filter would skip, accepted items what was skipped. */
-function TagList({ item, filtered }: { item: ReviewItem; filtered: (tag: string) => boolean }) {
+type TagProps = { item: ReviewItem; filtered: (tag: string) => boolean; glossary: TagGlossary | null }
+
+/** Tags the filter skips: pending items by the current filter, accepted items by what was applied. */
+function skippedTags(item: ReviewItem, filtered: (tag: string) => boolean): { skipped: Set<string>; applied: Set<string> | null } {
   const applied = item.status === 'accepted' && item.applied_tags ? new Set(item.applied_tags) : null
-  const skipped = item.tags.filter(tag => applied ? !applied.has(tag) : filtered(tag))
-  const note = skipped.length ? `\n${applied ? '接受时已过滤' : '接受时将被过滤'}：${skipped.join(', ')}` : ''
-  return <span className="review-request-tags" title={`${item.tags.join(', ')}${note}`}>{item.action === 'add_tags' ? '＋ ' : '－ '}
-    {item.tags.map((tag, index) => <span key={tag}>{index > 0 && ', '}{skipped.includes(tag) ? <s className="review-request-tag-filtered">{tag}</s> : tag}</span>)}
+  return { skipped: new Set(item.tags.filter(tag => applied ? !applied.has(tag) : filtered(tag))), applied }
+}
+
+/** One-line summary inside the tile's expand button (no hover needed); glosses follow each tag. */
+function TagLine({ item, filtered, glossary }: TagProps) {
+  const { skipped, applied } = skippedTags(item, filtered)
+  return <span className="review-request-tags">{item.action === 'add_tags' ? '＋ ' : '－ '}
+    {item.tags.map((tag, index) => {
+      const zh = glossTag(glossary, tag)
+      const text = zh ? `${tag}（${zh}）` : tag
+      return <span key={tag}>{index > 0 && ', '}{skipped.has(tag) ? <s className="review-request-tag-filtered">{text}</s> : text}</span>
+    })}
     {applied && !applied.size && ' （全部被过滤，未改训练词）'}</span>
+}
+
+/** Full tag list as chips: English tag, its Chinese gloss, and struck-through filtered tags. */
+function TagChips({ item, filtered, glossary }: TagProps) {
+  const { skipped, applied } = skippedTags(item, filtered)
+  return <div className="review-request-chips-block">
+    <p className="review-request-chips-title">{item.action === 'add_tags' ? '加训练词' : '删训练词'} {item.tags.length} 个
+      {skipped.size > 0 && `（${applied ? '接受时已过滤' : '接受时将被过滤'} ${skipped.size} 个，划线显示）`}
+      {applied && !applied.size && '（全部被过滤，未改训练词）'}</p>
+    <ul className={`review-request-chips action-${item.action}`}>{item.tags.map(tag => {
+      const zh = glossTag(glossary, tag)
+      return <li key={tag} className={skipped.has(tag) ? 'filtered' : undefined}>
+        {skipped.has(tag) ? <s>{tag}</s> : <span>{tag}</span>}
+        {zh && <span className="review-request-chip-zh">{zh}</span>}
+      </li>
+    })}</ul>
+  </div>
 }
