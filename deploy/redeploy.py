@@ -64,6 +64,7 @@ ACTIVE_QUERIES = {
     "comfy_provision_jobs": "status = 'running'",
     # Remote trainers survive a restart and are re-monitored; local stages do not.
     "comfy_trainings": "status IN ('preparing','uploading','importing')",
+    "comfy_training_sets": "status = 'processing'",
 }
 
 
@@ -292,7 +293,7 @@ def active_counts(database: Path) -> dict[str, int]:
         ):
             connection.execute("PRAGMA query_only = ON")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if not 3 <= version <= 25:
+            if not 3 <= version <= 28:
                 raise DeployError(
                     "Unsupported live schema; use a reviewed manual upgrade"
                 )
@@ -313,6 +314,8 @@ def active_counts(database: Path) -> dict[str, int]:
                 required.update({"comfy_runs", "comfy_provision_jobs"})
             if version >= 24:
                 required.add("comfy_trainings")
+            if version >= 27:
+                required.add("comfy_training_sets")
             if not required <= tables:
                 raise DeployError("Live schema is missing required status tables")
             return {

@@ -205,6 +205,27 @@ class PrivacyAndFilesystemTests(SyntheticTest):
         self.assertEqual(redeploy.active_counts(path)["comfy_trainings"], 2)
         with contextlib.closing(sqlite3.connect(path)) as connection:
             connection.execute("PRAGMA user_version=26")
+        # Schema 26 only adds uploaded repaint bases (no status table).
+        self.assertEqual(redeploy.active_counts(path)["comfy_trainings"], 2)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA user_version=27")
+        self.assertEqual(redeploy.active_counts(path)["comfy_training_sets"], 0)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("DROP TABLE comfy_training_sets")
+        with self.assertRaisesRegex(redeploy.DeployError, "missing required status"):
+            redeploy.active_counts(path)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("CREATE TABLE comfy_training_sets (status TEXT, id TEXT)")
+            for status in ("processing", "ready", "failed"):
+                connection.execute("INSERT INTO comfy_training_sets VALUES (?, 'x')", (status,))
+            connection.commit()
+        self.assertEqual(redeploy.active_counts(path)["comfy_training_sets"], 1)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA user_version=28")
+        # Schema 28 only adds dataset review requests & per-image caption tag edits (no busy-status table).
+        self.assertEqual(redeploy.active_counts(path)["comfy_training_sets"], 1)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA user_version=29")
         with self.assertRaisesRegex(redeploy.DeployError, "Unsupported live schema"):
             redeploy.active_counts(path)
 
