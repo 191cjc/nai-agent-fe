@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
-import { Ban, Check, CheckSquare, FileUp, FlipHorizontal2, RefreshCw, Square, Trash2, Undo2, X } from 'lucide-react'
+import { Ban, Check, CheckSquare, FileUp, FlipHorizontal2, RefreshCw, RotateCcw, Save, Square, Trash2, Undo2, X } from 'lucide-react'
 import {
   ApiFailure, errorText,
   type ReviewAction, type ReviewDecision, type ReviewDecisionResult, type ReviewDecisionTarget, type ReviewItem,
   type ReviewItemStatus, type ReviewRequestSummary, type ReviewSort,
 } from './api'
 import { ReviewThumbnailCache } from './review-thumbnail-cache'
+import { cleanPatterns, compileTagFilter, splitPatternText, TagPatternError } from './tag-filter'
 import type { AppStore } from './store'
 
 /** Tiles per page: bounds preview requests and Blob memory like the training-set grid. */
 const PAGE_SIZE = 60
 const PREVIEW_CONCURRENCY = 4
+const DISCARD_CONCURRENCY = 4
 const BUSY_RETRIES = 3
 const MAX_FILE_BYTES = 32 * 1024 * 1024
 // Original images are retained until explicit deletion; previews never expire by time.
@@ -58,14 +60,40 @@ function importProblem(error: unknown): string {
 }
 
 function decisionText(result: ReviewDecisionResult): string {
+  const filtered = result.filtered_tags
+    ? `（训练词过滤跳过 ${result.filtered_tags} 个词${result.fully_filtered ? `，其中 ${result.fully_filtered} 条的词全部被过滤、不改训练词` : ''}）`
+    : ''
   const parts = [
-    result.accepted && `接受 ${result.accepted} 条`, result.rejected && `拒绝 ${result.rejected} 条`,
+    result.accepted && `接受 ${result.accepted} 条${filtered}`, result.rejected && `拒绝 ${result.rejected} 条`,
     result.reset && `撤销 ${result.reset} 条`, result.unchanged && `${result.unchanged} 条无需改变`,
     result.failed && `${result.failed} 条失败`,
   ].filter(Boolean)
   const failures = result.failures.slice(0, 10).map(item => `第 ${item.item_no} 条：${FAILURE_LABELS[item.code] ?? item.code}`)
   return `${parts.join('，') || '没有条目被处理'}。${failures.length ? `失败：${failures.join('；')}${result.failed > failures.length ? ' 等' : ''}。` : ''}`
 }
+
+/** Editor text → validated patterns, or the problem in Chinese. */
+function parsePatterns(text: string): { patterns: string[] } | { problem: string } {
+  const raw = splitPatternText(text)
+  try {
+    return { patterns: cleanPatterns(raw) }
+  } catch (error) {
+    if (error instanceof TagPatternError) {
+      return { problem: error.patternNo <= raw.length ? `第 ${error.patternNo} 条规则「${raw[error.patternNo - 1]}」${error.message}。` : `${error.message}。` }
+    }
+    throw error
+  }
+}
+
+function filterProblem(error: unknown): string {
+  if (error instanceof ApiFailure && error.code === 'tag_filter_invalid') {
+    const number = (error.details as { pattern_no?: unknown } | undefined)?.pattern_no
+    return `${typeof number === 'number' ? `第 ${number} 条规则：` : ''}${errorText(error)}`
+  }
+  return errorText(error)
+}
+
+const FILTER_HINT = '每行一条（逗号也会分开）。整词匹配，不分大小写，下划线等同空格；* 匹配任意字符，例如「* hair」匹配 white hair、long hair 但不匹配 hair flower，「*horn*」匹配 horns。没有其他通配符。'
 
 interface Filters { action: ReviewAction | ''; status: ReviewItemStatus | ''; sort: ReviewSort; scoreKey: string }
 const DEFAULT_FILTERS: Filters = { action: '', status: 'pending', sort: 'item', scoreKey: '' }
@@ -95,6 +123,13 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
   const [importError, setImportError] = useState('')
   const [previews, setPreviews] = useState<Record<string, string>>({})
   const [viewer, setViewer] = useState<{ item: ReviewItem; url: string | null; error: string } | null>(null)
+  // Tag filter: saved global list (null until loaded) and both editor drafts.
+  const [globalFilter, setGlobalFilter] = useState<string[] | null>(null)
+  const [globalDraft, setGlobalDraft] = useState('')
+  const [requestDraft, setRequestDraft] = useState('')
+  const [filterBusy, setFilterBusy] = useState(false)
+  const [filterMessage, setFilterMessage] = useState('')
+  const [filterError, setFilterError] = useState('')
   const previewCache = useMemo(() => new ReviewThumbnailCache(), [])
   const summary = requests.find(request => request.id === selectedId) ?? null
 
@@ -120,6 +155,25 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
     }
   }, [api])
   useEffect(() => { void loadList(false) }, [loadList])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    api.reviewTagFilter(controller.signal).then(saved => {
+      if (controller.signal.aborted) return
+      setGlobalFilter(saved.patterns)
+      setGlobalDraft(saved.patterns.join('\n'))
+    }).catch(error => {
+      if (!controller.signal.aborted) setFilterError(`读取全局训练词过滤失败：${errorText(error)}`)
+    })
+    return () => controller.abort()
+  }, [api])
+
+  // The request's draft follows the selected request (and its saved list).
+  const savedRequestFilter = summary?.tag_filter.join('\n') ?? ''
+  useEffect(() => { setRequestDraft(savedRequestFilter) }, [selectedId, savedRequestFilter])
+  // What accepting would apply now: saved global list ∪ saved request list.
+  const filterKey = [...(globalFilter ?? []), ...(summary?.tag_filter ?? [])].join('\n')
+  const filtered = useMemo(() => compileTagFilter(filterKey ? filterKey.split('\n') : []), [filterKey])
 
   const replaceSummary = useCallback((next: ReviewRequestSummary) => {
     setRequests(current => current.map(item => item.id === next.id ? next : item))
@@ -227,6 +281,8 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
     setChosen(new Set())
     setMessage('')
     setActionError('')
+    setFilterMessage('')
+    setFilterError('')
   }
 
   async function importFile(files: FileList | null) {
@@ -276,10 +332,84 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
     }
   }
 
+  async function saveFilter(scope: 'global' | 'request') {
+    if (filterBusy || (scope === 'request' && !summary)) return
+    const parsed = parsePatterns(scope === 'global' ? globalDraft : requestDraft)
+    setFilterMessage('')
+    setFilterError('')
+    if ('problem' in parsed) { setFilterError(parsed.problem); return }
+    setFilterBusy(true)
+    try {
+      if (scope === 'global') {
+        const saved = await api.setReviewTagFilter(parsed.patterns)
+        setGlobalFilter(saved.patterns)
+        setGlobalDraft(saved.patterns.join('\n'))
+        setFilterMessage(`已保存全局训练词过滤：${saved.patterns.length} 条规则。之后接受的加/删训练词条目会按新规则过滤；已接受的条目不变，要重新应用请先撤销再接受。`)
+      } else if (summary) {
+        const next = await api.setReviewRequestTagFilter(summary.id, parsed.patterns)
+        replaceSummary(next)
+        setRequestDraft(next.tag_filter.join('\n'))
+        setFilterMessage(`已保存本请求的追加过滤：${next.tag_filter.length} 条规则。已接受的条目不变，要重新应用请先撤销再接受。`)
+      }
+    } catch (error) {
+      setFilterError(`训练词过滤未保存：${filterProblem(error)}`)
+    } finally {
+      setFilterBusy(false)
+    }
+  }
+
+  /** Discard or restore the target images through the training set's manual marks. */
+  async function setDiscarded(targets: ReviewItem[], discarded: boolean) {
+    if (busy) return
+    const seen = new Set<string>()
+    const images = targets.filter(item => {
+      const key = `${item.job_id}:${item.image_index}`
+      if (seen.has(key) || item.discarded === discarded) return false
+      seen.add(key)
+      return true
+    })
+    const purged = images.filter(item => item.purged)
+    const queue = images.filter(item => !item.purged)
+    if (!queue.length && !purged.length) {
+      setMessage(discarded ? '所选图片都已弃置。' : '所选图片都没有弃置。')
+      return
+    }
+    setBusy(true)
+    setMessage('')
+    setActionError('')
+    const failures: string[] = purged.map(item => `第 ${item.item_no} 条：${FAILURE_LABELS.image_purged}`)
+    const changed: ReviewItem[] = []
+    async function worker() {
+      for (let item = queue.shift(); item; item = queue.shift()) {
+        try {
+          await api.setImageDiscarded(item.job_id, item.image_index, discarded)
+          changed.push(item)
+        } catch (error) {
+          failures.push(`第 ${item.item_no} 条：${errorText(error)}`)
+        }
+      }
+    }
+    try {
+      await Promise.all(Array.from({ length: DISCARD_CONCURRENCY }, worker))
+      store.noteChanged(changed.flatMap(item => item.experiment_id ? [item.experiment_id] : []))
+      const verb = discarded ? '弃置' : '恢复'
+      const done = changed.length ? `已${verb} ${changed.length} 张图片（训练集里的手动弃置标记，撤销请求条目不会改变它）。` : ''
+      if (done) setMessage(done)
+      if (failures.length) setActionError(`${failures.length} 张图片未${verb}：${failures.slice(0, 10).join('；')}${failures.length > 10 ? ' 等' : ''}。`)
+    } finally {
+      setBusy(false)
+      setReload(value => value + 1)
+    }
+  }
+
   async function acceptFiltered() {
     if (!summary) return
     const scope = [filters.action ? `动作「${ACTION_LABELS[filters.action]}」` : '全部动作', filters.status ? `状态「${STATUS_LABELS[filters.status]}」` : '全部状态'].join('、')
-    if (!window.confirm(`接受当前筛选（${scope}）下的全部 ${total} 条？\n弃置、镜像和训练词修改会立即应用到训练集（之后仍可逐条撤销）。已永久清理的图片会失败并保持待处理。`)) return
+    const rules = (globalFilter?.length ?? 0) + summary.tag_filter.length
+    const filterNote = filters.action === 'discard' || filters.action === 'mirror' ? ''
+      : rules ? `\n加/删训练词条目会先应用训练词过滤（全局 ${globalFilter?.length ?? 0} 条 + 本请求 ${summary.tag_filter.length} 条规则），匹配的词不会写入。`
+        : '\n当前没有训练词过滤规则，加/删训练词条目会全部写入。'
+    if (!window.confirm(`接受当前筛选（${scope}）下的全部 ${total} 条？\n弃置、镜像和训练词修改会立即应用到训练集（之后仍可逐条撤销）。已永久清理的图片会失败并保持待处理。${filterNote}`)) return
     await decide('accept', { filter: { action: filters.action || null, status: filters.status || null } })
   }
 
@@ -311,6 +441,8 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
   }
 
   const chosenItems = (items ?? []).filter(item => chosen.has(item.item_no))
+  const globalDirty = globalFilter !== null && globalDraft.trim() !== globalFilter.join('\n')
+  const requestDirty = summary !== null && requestDraft.trim() !== summary.tag_filter.join('\n')
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const current = Math.floor(offset / PAGE_SIZE)
   const close = store.close
@@ -351,6 +483,24 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
               title={summary.accepted_count > 0 ? '还有已接受的条目，先撤销后才能删除' : '只删除这份请求，训练集不受影响'}
               onClick={() => void deleteRequest()}><Trash2 size={14} aria-hidden="true" /> 删除请求</button>
           </div>
+          <details className="review-request-filter">
+            <summary>训练词过滤（全局 {globalFilter?.length ?? '…'} 条 · 本请求 {summary.tag_filter.length} 条）{globalDirty || requestDirty ? ' · 有未保存的修改' : ''}</summary>
+            <p className="prompt-hint">接受「加训练词」「删训练词」条目时，匹配全局或本请求规则的词会被跳过，只写入剩下的词；词全部被过滤的条目仍算接受，但不改训练词。规则改了不影响已接受的条目，要按新规则重新应用，请先撤销再接受。{FILTER_HINT}</p>
+            <div className="review-request-filter-lists">
+              <label className="field"><span>全局过滤（所有请求）{globalDirty ? ' · 未保存' : ''}</span>
+                <textarea rows={5} value={globalDraft} disabled={globalFilter === null || filterBusy} placeholder={'例如：\n* hair\nthigh strap'}
+                  onChange={event => setGlobalDraft(event.target.value)} /></label>
+              <label className="field"><span>本请求追加{requestDirty ? ' · 未保存' : ''}</span>
+                <textarea rows={5} value={requestDraft} disabled={filterBusy} placeholder="只对这份请求生效"
+                  onChange={event => setRequestDraft(event.target.value)} /></label>
+            </div>
+            <div className="review-request-filter-actions">
+              <button className="secondary" type="button" disabled={filterBusy || globalFilter === null || !globalDirty} onClick={() => void saveFilter('global')}><Save size={14} aria-hidden="true" /> 保存全局过滤</button>
+              <button className="secondary" type="button" disabled={filterBusy || !requestDirty} onClick={() => void saveFilter('request')}><Save size={14} aria-hidden="true" /> 保存本请求过滤</button>
+            </div>
+            {filterMessage && <p className="subtle" role="status">{filterMessage}</p>}
+            {filterError && <p className="alert" role="alert">{filterError}</p>}
+          </details>
           <div className="review-grid-toolbar">
             <label className="field review-grid-filter"><span>动作</span>
               <select value={filters.action} onChange={event => changeFilters({ action: event.target.value as Filters['action'] })}>
@@ -391,8 +541,12 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
             <button className="text-action" type="button" disabled={!chosenItems.length || busy} onClick={() => void decide('accept', { item_nos: chosenItems.map(item => item.item_no) })}><Check size={14} aria-hidden="true" /> 接受所选</button>
             <button className="text-action" type="button" disabled={!chosenItems.length || busy} onClick={() => void decide('reject', { item_nos: chosenItems.map(item => item.item_no) })}><X size={14} aria-hidden="true" /> 拒绝所选</button>
             <button className="text-action" type="button" disabled={!chosenItems.length || busy} onClick={() => void decide('undo', { item_nos: chosenItems.map(item => item.item_no) })}><Undo2 size={14} aria-hidden="true" /> 撤销所选</button>
+            <button className="text-action danger-text" type="button" disabled={!chosenItems.some(item => !item.discarded) || busy}
+              title="用训练集的手动弃置标记弃置所选条目的图片（可恢复；撤销请求条目不会恢复它）" onClick={() => void setDiscarded(chosenItems, true)}><Ban size={14} aria-hidden="true" /> 弃置所选图片</button>
+            <button className="text-action" type="button" disabled={!chosenItems.some(item => item.discarded) || busy}
+              title="去掉所选条目图片的弃置标记；已永久清理的图片无法恢复" onClick={() => void setDiscarded(chosenItems, false)}><RotateCcw size={14} aria-hidden="true" /> 恢复所选图片</button>
           </div>
-          <p className="prompt-hint">接受后才会生效：弃置与镜像沿用训练集的可撤销标记，训练词增删只影响这张图导出和训练时的训练词（触发词与画风前缀不会被删）。拒绝不改训练集；已接受或已拒绝的条目可以撤销回待处理。点图片查看原图，点左上角方框选择。已打开的训练集网格请点「刷新」查看新状态。</p>
+          <p className="prompt-hint">接受后才会生效：弃置与镜像沿用训练集的可撤销标记，训练词增删只影响这张图导出和训练时的训练词（触发词与画风前缀不会被删）。拒绝不改训练集；已接受或已拒绝的条目可以撤销回待处理。加/删训练词条目里被删除线划掉的词会被训练词过滤跳过（已接受的条目显示接受时实际写入的词）。看图时可直接「弃置图片」，这是训练集的手动弃置标记，与请求条目的接受/撤销无关。点图片查看原图，点左上角方框选择。已打开的训练集网格请点「刷新」查看新状态。</p>
           {itemsError && <p className="alert" role="alert">{itemsError}</p>}
           {items === null && !itemsError && <p className="subtle" role="status">正在读取条目…</p>}
           {items !== null && !items.length && !itemsError && <p className="subtle" role="status">当前筛选下没有条目。</p>}
@@ -413,13 +567,18 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
                 {isChosen ? <CheckSquare size={16} aria-hidden="true" /> : <Square size={16} aria-hidden="true" />}</button>
               <span className={`review-request-badge action-${item.action}`}>{item.action === 'mirror' && <FlipHorizontal2 size={12} aria-hidden="true" />}{ACTION_LABELS[item.action]}</span>
               <span className="review-grid-label">{label} · {STATUS_LABELS[item.status]}{item.ordinal ? ` · 训练集第 ${item.ordinal} 条` : ''} · 图 {item.image_index + 1}{item.mirrored ? ' · 已镜像' : ''}</span>
-              {item.tags.length > 0 && <span className="review-request-tags" title={item.tags.join(', ')}>{item.action === 'add_tags' ? '＋ ' : '－ '}{item.tags.join(', ')}</span>}
+              {item.tags.length > 0 && <TagList item={item} filtered={filtered} />}
               {(item.reason || scores.length > 0) && <span className="review-grid-label" title={scores.map(([key, value]) => `${key}: ${value}`).join('\n')}>
                 {[item.reason, ...scores.map(([key, value]) => `${key} ${score(value)}`)].filter(Boolean).join(' · ')}</span>}
               <span className="review-request-actions">
                 {item.status !== 'accepted' && <button className="text-action" type="button" disabled={busy} onClick={() => void decide('accept', { item_nos: [item.item_no] })}>接受</button>}
                 {item.status === 'pending' && <button className="text-action" type="button" disabled={busy} onClick={() => void decide('reject', { item_nos: [item.item_no] })}>拒绝</button>}
                 {item.status !== 'pending' && <button className="text-action" type="button" disabled={busy} onClick={() => void decide('undo', { item_nos: [item.item_no] })}>撤销</button>}
+                {(item.action === 'add_tags' || item.action === 'remove_tags') && (item.discarded
+                  ? <button className="text-action" type="button" disabled={busy || item.purged} title={item.purged ? '图片已永久清理，无法恢复' : '去掉这张图片的弃置标记'}
+                    onClick={() => void setDiscarded([item], false)}>恢复图片</button>
+                  : <button className="text-action danger-text" type="button" disabled={busy} title="用训练集的手动弃置标记弃置这张图片（可恢复）"
+                    onClick={() => void setDiscarded([item], true)}>弃置图片</button>)}
               </span>
             </li>
           })}</ul>}
@@ -439,3 +598,13 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
     </div>}
   </dialog>, document.body)
 })
+
+/** Proposed tags; pending items strike what the current filter would skip, accepted items what was skipped. */
+function TagList({ item, filtered }: { item: ReviewItem; filtered: (tag: string) => boolean }) {
+  const applied = item.status === 'accepted' && item.applied_tags ? new Set(item.applied_tags) : null
+  const skipped = item.tags.filter(tag => applied ? !applied.has(tag) : filtered(tag))
+  const note = skipped.length ? `\n${applied ? '接受时已过滤' : '接受时将被过滤'}：${skipped.join(', ')}` : ''
+  return <span className="review-request-tags" title={`${item.tags.join(', ')}${note}`}>{item.action === 'add_tags' ? '＋ ' : '－ '}
+    {item.tags.map((tag, index) => <span key={tag}>{index > 0 && ', '}{skipped.includes(tag) ? <s className="review-request-tag-filtered">{tag}</s> : tag}</span>)}
+    {applied && !applied.size && ' （全部被过滤，未改训练词）'}</span>
+}

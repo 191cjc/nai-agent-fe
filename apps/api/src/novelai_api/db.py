@@ -9,7 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from urllib.parse import quote
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 
 def _restrict_existing_file(path: Path, *, missing_ok: bool = False) -> None:
@@ -103,6 +103,7 @@ class Database:
                 (26, "0026_comfy_base_uploads.sql"),
                 (27, "0027_comfy_training_sets.sql"),
                 (28, "0028_dataset_review_requests.sql"),
+                (29, "0029_review_tag_filters.sql"),
             ):
                 if version >= next_version:
                     continue
@@ -156,9 +157,12 @@ class Database:
                 connection.execute("SELECT 1 FROM reference_images LIMIT 1")
                 connection.execute("SELECT 1 FROM discarded_images LIMIT 1")
                 connection.execute("SELECT 1 FROM mirrored_images LIMIT 1")
-                connection.execute("SELECT score_keys_json FROM dataset_review_requests LIMIT 1")
                 connection.execute(
-                    "SELECT decided_seq, applied FROM dataset_review_items LIMIT 1")
+                    "SELECT score_keys_json, tag_filter_json FROM dataset_review_requests LIMIT 1")
+                connection.execute(
+                    "SELECT decided_seq, applied, applied_tags_json FROM dataset_review_items "
+                    "LIMIT 1")
+                connection.execute("SELECT patterns_json FROM review_tag_filters LIMIT 1")
                 connection.execute("SELECT add_json, remove_json FROM image_caption_tags LIMIT 1")
                 for table in ("comfy_servers", "comfy_profiles", "comfy_provision_jobs",
                               "comfy_templates", "comfy_template_revisions", "comfy_runs",

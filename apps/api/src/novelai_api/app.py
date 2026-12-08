@@ -338,7 +338,22 @@ def create_app(
             message = str(first.get("msg", "Invalid recipe")).removeprefix("Value error, ")
             return error(422, "recipe_invalid", f"{where}: {message}"[:500] if where
                          else message[:500])
-        if request.url.path == "/api/dataset-review-requests" and exception.errors():
+        path = request.url.path
+        if exception.errors() and (path == "/api/dataset-review-tag-filter" or (
+                path.startswith("/api/dataset-review-requests/")
+                and path.endswith("/tag-filter"))):
+            # Tag filter editors need the first problem and its 1-based pattern number;
+            # the patterns are the owner's own input.
+            first = exception.errors()[0]
+            location = first.get("loc", ())
+            if len(location) > 1 and location[0] == "body" and location[1] == "patterns":
+                message = str(first.get("msg", "Invalid pattern")).removeprefix("Value error, ")
+                content = ApiError(code="tag_filter_invalid", message=message[:500]).model_dump()
+                content["pattern_no"] = (int(location[2]) + 1 if len(location) > 2
+                                         and isinstance(location[2], int) else None)
+                return JSONResponse(status_code=422, content=content,
+                                    headers={"Cache-Control": "no-store"})
+        if path == "/api/dataset-review-requests" and exception.errors():
             # Imported review requests are the owner's own scorer output: name the first
             # problem and every invalid item number (1-based, as stored) so it can be fixed.
             numbers = sorted({

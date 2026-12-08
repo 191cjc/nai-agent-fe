@@ -1,0 +1,47 @@
+{
+  "matches": [
+    {"pattern": "thigh strap", "tag": "thigh strap", "match": true},
+    {"pattern": "thigh strap", "tag": "Thigh_Strap", "match": true},
+    {"pattern": "thigh_strap", "tag": "thigh   strap", "match": true},
+    {"pattern": "thigh strap", "tag": "thigh straps", "match": false},
+    {"pattern": "thigh strap", "tag": "left thigh strap", "match": false},
+    {"pattern": "* hair", "tag": "white hair", "match": true},
+    {"pattern": "* hair", "tag": "long_hair", "match": true},
+    {"pattern": "* hair", "tag": "hair flower", "match": false},
+    {"pattern": "* hair", "tag": "hair", "match": false},
+    {"pattern": "* hair", "tag": "hair_ornament", "match": false},
+    {"pattern": "*horn*", "tag": "horns", "match": true},
+    {"pattern": "*horn*", "tag": "blue horns", "match": true},
+    {"pattern": "*horn*", "tag": "horn", "match": true},
+    {"pattern": "*horn*", "tag": "hair", "match": false},
+    {"pattern": "HAIR *", "tag": "hair flower", "match": true},
+    {"pattern": "hair*", "tag": "hair", "match": true},
+    {"pattern": "a*b*c", "tag": "abc", "match": true},
+    {"pattern": "a*b*c", "tag": "axxbyyc", "match": true},
+    {"pattern": "a*b*c", "tag": "acb", "match": false},
+    {"pattern": "ab*ba", "tag": "aba", "match": false},
+    {"pattern": "ab*ba", "tag": "abba", "match": true},
+    {"pattern": "a**b", "tag": "ab", "match": true},
+    {"pattern": "?", "tag": "a", "match": false},
+    {"pattern": "?", "tag": "?", "match": true},
+    {"pattern": "[ab]", "tag": "a", "match": false},
+    {"pattern": "[ab]", "tag": "[AB]", "match": true},
+    {"pattern": "c.c.", "tag": "cxcx", "match": false},
+    {"pattern": "(smile)", "tag": "(smile)", "match": true},
+    {"pattern": "蓝色头发", "tag": "蓝色头发", "match": true},
+    {"pattern": "*头发", "tag": "蓝色头发", "match": true}
+  ],
+  "valid": [
+    {"input": ["  long   hair ", "LONG_hair", "* hair", "*horn*"], "patterns": ["long hair", "* hair", "*horn*"]},
+    {"input": [], "patterns": []}
+  ],
+  "invalid": [
+    {"input": ["*"], "pattern_no": 1},
+    {"input": ["ok", "**"], "pattern_no": 2},
+    {"input": [" * _ * "], "pattern_no": 1},
+    {"input": ["a, b"], "pattern_no": 1},
+    {"input": ["a，b"], "pattern_no": 1},
+    {"input": [""], "pattern_no": 1},
+    {"input": ["bad\u0007tag"], "pattern_no": 1}
+  ]
+}

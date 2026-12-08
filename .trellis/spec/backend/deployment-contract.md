@@ -190,8 +190,9 @@ Captured provider requests use current schema5; see [Database](./database-guidel
 - Repaint base uploads (schema 26, `0026_comfy_base_uploads.sql`) add no busy-status
   table. Uploaded training sets (schema 27, `0027_comfy_training_sets.sql`) add
   `comfy_training_sets`, whose `processing` rows count as busy work. Dataset review
-  requests (schema 28, `0028_dataset_review_requests.sql`) add no busy-status table;
-  `deploy/redeploy.py` accepts live schemas 3..28.
+  requests (schema 28, `0028_dataset_review_requests.sql`) add no busy-status table.
+  Review tag filters (schema 29, `0029_review_tag_filters.sql`) add no busy-status table;
+  `deploy/redeploy.py` accepts live schemas 3..29.
 
 ## One-command Redeployment
 

@@ -9,6 +9,9 @@ marks (``discarded_images``, ``mirrored_images``) and per-image training-word ed
 Every decision runs in one short write transaction, serialized with purge intent:
 an image whose permanent cleanup has started cannot be changed and reports a
 per-item failure without affecting the other items.
+
+Schema 29 adds tag filters: accepting a tag item drops tags matching the owner's global
+filter or the request's own list and records the tags actually applied on the item.
 """
 
 import json
@@ -16,7 +19,7 @@ import sqlite3
 import time
 import unicodedata
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
@@ -25,6 +28,7 @@ from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 from .db import Database
+from .tag_filter import MAX_PATTERNS, clean_pattern, clean_patterns, compile_filter
 
 MAX_REQUEST_ITEMS = 20_000
 MAX_ITEM_TAGS = 64
@@ -119,6 +123,19 @@ class ReviewRequestCreate(BaseModel):
     items: list[ReviewItemInput] = Field(min_length=1, max_length=MAX_REQUEST_ITEMS)
 
 
+class TagFilterUpdate(BaseModel):
+    # Whole-tag patterns; ``*`` is the only wildcard. Validated and deduplicated.
+    patterns: Annotated[
+        list[Annotated[str, Field(max_length=1000), AfterValidator(clean_pattern)]],
+        AfterValidator(clean_patterns),
+    ] = Field(max_length=MAX_PATTERNS * 4)
+
+
+class TagFilter(BaseModel):
+    patterns: list[str]
+    updated_at: int | None
+
+
 class ReviewRequestSummary(BaseModel):
     id: str
     title: str
@@ -126,6 +143,8 @@ class ReviewRequestSummary(BaseModel):
     thresholds: dict[str, float]
     # Score names present in the items (first MAX_SCORE_KEYS, sorted), for sorting.
     score_keys: list[str]
+    # This request's additions to the owner's global tag filter.
+    tag_filter: list[str]
     created_at: int
     item_count: int
     pending_count: int
@@ -149,6 +168,8 @@ class ReviewItem(BaseModel):
     reason: str | None
     status: Status
     decided_at: int | None
+    # Accepted tag items: the tags actually applied (item tags minus filtered); else null.
+    applied_tags: list[str] | None
     # Original result route of the target image (thumbnail: append ``/thumbnail``).
     image_url: str
     experiment_id: str | None
@@ -201,6 +222,10 @@ class DecisionResult(BaseModel):
     reset: int = 0
     unchanged: int = 0
     failed: int = 0
+    # Tags dropped by the tag filter across the items accepted by this call, and how many
+    # of those items had every tag filtered (accepted, but they change nothing).
+    filtered_tags: int = 0
+    fully_filtered: int = 0
     # First failures (image_purged / not_found), at most MAX_REPORTED_ITEMS.
     failures: list[ItemFailure] = Field(default_factory=list)
     # item_nos decisions only: the resulting state of each named item.
@@ -313,6 +338,41 @@ class DatasetReviewStore:
             )
         return True
 
+    # -- tag filters ------------------------------------------------------------
+
+    def tag_filter(self, user_id: str) -> TagFilter:
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT patterns_json, updated_at FROM review_tag_filters WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        if row is None:
+            return TagFilter(patterns=[], updated_at=None)
+        return TagFilter(patterns=json.loads(row["patterns_json"]), updated_at=row["updated_at"])
+
+    def set_tag_filter(self, user_id: str, patterns: list[str]) -> TagFilter:
+        """Replace the owner's global list; already accepted items keep what they applied."""
+        now = int(time.time())
+        with self.database.connect(write=True) as connection:
+            connection.execute(
+                "INSERT INTO review_tag_filters (user_id, patterns_json, updated_at) "
+                "VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
+                "patterns_json = excluded.patterns_json, updated_at = excluded.updated_at",
+                (user_id, json.dumps(patterns, ensure_ascii=False), now),
+            )
+        return TagFilter(patterns=patterns, updated_at=now)
+
+    def set_request_filter(
+        self, user_id: str, request_id: str, patterns: list[str],
+    ) -> ReviewRequestSummary | None:
+        with self.database.connect(write=True) as connection:
+            updated = connection.execute(
+                "UPDATE dataset_review_requests SET tag_filter_json = ? "
+                "WHERE user_id = ? AND id = ?",
+                (json.dumps(patterns, ensure_ascii=False), user_id, request_id),
+            ).rowcount
+        return self.get(user_id, request_id) if updated else None
+
     # -- reads ------------------------------------------------------------------
 
     @staticmethod
@@ -337,7 +397,8 @@ class DatasetReviewStore:
             summaries.append(ReviewRequestSummary(
                 id=row["id"], title=row["title"], source=row["source"],
                 thresholds=json.loads(row["thresholds_json"]),
-                score_keys=json.loads(row["score_keys_json"]), created_at=row["created_at"],
+                score_keys=json.loads(row["score_keys_json"]),
+                tag_filter=json.loads(row["tag_filter_json"]), created_at=row["created_at"],
                 item_count=sum(by_status.values()), pending_count=by_status["pending"],
                 accepted_count=by_status["accepted"], rejected_count=by_status["rejected"],
                 action_counts=by_action,
@@ -420,6 +481,8 @@ class DatasetReviewStore:
                 action=row["action"], tags=json.loads(row["tags_json"]),
                 scores=json.loads(row["scores_json"]), reason=row["reason"],
                 status=row["status"], decided_at=row["decided_at"],
+                applied_tags=(json.loads(row["applied_tags_json"])
+                              if row["applied_tags_json"] is not None else None),
                 image_url=f"/api/generation-results/{row['job_id']}/images/{row['image_index']}",
                 experiment_id=row["experiment_id"], ordinal=row["ordinal"],
                 discarded=target in marks["discarded_images"],
@@ -445,6 +508,7 @@ class DatasetReviewStore:
                 (user_id, request_id),
             ).fetchone() is None:
                 return None
+            matches = self._effective_filter(connection, user_id, request_id)
             if payload.item_nos is not None:
                 wanted = list(dict.fromkeys(payload.item_nos))
                 found: dict[int, sqlite3.Row] = {}
@@ -482,7 +546,9 @@ class DatasetReviewStore:
                     result.unchanged += 1
                 else:
                     sequence += 1
-                    code = self._transition(connection, user_id, row, target, now, sequence)
+                    code = self._transition(
+                        connection, user_id, row, target, now, sequence, matches, result,
+                    )
                     if code is not None:
                         self._fail(result, row["item_no"], code)
                     else:
@@ -502,6 +568,20 @@ class DatasetReviewStore:
         return result
 
     @staticmethod
+    def _effective_filter(
+        connection: sqlite3.Connection, user_id: str, request_id: str,
+    ) -> Callable[[str], bool]:
+        """The owner's global list ∪ this request's list, read inside the decision transaction."""
+        patterns: list[str] = []
+        for row in connection.execute(
+            "SELECT patterns_json FROM review_tag_filters WHERE user_id = ? "
+            "UNION ALL SELECT tag_filter_json FROM dataset_review_requests "
+            "WHERE user_id = ? AND id = ?", (user_id, user_id, request_id),
+        ).fetchall():
+            patterns.extend(json.loads(row[0]))
+        return compile_filter(patterns)
+
+    @staticmethod
     def _fail(result: DecisionResult, item_no: int, code: str) -> None:
         result.failed += 1
         if len(result.failures) < MAX_REPORTED_ITEMS:
@@ -509,7 +589,7 @@ class DatasetReviewStore:
 
     def _transition(
         self, connection: sqlite3.Connection, user_id: str, row: sqlite3.Row, target: str,
-        now: int, sequence: int,
+        now: int, sequence: int, matches: Callable[[str], bool], result: DecisionResult,
     ) -> str | None:
         """Move one item to ``target``, applying or reverting its effect; return a failure code."""
         action, job_id, index = row["action"], row["job_id"], row["image_index"]
@@ -549,11 +629,21 @@ class DatasetReviewStore:
                     (user_id, job_id, index, now),
                 ).rowcount
                 applied = 1 if created else 0
+        applied_tags: str | None = None
+        if target == "accepted" and action in TAG_ACTIONS:
+            # The filter in force now decides what this acceptance applies; changing the
+            # filter later leaves it alone until the owner undoes and accepts again.
+            tags = json.loads(row["tags_json"])
+            kept = [tag for tag in tags if not matches(tag)]
+            result.filtered_tags += len(tags) - len(kept)
+            if tags and not kept:
+                result.fully_filtered += 1
+            applied_tags = json.dumps(kept, ensure_ascii=False)
         connection.execute(
             "UPDATE dataset_review_items SET status = ?, decided_at = ?, decided_seq = ?, "
-            "applied = ? WHERE request_id = ? AND item_no = ?",
+            "applied = ?, applied_tags_json = ? WHERE request_id = ? AND item_no = ?",
             (target, None if target == "pending" else now,
-             sequence if target == "accepted" else None, applied, *identity),
+             sequence if target == "accepted" else None, applied, applied_tags, *identity),
         )
         if action in TAG_ACTIONS:
             self._replay_tags(connection, user_id, job_id, index, now)
@@ -563,11 +653,12 @@ class DatasetReviewStore:
     def _replay_tags(
         connection: sqlite3.Connection, user_id: str, job_id: str, index: int, now: int,
     ) -> None:
-        """Rebuild one image's edits from its accepted tag items; the later acceptance wins."""
+        """Rebuild one image's edits from the tags its accepted items applied; later wins."""
         add: dict[str, None] = {}
         remove: dict[str, None] = {}
         for row in connection.execute(
-            "SELECT action, tags_json FROM dataset_review_items WHERE user_id = ? "
+            "SELECT action, COALESCE(applied_tags_json, tags_json) AS tags_json "
+            "FROM dataset_review_items WHERE user_id = ? "
             "AND job_id = ? AND image_index = ? AND status = 'accepted' "
             "AND action IN ('add_tags', 'remove_tags') ORDER BY decided_seq, request_id, item_no",
             (user_id, job_id, index),
@@ -659,6 +750,17 @@ def register_dataset_review_routes(app, store: DatasetReviewStore, *, require_us
                          "Undo the accepted items before deleting this request")
         return Response(status_code=204) if deleted else not_found()
 
+    @app.put(
+        "/api/dataset-review-requests/{request_id}/tag-filter",
+        response_model=ReviewRequestSummary,
+        responses=write_errors,
+    )
+    def review_request_tag_filter(
+        request_id: UUID, payload: TagFilterUpdate, user: Annotated[Any, Depends(require_user)],
+    ):
+        summary = store.set_request_filter(user.id, str(request_id), payload.patterns)
+        return summary if summary is not None else not_found()
+
     @app.get(
         "/api/dataset-review-requests/{request_id}/items",
         response_model=ReviewItemPage,
@@ -689,3 +791,21 @@ def register_dataset_review_routes(app, store: DatasetReviewStore, *, require_us
     ):
         result = store.decide(user.id, str(request_id), payload)
         return result if result is not None else not_found()
+
+    @app.get(
+        "/api/dataset-review-tag-filter",
+        response_model=TagFilter,
+        responses={code: {"model": error_model} for code in (401, 422, 503)},
+    )
+    def review_tag_filter_get(user: Annotated[Any, Depends(require_user)]):
+        return store.tag_filter(user.id)
+
+    @app.put(
+        "/api/dataset-review-tag-filter",
+        response_model=TagFilter,
+        responses={code: {"model": error_model} for code in (401, 403, 422, 503)},
+    )
+    def review_tag_filter_put(
+        payload: TagFilterUpdate, user: Annotated[Any, Depends(require_user)],
+    ):
+        return store.set_tag_filter(user.id, payload.patterns)

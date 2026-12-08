@@ -1413,3 +1413,8 @@ img.image-mirrored { transform: scaleX(-1); }
   .is-mobile .main-column:has(.saved-results) .prompt-dock,
   .is-mobile .main-column:has(.saved-results) .submit-row { display: none; }
 }
+.review-request-filter > summary { cursor: pointer; font-size: 12px; padding: 4px 0; }
+.review-request-filter[open] { display: grid; gap: 8px; }
+.review-request-filter-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.review-request-filter-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.review-request-tag-filtered { color: #8a8678; }

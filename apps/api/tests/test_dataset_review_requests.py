@@ -1,5 +1,6 @@
 """Imported training-set review requests; synthetic records, fake providers and temp DBs only."""
 
+import json
 import sqlite3
 from importlib.resources import files
 from pathlib import Path
@@ -13,9 +14,11 @@ from test_reruns import ORIGIN, finished_run, wait
 
 from novelai_api.app import create_app
 from novelai_api.config import Settings
+from novelai_api.dataset_review import DatasetReviewStore
 from novelai_api.db import SCHEMA_VERSION, Database
 from novelai_api.generations import GenerationRequest, JobStore, ResultCache
 from novelai_api.security import SESSION_COOKIE
+from novelai_api.tag_filter import clean_patterns, compile_filter
 
 URL = "/api/dataset-review-requests"
 
@@ -182,7 +185,7 @@ def test_accept_reject_undo_apply_and_revert_each_action(
 
         assert decide(client, request_id, "accept", item_nos=[1, 2]) == {
             "accepted": 2, "rejected": 0, "reset": 0, "unchanged": 0, "failed": 0,
-            "failures": [], "items": [
+            "filtered_tags": 0, "fully_filtered": 0, "failures": [], "items": [
                 {"item_no": 1, "status": "accepted", "decided_at": pytest.approx(
                     before["updated_at"], abs=60)},
                 {"item_no": 2, "status": "accepted", "decided_at": pytest.approx(
@@ -336,7 +339,7 @@ def test_item_pages_filter_sort_by_score_and_report_current_marks(
         assert item == {
             "item_no": 3, "job_id": second, "image_index": 0, "action": "mirror", "tags": [],
             "scores": {}, "reason": None, "status": "pending", "decided_at": None,
-            "image_url": f"/api/generation-results/{second}/images/0",
+            "applied_tags": None, "image_url": f"/api/generation-results/{second}/images/0",
             "experiment_id": run["id"], "ordinal": "2",
             "discarded": False, "mirrored": False, "purged": False,
         }
@@ -409,9 +412,9 @@ def test_schema27_upgrade_preserves_rows_and_readiness_probes_new_tables(
     upgraded.migrate()
     upgraded.migrate()
     assert upgraded.check_ready()
-    assert SCHEMA_VERSION == 28
+    assert SCHEMA_VERSION == 29
     with upgraded.connect() as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 28
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 29
         assert [tuple(row) for row in connection.execute(
             "SELECT rowid, * FROM generation_jobs")] == before
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
@@ -421,6 +424,280 @@ def test_schema27_upgrade_preserves_rows_and_readiness_probes_new_tables(
     # Readiness fails when any review table or probed column is missing.
     for statement in ("DROP TABLE image_caption_tags", "DROP TABLE dataset_review_items"):
         probe = Database(tmp_path / f"probe-{len(statement)}.sqlite3")
+        probe.migrate()
+        with probe.connect(write=True) as connection:
+            connection.execute(statement)
+        assert not probe.check_ready()
+
+
+TAG_FILTER_URL = "/api/dataset-review-tag-filter"
+TAG_FILTER_CASES = json.loads((
+    Path(__file__).resolve().parents[2] / "web" / "src" / "test-fixtures" / "tag-filter-cases.json"
+).read_text(encoding="utf-8"))
+
+
+def items_by_no(client: TestClient, request_id: str) -> dict[int, dict]:
+    page = client.get(f"{URL}/{request_id}/items", params={"limit": 200}).json()
+    return {item["item_no"]: item for item in page["items"]}
+
+
+def test_shared_matcher_and_validation_cases_match_the_browser_module() -> None:
+    for case in TAG_FILTER_CASES["matches"]:
+        assert compile_filter([case["pattern"]])(case["tag"]) is case["match"], case
+    for case in TAG_FILTER_CASES["valid"]:
+        assert clean_patterns(case["input"]) == case["patterns"]
+    for case in TAG_FILTER_CASES["invalid"]:
+        with pytest.raises(ValueError):
+            clean_patterns(case["input"])
+    assert not compile_filter([])("anything")
+
+
+def test_tag_filter_routes_validate_and_isolate_owners(
+    database: Database,  # noqa: F811
+) -> None:
+    app, _provider = make_app(database)
+    with TestClient(app, base_url="https://testserver") as client:
+        assert client.get(TAG_FILTER_URL).status_code == 401
+        _token, _user, session = login(client, database, "alice")
+        _run, jobs = dataset_jobs(client)
+        request = create(client, [
+            {"job_id": jobs[0]["id"], "image_index": 0, "action": "add_tags", "tags": ["hat"]}])
+        assert request["tag_filter"] == []
+        assert client.get(TAG_FILTER_URL).json() == {"patterns": [], "updated_at": None}
+        assert client.put(TAG_FILTER_URL, json={"patterns": ["hat"]}).status_code == 403
+
+        for url in (TAG_FILTER_URL, f"{URL}/{request['id']}/tag-filter"):
+            for case in TAG_FILTER_CASES["invalid"]:
+                response = client.put(url, json={"patterns": case["input"]}, headers=ORIGIN)
+                assert response.status_code == 422, case
+                body = response.json()
+                assert (body["code"], body["pattern_no"]) == ("tag_filter_invalid",
+                                                              case["pattern_no"]), case
+            response = client.put(url, json={"patterns": ["*"]}, headers=ORIGIN)
+            assert "filter every tag" in response.json()["message"]
+            too_many = [f"tag {number}" for number in range(501)]
+            response = client.put(url, json={"patterns": too_many}, headers=ORIGIN)
+            assert (response.status_code, response.json()["code"]) == (422, "tag_filter_invalid")
+            assert response.json()["pattern_no"] is None
+            # Duplicates (same comparison form) collapse before the 500 limit.
+            response = client.put(url, json={"patterns": [*too_many[:500], "TAG_0"]},
+                                  headers=ORIGIN)
+            assert response.status_code == 200
+            assert client.put(url, json={}, headers=ORIGIN).status_code == 422
+
+        saved = client.put(TAG_FILTER_URL, json={"patterns": [" * hair ", "Thigh_Strap", "* HAIR"]},
+                           headers=ORIGIN).json()
+        assert saved["patterns"] == ["* hair", "Thigh_Strap"] and saved["updated_at"] > 0
+        assert client.get(TAG_FILTER_URL).json() == saved
+        summary = client.put(f"{URL}/{request['id']}/tag-filter",
+                             json={"patterns": ["*horn*", "  red   ribbon "]}, headers=ORIGIN)
+        assert summary.json()["tag_filter"] == ["*horn*", "red ribbon"]
+        assert client.get(f"{URL}/{request['id']}").json()["tag_filter"] == ["*horn*", "red ribbon"]
+        assert client.get(URL).json()["items"][0]["tag_filter"] == ["*horn*", "red ribbon"]
+        missing = client.put(f"{URL}/{uuid4()}/tag-filter", json={"patterns": []}, headers=ORIGIN)
+        assert (missing.status_code, missing.json()["code"]) == (404, "not_found")
+
+        # Another owner: own empty global list, safe 404 for the foreign request's filter.
+        login(client, database, "bob")
+        assert client.get(TAG_FILTER_URL).json() == {"patterns": [], "updated_at": None}
+        foreign = client.put(f"{URL}/{request['id']}/tag-filter", json={"patterns": ["x"]},
+                             headers=ORIGIN)
+        assert (foreign.status_code, foreign.json()["code"]) == (404, "not_found")
+        assert client.put(TAG_FILTER_URL, json={"patterns": ["bob tag"]},
+                          headers=ORIGIN).status_code == 200
+        client.cookies.clear()
+        client.cookies.set(SESSION_COOKIE, session)
+        assert client.get(TAG_FILTER_URL).json()["patterns"] == ["* hair", "Thigh_Strap"]
+        assert client.get(f"{URL}/{request['id']}").json()["tag_filter"] == [
+            "*horn*", "red ribbon"]
+
+
+def test_accept_applies_global_and_request_filters_and_keeps_accepted_items(
+    database: Database,  # noqa: F811
+) -> None:
+    app, _provider = make_app(database)
+    with TestClient(app, base_url="https://testserver") as client:
+        login(client, database, "alice")
+        _run, jobs = dataset_jobs(client)
+        first = jobs[0]["id"]
+        request = create(client, [
+            {"job_id": first, "image_index": 0, "action": "add_tags",
+             "tags": ["white hair", "hat", "Thigh Strap"]},
+            {"job_id": first, "image_index": 1, "action": "add_tags", "tags": ["long_hair"]},
+            {"job_id": first, "image_index": 0, "action": "remove_tags", "tags": ["hat", "smile"]},
+            {"job_id": first, "image_index": 0, "action": "discard"},
+        ])
+        other = create(client, [
+            {"job_id": first, "image_index": 1, "action": "add_tags",
+             "tags": ["thigh strap", "blue horns"]},
+        ])
+        request_id = request["id"]
+        client.put(TAG_FILTER_URL, json={"patterns": ["* hair"]}, headers=ORIGIN)
+        client.put(f"{URL}/{request_id}/tag-filter", json={"patterns": ["thigh_strap"]},
+                   headers=ORIGIN)
+        assert items_by_no(client, request_id)[1]["applied_tags"] is None
+
+        result = decide(client, request_id, "accept", item_nos=[1])
+        assert (result["accepted"], result["filtered_tags"], result["fully_filtered"]) == (1, 2, 0)
+        assert view(client, first)["caption_tag_edits"] == {"0": {"add": ["hat"], "remove": []}}
+        assert items_by_no(client, request_id)[1]["applied_tags"] == ["hat"]
+
+        # Every tag filtered: accepted, but nothing changes for that image.
+        result = decide(client, request_id, "accept", item_nos=[2])
+        assert (result["accepted"], result["filtered_tags"], result["fully_filtered"]) == (1, 1, 1)
+        item = items_by_no(client, request_id)[2]
+        assert (item["status"], item["applied_tags"]) == ("accepted", [])
+        assert view(client, first)["caption_tag_edits"] == {"0": {"add": ["hat"], "remove": []}}
+
+        # The later acceptance wins over the applied (not the proposed) tags.
+        result = decide(client, request_id, "accept", item_nos=[3, 4])
+        assert (result["accepted"], result["filtered_tags"], result["fully_filtered"]) == (2, 0, 0)
+        assert view(client, first)["caption_tag_edits"] == {
+            "0": {"add": [], "remove": ["hat", "smile"]}}
+        assert items_by_no(client, request_id)[4]["applied_tags"] is None  # not a tag item
+
+        # Changing the filters later leaves accepted items and caption edits alone.
+        client.put(TAG_FILTER_URL, json={"patterns": ["hat", "smile"]}, headers=ORIGIN)
+        client.put(f"{URL}/{request_id}/tag-filter", json={"patterns": []}, headers=ORIGIN)
+        assert items_by_no(client, request_id)[1]["applied_tags"] == ["hat"]
+        assert items_by_no(client, request_id)[3]["applied_tags"] == ["hat", "smile"]
+        assert view(client, first)["caption_tag_edits"] == {
+            "0": {"add": [], "remove": ["hat", "smile"]}}
+
+        # Undo clears the applied tags and replays; accepting again uses the current filter.
+        assert decide(client, request_id, "undo", item_nos=[1])["reset"] == 1
+        assert items_by_no(client, request_id)[1]["applied_tags"] is None
+        assert view(client, first)["caption_tag_edits"] == {
+            "0": {"add": [], "remove": ["hat", "smile"]}}
+        result = decide(client, request_id, "accept", item_nos=[1])
+        assert (result["filtered_tags"], result["fully_filtered"]) == (1, 0)
+        assert items_by_no(client, request_id)[1]["applied_tags"] == ["white hair", "Thigh Strap"]
+        assert view(client, first)["caption_tag_edits"] == {
+            "0": {"add": ["white hair", "Thigh Strap"], "remove": ["hat", "smile"]}}
+
+        # Per-request lists apply only to their own request: global ∪ that request's list.
+        client.put(TAG_FILTER_URL, json={"patterns": ["*horn*"]}, headers=ORIGIN)
+        result = decide(client, other["id"], "accept", filter={"action": "add_tags"})
+        assert (result["accepted"], result["filtered_tags"]) == (1, 1)
+        assert items_by_no(client, other["id"])[1]["applied_tags"] == ["thigh strap"]
+        assert view(client, first)["caption_tag_edits"]["1"] == {
+            "add": ["thigh strap"], "remove": []}
+
+        # Reject of an accepted item reverts it and clears its applied tags.
+        assert decide(client, request_id, "reject", item_nos=[3])["rejected"] == 1
+        assert items_by_no(client, request_id)[3]["applied_tags"] is None
+        assert view(client, first)["caption_tag_edits"]["0"] == {
+            "add": ["white hair", "Thigh Strap"], "remove": []}
+        assert decide(client, request_id, "undo", item_nos=[1, 2, 4])["reset"] == 3
+        decide(client, other["id"], "undo", item_nos=[1])
+        assert view(client, first)["caption_tag_edits"] == {}
+        assert view(client, first)["discarded_images"] == []
+
+
+def test_manual_discard_from_tag_tiles_is_a_manual_mark(
+    database: Database,  # noqa: F811
+) -> None:
+    app, _provider = make_app(database)
+    with TestClient(app, base_url="https://testserver") as client:
+        _token, user, _session = login(client, database, "alice")
+        run, jobs = dataset_jobs(client)
+        first = jobs[0]["id"]
+        request = create(client, [
+            {"job_id": first, "image_index": 0, "action": "add_tags", "tags": ["hat"]},
+            {"job_id": first, "image_index": 0, "action": "discard"},
+            {"job_id": first, "image_index": 1, "action": "remove_tags", "tags": ["sky"]},
+        ])
+        request_id = request["id"]
+        # The page discards through the existing manual route while reviewing a tag item.
+        assert client.put(f"/api/generations/{first}/images/0/discard",
+                          headers=ORIGIN).status_code == 204
+        assert items_by_no(client, request_id)[1]["discarded"] is True
+        # Accepting and undoing the tag item and a matching discard item keeps the mark.
+        decide(client, request_id, "accept", item_nos=[1, 2])
+        decide(client, request_id, "undo", item_nos=[1, 2])
+        assert view(client, first)["discarded_images"] == [0]
+        assert items_by_no(client, request_id)[1]["discarded"] is True
+        # Restoring goes through the same manual route.
+        assert client.delete(f"/api/generations/{first}/images/0/discard",
+                             headers=ORIGIN).status_code == 204
+        assert items_by_no(client, request_id)[1]["discarded"] is False
+        # A purged image cannot be restored: the existing 409 the page reports.
+        store = JobStore(database)
+        assert client.put(f"/api/generations/{first}/images/1/discard",
+                          headers=ORIGIN).status_code == 204
+        assert store.begin_discarded_cleanup(user, run["id"]) == ("ready", [(first, 1)])
+        refused = client.delete(f"/api/generations/{first}/images/1/discard", headers=ORIGIN)
+        assert (refused.status_code, refused.json()["code"]) == (409, "image_purged")
+        item = items_by_no(client, request_id)[3]
+        assert (item["discarded"], item["purged"]) == (True, True)
+
+
+def test_schema28_upgrade_backfills_applied_tags_and_keeps_rows(tmp_path: Path) -> None:
+    upgraded = Database(tmp_path / "synthetic-schema28.sqlite3")
+    with sqlite3.connect(upgraded.path) as connection:
+        for resource in sorted(files("novelai_api").joinpath("migrations").iterdir(),
+                               key=lambda resource: resource.name):
+            if (resource.name.endswith(".sql")
+                    and resource.name <= "0028_dataset_review_requests.sql"):
+                connection.executescript(resource.read_text())
+                if resource.name == "0018_experiment_membership.sql":
+                    Database._backfill_experiment_membership(connection)
+                    connection.execute("PRAGMA user_version = 18")
+                    connection.commit()
+        connection.execute("INSERT INTO users VALUES ('synthetic-owner', 'Synthetic', 1)")
+    store = JobStore(upgraded)
+    job_id = store.create("synthetic-owner", GenerationRequest(**INPUT, seed=5))
+    with sqlite3.connect(upgraded.path) as connection:
+        connection.execute(
+            "INSERT INTO dataset_review_requests (id, user_id, title, source, thresholds_json, "
+            "score_keys_json, created_at) VALUES ('r', 'synthetic-owner', 't', '', '{}', '[]', 1)")
+        for number, action, tags, status, seq in (
+            (1, "add_tags", '["hat", "white hair"]', "accepted", 1),
+            (2, "remove_tags", '["sky"]', "pending", None),
+            (3, "discard", "[]", "accepted", 2),
+            (4, "remove_tags", '["smile"]', "rejected", None),
+        ):
+            connection.execute(
+                "INSERT INTO dataset_review_items (request_id, item_no, user_id, job_id, "
+                "image_index, action, tags_json, status, decided_at, decided_seq, applied) "
+                "VALUES ('r', ?, 'synthetic-owner', ?, 0, ?, ?, ?, ?, ?, ?)",
+                (number, job_id, action, tags, status, seq and 1, seq, int(action == "discard")))
+        connection.execute(
+            "INSERT INTO image_caption_tags VALUES ('synthetic-owner', ?, 0, "
+            "'[\"hat\", \"white hair\"]', '[]', 1)", (job_id,))
+        before = connection.execute(
+            "SELECT * FROM dataset_review_items ORDER BY item_no").fetchall()
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 28
+    assert not upgraded.check_ready()
+
+    upgraded.migrate()
+    upgraded.migrate()
+    assert upgraded.check_ready()
+    with sqlite3.connect(upgraded.path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 29
+        rows = connection.execute(
+            "SELECT * FROM dataset_review_items ORDER BY item_no").fetchall()
+        assert [row[:-1] for row in rows] == before
+        assert [row[-1] for row in rows] == ['["hat", "white hair"]', None, None, None]
+        assert connection.execute(
+            "SELECT tag_filter_json FROM dataset_review_requests").fetchall() == [("[]",)]
+        assert connection.execute("SELECT COUNT(*) FROM review_tag_filters").fetchone()[0] == 0
+        assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+    review = DatasetReviewStore(upgraded)
+    page = review.items("synthetic-owner", "r", action=None, status=None, sort="item",
+                        score_key=None, limit=10, offset=0)
+    assert page is not None
+    assert [item.applied_tags for item in page.items] == [["hat", "white hair"], None, None, None]
+    assert review.get("synthetic-owner", "r").tag_filter == []
+    edits = store.caption_tag_edits("synthetic-owner", [job_id])[job_id]
+    assert {index: edit.model_dump() for index, edit in edits.items()} == {
+        0: {"add": ["hat", "white hair"], "remove": []}}
+
+    # Readiness fails when the filter table or a new probed column is missing.
+    for statement in ("DROP TABLE review_tag_filters",
+                      "ALTER TABLE dataset_review_items DROP COLUMN applied_tags_json",
+                      "ALTER TABLE dataset_review_requests DROP COLUMN tag_filter_json"):
+        probe = Database(tmp_path / f"probe29-{len(statement)}.sqlite3")
         probe.migrate()
         with probe.connect(write=True) as connection:
             connection.execute(statement)

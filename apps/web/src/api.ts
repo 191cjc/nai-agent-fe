@@ -219,6 +219,8 @@ export interface ReviewRequestSummary {
   source: string
   thresholds: Record<string, number>
   score_keys: string[]
+  /** This request's additions to the owner's global tag filter. */
+  tag_filter: string[]
   created_at: number
   item_count: number
   pending_count: number
@@ -239,6 +241,8 @@ export interface ReviewItem {
   reason: string | null
   status: ReviewItemStatus
   decided_at: number | null
+  /** Accepted tag items: tags actually applied (item tags minus filtered); otherwise null. */
+  applied_tags: string[] | null
   image_url: string
   experiment_id: string | null
   ordinal: string | null
@@ -268,9 +272,16 @@ export interface ReviewDecisionResult {
   reset: number
   unchanged: number
   failed: number
+  /** Tags dropped by the tag filter across the items this call accepted. */
+  filtered_tags: number
+  /** Accepted items whose every tag was filtered (they change nothing). */
+  fully_filtered: number
   failures: { item_no: number; code: string }[]
   items: { item_no: number; status: ReviewItemStatus; decided_at: number | null }[]
 }
+
+/** The owner's global tag filter for accepting training-word items. */
+export interface ReviewTagFilter { patterns: string[]; updated_at: number | null }
 
 export interface HistoryPage {
   items: HistoryItem[]
@@ -585,6 +596,7 @@ export function errorText(error: unknown): string {
       invalid_review_items: '请求里有条目不是你的训练集图片，或有重复条目；整份请求未导入。',
       review_request_invalid: '请求文件格式不符合要求，整份请求未导入。',
       request_has_accepted: '这份请求还有已接受的条目，请先撤销后再删除。',
+      tag_filter_invalid: '训练词过滤规则不符合要求（不能只有 *、不能含逗号、每条最多 100 字、最多 500 条）。',
       mirror_dataset_required: '只能修改训练集中的图片。',
       experiment_conflict: '这组画风实验已经提交或实验信息不一致，请先检查历史记录。',
       experiment_run_active: '已有进行中的画风实验或训练集批跑，请查看其进度或手动停止。',
@@ -944,6 +956,20 @@ export class WorkspaceApi {
   decideReviewItems(id: string, decision: ReviewDecision, target: ReviewDecisionTarget): Promise<ReviewDecisionResult> {
     return this.request(`/api/dataset-review-requests/${encodeURIComponent(id)}/decisions`, {
       method: 'POST', body: JSON.stringify({ decision, ...target }),
+    })
+  }
+
+  reviewTagFilter(signal?: AbortSignal): Promise<ReviewTagFilter> {
+    return this.request('/api/dataset-review-tag-filter', { signal })
+  }
+
+  setReviewTagFilter(patterns: string[]): Promise<ReviewTagFilter> {
+    return this.request('/api/dataset-review-tag-filter', { method: 'PUT', body: JSON.stringify({ patterns }) })
+  }
+
+  setReviewRequestTagFilter(id: string, patterns: string[]): Promise<ReviewRequestSummary> {
+    return this.request(`/api/dataset-review-requests/${encodeURIComponent(id)}/tag-filter`, {
+      method: 'PUT', body: JSON.stringify({ patterns }),
     })
   }
 

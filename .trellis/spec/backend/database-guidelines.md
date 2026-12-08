@@ -28,7 +28,7 @@ generated image bytes to it.
   directories or change the process-wide umask.
 - Admin migrations run before API readiness. DB schema lives in the ordered SQL
   files under `migrations/`, from `0001_auth.sql` through
-  `0028_dataset_review_requests.sql`, with `PRAGMA user_version` and transactional scripts.
+  `0029_review_tag_filters.sql`, with `PRAGMA user_version` and transactional scripts.
   Store job parameters, effective
   seed, timestamps and outcome, including optional experiment metadata in
   settings_json. Durable compact run/cursor/seed/Stop state uses the schema3 run table; see
@@ -133,6 +133,13 @@ Schema28 adds owner-scoped `dataset_review_requests`, their `dataset_review_item
 They hold identifiers, short codes, tags and numbers only. Readiness probes all three;
 tests that simulate an older schema drop them too. See
 [Training-set Change Requests](./dataset-review-request-contract.md).
+
+Schema29 adds the per-owner `review_tag_filters(user_id PK, patterns_json, updated_at)`,
+`dataset_review_requests.tag_filter_json` (default `'[]'`) and nullable
+`dataset_review_items.applied_tags_json`, backfilled from `tags_json` for already accepted
+tag items. Readiness probes the table and both columns; tests that simulate an older
+schema drop `review_tag_filters` too. See
+[Training-set Change Requests](./dataset-review-request-contract.md#schema-29-0029_review_tag_filterssql).
 
 ## Validation & Error Matrix
 
