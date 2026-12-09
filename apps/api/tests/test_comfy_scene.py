@@ -23,12 +23,14 @@ from novelai_api.comfy.scene import (
     CharacterPreset,
     ComfyScene,
     ComfySceneCanvas,
+    ComfySceneFigure,
     SceneError,
     auto_region,
     base_text,
     compile_scene,
     figure_detail_texts,
     figure_negatives,
+    figure_text,
     render_pose,
     rendered_conflicts,
     repaint_seed,
@@ -84,6 +86,33 @@ def canonical(graph: dict) -> list[str]:
     return sorted(signature(node_id) for node_id in live)
 
 
+def strip_te(graph: dict) -> dict:
+    """The graph without the figure text-encoder LoRAs (``{n}c`` LoraLoader with model
+    strength 0, ``{n}n`` CLIPNegPip on it), their prompts re-linked to the shared clip.
+
+    The verified jobs predate them (character LoRAs were model-only until 12-08)."""
+    te = {node_id for node_id, node in graph.items()
+          if node["class_type"] == "LoraLoader" and node_id.endswith("c")
+          and node["inputs"]["strength_model"] == 0.0}
+    shared = {json.dumps(node["inputs"]["clip"]): node_id for node_id, node in graph.items()
+              if node["class_type"] == "CLIPNegPip" and node["inputs"]["clip"][0] not in te}
+    links = {}
+    for node_id in te:
+        links[node_id] = graph[node_id]["inputs"]["clip"]
+    for node_id, node in graph.items():
+        if node["class_type"] == "CLIPNegPip" and node["inputs"]["clip"][0] in te:
+            source = json.dumps(graph[node["inputs"]["clip"][0]]["inputs"]["clip"])
+            links[node_id] = [shared[source], 1]
+    plain = {}
+    for node_id, node in graph.items():
+        if node_id in links:
+            continue
+        inputs = {name: links[value[0]] if _is_link(value) and value[0] in links else value
+                  for name, value in node["inputs"].items()}
+        plain[node_id] = {**node, "inputs": inputs}
+    return plain
+
+
 def scene_from_pose(key: str, characters: list[str | None], **overrides) -> ComfyScene:
     pose = POSES[key]
     figures = []
@@ -117,7 +146,8 @@ def test_duo_t4_matches_verified_graph() -> None:
     scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG], conflict_negatives="off")
     compiled = compile_scene(scene, PRESETS, SEED)
     expected = fixture("verified_duo_t4.json", SEED)
-    assert canonical(compiled.graph) == canonical(expected)
+    assert {"1001c", "1001n", "1002c", "1002n"} <= set(compiled.graph)
+    assert canonical(strip_te(compiled.graph)) == canonical(expected)
     texts = {n["inputs"]["text"] for n in compiled.graph.values() if "text" in n["inputs"]}
     assert texts == {n["inputs"]["text"] for n in expected.values() if "text" in n["inputs"]}
     assert compiled.outputs == {"9": "final"} and compiled.seed_node == "3"
@@ -134,7 +164,8 @@ def test_duo_regional_repaint_matches_verified_graph() -> None:
     # The verified job also carried the unused T4 prompt nodes 61/62; ComfyUI only runs
     # nodes reachable from outputs, which is what the canonical form compares.
     expected = fixture("verified_duo_regional_repaint.json", SEED)
-    assert canonical(compiled.graph) == canonical(expected)
+    assert {"1301c", "1301n", "1302c", "1302n"} <= set(compiled.graph)
+    assert canonical(strip_te(compiled.graph)) == canonical(expected)
     loras = [n["inputs"]["strength_model"] for n in compiled.graph.values()
              if n["class_type"] == "LoraLoaderModelOnly"]
     assert sorted(loras) == [0.35, 0.35, 0.7, 0.7]
@@ -149,7 +180,7 @@ def test_trio_t4_matches_verified_graph() -> None:
         "4girls", "3girls")
     expected["62"]["inputs"]["text"] = expected["7"]["inputs"]["text"]
     compiled = compile_scene(scene, PRESETS, SEED)
-    assert canonical(compiled.graph) == canonical(expected)
+    assert canonical(strip_te(compiled.graph)) == canonical(expected)
     assert "blonde hair girl in middle" in compiled.graph["6"]["inputs"]["text"]
 
 
@@ -847,3 +878,145 @@ def test_base_upscale_uses_the_upscale_model_then_scales_down() -> None:
         ComfyScene.model_validate({**scene.model_dump(mode="json"),
                                    "base": {**scene.base.model_dump(mode="json"),
                                             "upscale_model": "../x.pth"}})
+
+
+# Figure-scoped character LoRA text encoder (12-08) -------------------------------------------
+def _te_nodes(graph: dict) -> set[str]:
+    return {node_id for node_id in graph if node_id[-1] in "cn" and node_id[:-1].isdigit()}
+
+
+def _users(graph: dict, node_id: str) -> set[str]:
+    return {user for user, node in graph.items()
+            if any(_is_link(value) and value[0] == node_id for value in node["inputs"].values())}
+
+
+def test_figure_te_lora_encodes_only_that_figures_prompts_on_skeleton_scenes() -> None:
+    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG],
+                            face_detail={"enabled": True})
+    figures = [scene.figures[0], scene.figures[1].model_copy(update={"lora_strength": 0.6})]
+    graph = compile_scene(scene.model_copy(update={"figures": figures}), PRESETS, SEED).graph
+    assert graph["1001c"] == {
+        "class_type": "LoraLoader", "_meta": {"title": "角色 LoRA 文本编码"},
+        "inputs": {"lora_name": PRESETS[HEILONG].lora_name, "strength_model": 0.0,
+                   "strength_clip": PRESETS[HEILONG].strength, "model": ["4", 0],
+                   "clip": ["11", 1]}}
+    assert graph["1002c"]["inputs"]["lora_name"] == PRESETS[BAILONG].lora_name
+    assert graph["1002c"]["inputs"]["strength_clip"] == 0.6  # the figure's own strength
+    for index in range(2):
+        prefix = str(1001 + index)
+        assert graph[prefix + "n"] == {"class_type": "CLIPNegPip", "inputs": {
+            "model": ["4", 0], "clip": [prefix + "c", 1]}}
+        # Regional prompt (NegPiP) and face-detailer positive; nothing else.
+        assert graph[str(1101 + index)]["inputs"]["clip"] == [prefix + "n", 1]
+        assert graph[str(3002 + 10 * index)]["inputs"]["clip"] == [prefix + "c", 1]
+        assert _users(graph, prefix + "n") == {str(1101 + index)}
+        assert _users(graph, prefix + "c") == {prefix + "n", str(3002 + 10 * index)}
+        # Face negative and the detailer keep the style clip.
+        assert graph[str(3003 + 10 * index)]["inputs"]["clip"] == ["11", 1]
+        assert graph[str(3004 + 10 * index)]["inputs"]["clip"] == ["11", 1]
+    # Scene prompt, negative and the whole-image T4 repaint never see a character TE.
+    assert graph["6"]["inputs"]["clip"] == ["14", 1] and graph["7"]["inputs"]["clip"] == ["14", 1]
+    assert graph["61"]["inputs"]["clip"] == ["60", 1]
+    # Model side unchanged: model-only loaders chained before NegPiP.
+    assert graph["1001"]["class_type"] == "LoraLoaderModelOnly"
+    assert graph["14"]["inputs"]["model"] == ["1002", 0]
+
+
+def test_figure_te_lora_skips_figures_without_lora_and_scenes_without_loras() -> None:
+    mixed = compile_scene(scene_from_pose("close-duo-stand", [HEILONG, None]), PRESETS,
+                          SEED).graph
+    assert _te_nodes(mixed) == {"1001c", "1001n"}
+    assert mixed["1102"]["inputs"]["clip"] == ["14", 1]
+    plain = scene_from_pose("close-duo-stand", [None, None],
+                            repaint={"mode": "regional"}, face_detail={"enabled": True})
+    assert not _te_nodes(compile_scene(plain, PRESETS, SEED).graph)
+
+
+def test_regional_repaint_uses_each_figures_prompt_with_its_own_te() -> None:
+    scene = scene_from_pose("close-duo-stand", [HEILONG, BAILONG],
+                            repaint={"mode": "regional", "regional_lora_scale": 0.5})
+    graph = compile_scene(scene, PRESETS, SEED).graph
+    texts = [figure_text(scene, PRESETS, index) for index in range(2)]
+    for index, preset_id in enumerate((HEILONG, BAILONG)):
+        prefix = str(1301 + index)
+        strength = PRESETS[preset_id].strength
+        # Model half scaled by regional_lora_scale, text-encoder half at full strength.
+        assert graph[prefix]["inputs"]["strength_model"] == round(strength * 0.5, 6)
+        assert graph[prefix + "c"]["inputs"]["strength_clip"] == strength
+        assert graph[prefix + "c"]["inputs"]["clip"] == ["60", 1]
+        assert graph[prefix + "n"]["inputs"]["clip"] == [prefix + "c", 1]
+        repaint = graph[str(1401 + index)]["inputs"]
+        assert repaint["clip"] == [prefix + "n", 1] and repaint["text"] == texts[index]
+        assert PRESETS[preset_id].trigger in repaint["text"]
+        assert _users(graph, prefix + "n") == {str(1401 + index)}
+    assert graph["111"]["inputs"]["clip"] == ["110", 1]  # scene prompt: shared repaint clip
+    assert graph["112"]["inputs"]["clip"] == ["110", 1]
+    assert graph["110"]["inputs"]["clip"] == ["60", 1]
+
+
+def test_single_figure_merged_prompt_uses_its_te() -> None:
+    scene, presets = _single_scene()
+    graph = compile_scene(scene, presets, SEED).graph
+    assert graph["6"]["inputs"]["clip"] == ["1001n", 1]
+    assert graph["7"]["inputs"]["clip"] == ["14", 1]
+    assert graph["1001c"]["inputs"]["strength_clip"] == 0.8
+    regional, _ = _single_scene(mode="regional")
+    regional_graph = compile_scene(regional, presets, SEED).graph
+    assert regional_graph["111"]["inputs"]["clip"] == ["1301n", 1]
+    assert regional_graph["112"]["inputs"]["clip"] == ["110", 1]
+
+
+def test_base_scene_figures_use_their_te_in_both_passes_and_the_face_detailer() -> None:
+    graph = compile_scene(_base_duo(), PRESETS, 5, "ab" * 32).graph
+    assert _te_nodes(graph) == {"1001c", "1002c"}  # no NegPiP in base scenes
+    for index, (preset_id, word) in enumerate(((HEILONG, "smile"), (BAILONG, "wink"))):
+        prefix, b = str(1001 + index), 2100 + 10 * index
+        assert graph[prefix + "c"]["inputs"]["clip"] == ["11", 1]
+        assert graph[prefix + "c"]["inputs"]["strength_model"] == 0.0
+        for suffix in ("", "u"):  # first pass and upscale repaint
+            positive = graph[f"{b + 1}{suffix}"]["inputs"]
+            assert positive["clip"] == [prefix + "c", 1]
+            assert positive["text"].startswith(PRESETS[preset_id].trigger + ", ")
+            assert word in positive["text"]
+            assert graph[f"{b + 2}{suffix}"]["inputs"]["clip"] == ["11", 1]
+            assert graph[f"{b + 3}{suffix}"]["inputs"]["model"] == [prefix, 0]
+        assert graph[str(3002 + 10 * index)]["inputs"]["clip"] == [prefix + "c", 1]
+        assert _users(graph, prefix + "c") == {f"{b + 1}", f"{b + 1}u",
+                                                str(3002 + 10 * index)}
+    for suffix in ("", "u"):
+        assert graph[f"6{suffix}"]["inputs"]["clip"] == ["11", 1]
+        assert graph[f"7{suffix}"]["inputs"]["clip"] == ["11", 1]
+    single = ComfyScene.model_validate({
+        "canvas": {"w": 832, "h": 1216},
+        "base": {"generation_id": "00000000-0000-4000-8000-0000000000aa"},
+        "figures": [{"joints": [None] * 18, "character_preset": MIYA, "prompt": "1girl"}]})
+    single_graph = compile_scene(single, PRESETS, 5, "ab" * 32).graph
+    for suffix in ("", "u"):
+        assert single_graph[f"1101{suffix}"]["inputs"]["clip"] == ["1001c", 1]
+        assert single_graph[f"1151{suffix}"]["inputs"]["clip"] == ["11", 1]
+    assert single_graph["1001c"]["inputs"]["clip"] == ["11", 1]  # style clip (default style)
+
+
+@pytest.mark.parametrize(("tag", "hair"), [
+    ("white hair", "white hair"), ("white_hair", "white hair"),
+    ("(white hair:1.2)", "white hair"), ("((white hair))", "white hair"),
+    ("[white hair]", "white hair"), ("{White_Hair}", "white hair"),
+    ("(dark blue hair:1.1)", "dark blue hair"), ("( light_pink_hair : 0.9 )", "light pink hair"),
+    ("(dark blue hair flower:1.1)", None), ("hair flower", None), ("blue hair ornament", None),
+    ("(white hair:-1)", None), ("hair between eyes", None),
+])
+def test_hair_hint_reads_weighted_tags(tag, hair) -> None:
+    from novelai_api.comfy.scene import _hair
+
+    figure = ComfySceneFigure(joints=[None] * 18, prompt=f"1girl, {tag}, smile")
+    assert _hair(figure, None) == hair
+
+
+def test_hair_hint_skips_hair_flower_and_finds_the_real_colour() -> None:
+    from novelai_api.comfy.scene import _hair
+
+    preset = CharacterPreset(id=MIYA, name="X", lora_name=None, trigger="", strength=1.0,
+                             positive="(dark blue hair flower:1.1), hair flower, "
+                                      "((white_hair)), blue eyes", negative="")
+    figure = ComfySceneFigure(joints=[None] * 18, prompt="1girl, black hair")
+    assert _hair(figure, preset) == "white hair"

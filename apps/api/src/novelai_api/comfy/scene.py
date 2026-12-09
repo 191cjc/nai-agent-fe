@@ -78,6 +78,9 @@ _POSITIONS = "{positions}"
 
 # Fixed node ids. Figure i (1-based) uses 1000+i (LoRA), 1100+i (prompt), 1200+i (mask),
 # and 1300/1400/1500+i for the regional repaint copies, so any figure count fits.
+# A figure with a character LoRA also gets its text-encoder half for its own prompts:
+# LoraLoader "{1000+i}c" (strength_model 0) on the style clip, plus CLIPNegPip "{1000+i}n"
+# in skeleton scenes; regional repaint "{1300+i}c" / "{1300+i}n" on the repaint clip.
 CKPT, LATENT, BASE_TEXT, NEGATIVE_TEXT, FIRST_SAMPLER, DECODE, SAVE = (
     "4", "5", "6", "7", "3", "8", "9")
 STYLE, NEGPIP, BASE_MASK, COUPLE = "11", "14", "40", "50"
@@ -701,10 +704,19 @@ def _figure_noun(figure: ComfySceneFigure) -> str:
 
 
 def _hair(figure: ComfySceneFigure, preset: CharacterPreset | None) -> str | None:
+    """The first hair-colour tag (preset first), plain: ``(white_hair:1.2)`` -> ``white hair``.
+
+    Emphasis/weights (``(x:1.2)``, ``((x))``, ``[x]``, ``{x}``) and underscores are ignored;
+    a tag weighted to zero or below is not the figure's colour. Only whole ``<colour> hair``
+    tags count, so ``hair flower`` / ``(dark blue hair flower:1.1)`` never do.
+    """
     for source in ((preset.positive if preset else ""), figure.prompt):
         for tag in split_tags(source):
-            if _HAIR.match(_norm(tag)):
-                return _norm(tag)
+            text, weight = bare(tag)
+            if weight is not None and weight <= 0:
+                continue
+            if _HAIR.match(_norm(text)):
+                return _norm(text)
     return None
 
 
@@ -798,6 +810,26 @@ def _text(graph: _Graph, node_id: str, clip: list, text: str, title: str | None 
     return graph.add(node_id, "CLIPTextEncode", title, clip=clip, text=text)
 
 
+def _figure_clip(graph: _Graph, prefix: str, lora_name: str, strength: float, clip: list,
+                 negpip: bool = False) -> list:
+    """``clip`` + the text-encoder half of a figure's character LoRA (``{prefix}c``).
+
+    Character LoRAs are trained with trigger-only captions and a trained text encoder, so
+    the trigger only means the character through this clip (GPU test 12-07). It encodes
+    nothing but that figure's own positive prompts; other figures and the scene prompt keep
+    ``clip``, so one character's text encoder cannot bleed into another. The model half
+    stays in the model-only loaders (``strength_model`` 0 here). ``negpip`` adds a
+    ``CLIPNegPip`` ``{prefix}n`` for prompts with NegPiP negatives.
+    """
+    graph.add(f"{prefix}c", "LoraLoader", "角色 LoRA 文本编码", lora_name=lora_name,
+              strength_model=0.0, strength_clip=_round(strength), model=[CKPT, 0], clip=clip)
+    figure_clip = [f"{prefix}c", 1]
+    if negpip:
+        graph.add(f"{prefix}n", "CLIPNegPip", model=[CKPT, 0], clip=figure_clip)
+        figure_clip = [f"{prefix}n", 1]
+    return figure_clip
+
+
 def _sampler(graph: _Graph, node_id: str, scene: ComfyScene, *, seed: int, steps: int,
              denoise: float, model: list, positive: list, negative: list, latent: list):
     return graph.add(node_id, "KSampler", seed=seed, steps=steps, cfg=_round(scene.sampler.cfg),
@@ -858,12 +890,14 @@ def figure_detail_texts(scene: ComfyScene, presets: dict[str, CharacterPreset],
 
 
 def face_detail(graph: _Graph, scene: ComfyScene, seed: int, image: list, clip: list,
-                vae: list, figures: list[tuple[list, str, str]],
+                vae: list, figures: list[tuple[list, list, str, str]],
                 regions: list[ComfySceneRegion | None],
                 masks: list[list] | None = None) -> list:
     """Detect faces once, then re-draw each figure's face with that figure's LoRA/prompt.
 
-    ``figures`` holds (model, positive, negative) per figure. With several figures a face
+    ``figures`` holds (model, positive clip, positive, negative) per figure; the positive
+    clip carries the figure's own character LoRA text encoder (see ``_figure_clip``), the
+    negative and the detailer use the shared ``clip``. With several figures a face
     belongs to the figure whose region (brush mask when given, else its box) holds at least
     half of it; the largest such face is re-drawn. Faces in no region are left alone, so a
     stray or missing detection cannot shift another figure's LoRA onto a face. A single
@@ -878,7 +912,7 @@ def face_detail(graph: _Graph, scene: ComfyScene, seed: int, image: list, clip: 
         if not masks:
             graph.add(FACE_EMPTY, "SolidMask", value=0.0, width=scene.canvas.w,
                       height=scene.canvas.h)
-    for index, (figure_model, positive, negative) in enumerate(figures):
+    for index, (figure_model, figure_clip, positive, negative) in enumerate(figures):
         b = FACE_BASE + 10 * index
         figure_segs = segs
         if several:
@@ -886,7 +920,7 @@ def face_detail(graph: _Graph, scene: ComfyScene, seed: int, image: list, clip: 
                                         masks[index] if masks else None)
         image = _detailer(graph, b, f"脸部细化 {index + 1}", scene, settings, image,
                           figure_segs, figure_model, clip, vae, face_seed(seed, index),
-                          positive, negative)
+                          positive, negative, figure_clip)
     return image
 
 
@@ -930,13 +964,17 @@ def _detect(graph: _Graph, detector_id: str, segs_id: str, title: str, model_nam
 def _detailer(graph: _Graph, b: int, title: str, scene: ComfyScene,
               settings: ComfySceneFaceDetail | ComfySceneHandDetail, image: list, segs: list,
               model: list, clip: list, vae: list, seed: int, positive: str,
-              negative: str) -> list:
-    """DetailerForEach ``b + 4`` with texts ``b + 2`` / ``b + 3``."""
+              negative: str, positive_clip: list | None = None) -> list:
+    """DetailerForEach ``b + 4`` with texts ``b + 2`` / ``b + 3``.
+
+    ``positive_clip`` (default ``clip``) encodes the positive text only.
+    """
     return graph.add(
         str(b + 4), "DetailerForEach", title, image=image, segs=segs, model=model, clip=clip,
         vae=vae, guide_size=512, guide_size_for=True, max_size=1024, seed=seed,
         steps=settings.steps, cfg=_round(scene.sampler.cfg), sampler_name=scene.sampler.name,
-        scheduler=scene.sampler.scheduler, positive=_text(graph, str(b + 2), clip, positive),
+        scheduler=scene.sampler.scheduler,
+        positive=_text(graph, str(b + 2), positive_clip or clip, positive),
         negative=_text(graph, str(b + 3), clip, negative), denoise=_round(settings.denoise),
         feather=5, noise_mask=True, force_inpaint=True, wildcard="", cycle=1)
 
@@ -1070,18 +1108,21 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
         warnings.append(f"底图重绘使用 {sampler}（区域采样不能用 ancestral 采样器）")
     loras = [scene.style.lora] if scene.style.lora else []
 
-    def figure_parts(index: int) -> tuple[list, str, str]:
+    def figure_parts(index: int) -> tuple[list, list, str, str]:
+        """(model, clip of the figure's positive text, positive, negative) of one figure."""
         figure, preset = figures[index], resolved[index]
-        figure_model = model
+        figure_model, figure_clip = model, clip
         if preset is not None and preset.lora_name:
             strength = figure.lora_strength if figure.lora_strength is not None \
                 else preset.strength
             figure_model = graph.add(str(1001 + index), "LoraLoaderModelOnly",
                                      lora_name=preset.lora_name,
                                      strength_model=_round(strength), model=model)
+            figure_clip = _figure_clip(graph, str(1001 + index), preset.lora_name, strength,
+                                       clip)
             loras.append(preset.lora_name)
         positive, negative = figure_detail_texts(scene, presets, index)
-        return figure_model, positive, negative
+        return figure_model, figure_clip, positive, negative
 
     structure = scene.structure
     if structure.enabled:
@@ -1103,9 +1144,9 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
     def regional(node_id: str, samples: list, denoise: float, node_seed: int,
                  suffix: str) -> list:
         if len(figures) == 1:
-            figure_model, positive, negative = parts[0]
+            figure_model, figure_clip, positive, negative = parts[0]
             positive_cond, negative_cond = locked(
-                f"1102{suffix}", _text(graph, f"1101{suffix}", clip, positive),
+                f"1102{suffix}", _text(graph, f"1101{suffix}", figure_clip, positive),
                 _text(graph, f"1151{suffix}", clip, negative))
             return graph.add(node_id, "KSampler", seed=node_seed, steps=scene.sampler.steps,
                              cfg=_round(scene.sampler.cfg), sampler_name=sampler,
@@ -1124,10 +1165,10 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
                              scheduler=scene.sampler.scheduler, sigma_factor=1.0,
                              basic_pipe=pipe)
         combined: dict[str, Any] = {}
-        for index, (figure_model, positive, negative) in enumerate(parts):
+        for index, (figure_model, figure_clip, positive, negative) in enumerate(parts):
             b = 2100 + 10 * index
             figure_positive, figure_negative = locked(
-                f"{b + 7}{suffix}", _text(graph, f"{b + 1}{suffix}", clip, positive),
+                f"{b + 7}{suffix}", _text(graph, f"{b + 1}{suffix}", figure_clip, positive),
                 _text(graph, f"{b + 2}{suffix}", clip, negative))
             figure_pipe = graph.add(
                 f"{b + 3}{suffix}", "ToBasicPipe", model=figure_model, clip=clip, vae=vae,
@@ -1232,9 +1273,16 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
               batch_size=1)
     latent = [LATENT, 0]
     use_negpip = count > 0
+    style_clip = clip
     if use_negpip:
         graph.add(NEGPIP, "CLIPNegPip", "NegPiP（允许负权重）", model=model, clip=clip)
         model, clip = [NEGPIP, 0], [NEGPIP, 1]
+    # Figure i's own prompts: style clip + its LoRA's text encoder ({1001+i}c) + NegPiP
+    # ({1001+i}n); figures without a LoRA use the shared clip.
+    figure_clips = [clip] * count
+    for index, preset, strength in lora_figures:
+        figure_clips[index] = _figure_clip(graph, str(1001 + index), preset.lora_name, strength,
+                                           style_clip, negpip=use_negpip)
 
     texts = [figure_text(scene, presets, index) for index in range(count)]
     scene_text = base_text(scene, presets)
@@ -1250,7 +1298,9 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
     else:
         main_text = scene_text
         repaint_text = scene_text
-    positive = _text(graph, BASE_TEXT, clip, main_text, "整体构图")
+    # One figure: the merged prompt is that figure's own prompt (no other figure to bleed into).
+    positive = _text(graph, BASE_TEXT, figure_clips[0] if count == 1 else clip, main_text,
+                     "整体构图")
     negative = _text(graph, NEGATIVE_TEXT, clip, scene.negative, "负向")
     sampler_model = model
     if count > 1:
@@ -1258,7 +1308,8 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
         couple["base_mask"] = _mask(graph, BASE_MASK, latent, None, scene.coupling.base,
                                     "整体区域")
         for index in range(count):
-            couple[f"cond_{index + 1}"] = _text(graph, str(1101 + index), clip, texts[index])
+            couple[f"cond_{index + 1}"] = _text(graph, str(1101 + index), figure_clips[index],
+                                                texts[index])
             couple[f"mask_{index + 1}"] = _mask(graph, str(1201 + index), latent, regions[index],
                                                 scene.coupling.region)
         sampler_model = graph.add(COUPLE, "AttentionCouplePPM", "Attention Couple", **couple)
@@ -1330,16 +1381,25 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
                                         strength * scene.repaint.regional_lora_scale),
                                     model=r_model)
             graph.add(R_NEGPIP, "CLIPNegPip", model=r_model, clip=r_clip)
+            # Figure i's repaint prompts: repaint clip + its LoRA's text encoder at the full
+            # figure strength ({1301+i}c, NegPiP {1301+i}n); regional_lora_scale only
+            # scales the model half.
+            r_figure_clips = [[R_NEGPIP, 1]] * count
+            for index, preset, strength in lora_figures:
+                r_figure_clips[index] = _figure_clip(graph, str(1301 + index),
+                                                     preset.lora_name, strength, r_clip,
+                                                     negpip=True)
             r_model, r_clip = [R_NEGPIP, 0], [R_NEGPIP, 1]
-            r_positive = _text(graph, R_TEXT, r_clip, main_text)
+            r_positive = _text(graph, R_TEXT, r_figure_clips[0] if count == 1 else r_clip,
+                               main_text)
             r_negative = _text(graph, R_NEGATIVE, r_clip, scene.negative)
             if count > 1:
                 couple = {"model": r_model, "base_cond": r_positive,
                           "base_mask": _mask(graph, R_BASE_MASK, upscaled, None,
                                              scene.coupling.base)}
                 for index in range(count):
-                    couple[f"cond_{index + 1}"] = _text(graph, str(1401 + index), r_clip,
-                                                        texts[index])
+                    couple[f"cond_{index + 1}"] = _text(graph, str(1401 + index),
+                                                        r_figure_clips[index], texts[index])
                     couple[f"mask_{index + 1}"] = _mask(graph, str(1501 + index), upscaled,
                                                         regions[index], scene.coupling.region)
                 r_model = graph.add(R_COUPLE, "AttentionCouplePPM", **couple)
@@ -1358,14 +1418,17 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
         # Each figure's own character LoRA on the style model.
         detail_figures = []
         for index, figure in enumerate(figures):
-            preset, figure_model = resolved[index], detail_model
+            preset, figure_model, figure_clip = resolved[index], detail_model, detail_clip
             if preset is not None and preset.lora_name:
                 strength = figure.lora_strength if figure.lora_strength is not None \
                     else preset.strength
                 figure_model = graph.add(str(FACE_BASE + 10 * index + 5), "LoraLoaderModelOnly",
                                          lora_name=preset.lora_name,
                                          strength_model=_round(strength), model=detail_model)
-            detail_figures.append((figure_model, *figure_detail_texts(scene, presets, index)))
+                # The first pass's text-encoder LoRA sits on the same style clip (no NegPiP).
+                figure_clip = [str(1001 + index) + "c", 1]
+            detail_figures.append((figure_model, figure_clip,
+                                   *figure_detail_texts(scene, presets, index)))
         if detail_figures:
             final = face_detail(graph, scene, seed, final, detail_clip, vae, detail_figures,
                                 regions)

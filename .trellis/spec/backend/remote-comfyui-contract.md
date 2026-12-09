@@ -114,7 +114,8 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 - `comfy/scene.py` is pure: `ComfyScene` (version 1) -> `compile_scene(scene, presets, seed)`
   -> graph + pose PNG + `outputs` roles. Golden tests (`test_comfy_scene.py`) compare the
   graph canonically (links by upstream signature, reachable from SaveImage) with the
-  verified duo T4 / duo regional / trio T4 jobs in `tests/fixtures/comfy_scene/`. Keep
+  verified duo T4 / duo regional / trio T4 jobs in `tests/fixtures/comfy_scene/` (minus the
+  figure text-encoder nodes, see below). Keep
   that parity when changing node layout; node ids are fixed (figure i: 1000+i LoRA,
   1100+i prompt, 1200+i mask, 1300..1500+i regional copies; first-pass save `81`).
 - T4 repaint character LoRA (2026-11-26): `repaint.character_lora_scale` in [0, 1], API
@@ -126,8 +127,20 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   add a warning (whole-image LoRAs may mix features). `regional`/`off` ignore it. The web
   editor defaults new drafts and drafts without the field to 0.35; run summaries read the
   frozen value (missing = 0).
-- Character LoRAs are always `LoraLoaderModelOnly` (also for one figure). Figures without
-  a LoRA get no trigger. Preset and extra negatives always apply (weight 1.0).
+- Character LoRAs are always `LoraLoaderModelOnly` on the model side (also for one figure).
+  Figures without a LoRA get no trigger. Preset and extra negatives always apply (weight 1.0).
+- Figure-scoped character text encoder (2026-12-08; GPU test 12-07: trigger-only captions +
+  model-only loading lost identity/hair colour). Each LoRA figure i (0-based) also loads its
+  LoRA clip-only: `LoraLoader` `{1001+i}c` (strength_model 0, strength_clip = figure strength,
+  model `[4,0]`) on the style clip (`11`/`4`), plus `CLIPNegPip` `{1001+i}n` in skeleton
+  scenes. That clip encodes **only that figure's own positive prompts**: regional prompt
+  `1101+i` (one figure: the merged prompt `6`), regional repaint `1401+i` on `{1301+i}c`/`n`
+  (repaint clip `60`/`4`, full figure strength — `regional_lora_scale` scales the model half
+  only; one figure: `111`), base scenes `1101{s}` / `{2100+10i+1}{s}` in both passes, face
+  detailer `{3000+10i+2}`. Scene prompts, negatives, other figures, hand detailer and the
+  whole-image T4 repaint (`61/62`; its `1601+i` already loads model+clip when
+  `character_lora_scale > 0`) keep the shared clip. Scenes without character LoRAs are
+  unchanged; golden tests compare after `strip_te` removes these nodes.
 - Conflict negatives (`ComfyScene.conflict_negatives`, `"auto"` default / `"off"`;
   `comfy/feature_conflicts.py`): with 2+ figures each figure negates the other figures'
   preset positive tags that conflict with its own tags (figure prompt + preset positive),
@@ -150,7 +163,10 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   normaliser applies the same rule. The compile preview returns `figure_negatives`
   (per figure, as rendered) for the 「自动负面词」 block in each figure card.
   Position hints (`<hair> girl on left|in middle|on right`) come from region centres and
-  go at `{positions}` in the base prompt, else after its leading count/group tags.
+  go at `{positions}` in the base prompt, else after its leading count/group tags. `<hair>`
+  is the first whole `<colour> hair` tag (preset positive, then figure prompt) with emphasis,
+  weights and underscores removed (`(white_hair:1.2)`, `((x))`, `[x]` → `white hair`);
+  weights ≤ 0 are skipped and `hair flower` / `(dark blue hair flower:1.1)` never match.
 - Pose PNG: COCO-18 limb table/colours of the reference scripts, joints normalized to
   the canvas, hidden joints `null` (their limbs skipped), half line width
   `max(4, round(line_width * h))` with default `1/64`. Built-in poses
