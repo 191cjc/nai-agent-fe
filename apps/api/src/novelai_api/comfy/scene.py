@@ -113,6 +113,9 @@ HAND_DETECTOR, HAND_SEGS, HAND_BASE = "302", "303", 3500
 HAND_MODEL = "bbox/hand_yolov8s.pt"
 HAND_PROMPT = "hands, fingers, detailed hands"
 HAND_SEED = 30  # repaint_seed number of the hand detailer (faces use 10 + rank)
+# Inpaint composite: empty canvas mask 4000, scaled base 4001; repainted figure i (0-based
+# among the ticked ones) uses 4010 + 10 * i (+0 box, +1 feather, +2 placed mask, +3 paste).
+INPAINT_ZERO, INPAINT_BASE_SCALE, INPAINT_BASE = "4000", "4001", 4010
 
 
 class SceneError(ValueError):
@@ -256,6 +259,7 @@ class ComfySceneFigure(BaseModel):
     # Brush region (NovelAI-base repaints): run lengths over the MASK_CELL grid of the
     # canvas, row-major, alternating unpainted/painted and starting with unpainted.
     mask: str | None = Field(None, max_length=400_000, pattern=r"^\d+(,\d+)*$")
+    repaint: bool = True  # inpaint bases: false = keep this figure exactly as in the base
 
     @field_validator("joints")
     @classmethod
@@ -299,18 +303,25 @@ def _drop_legacy_regions(data: Any) -> Any:
 
 
 class ComfySceneBase(BaseModel):
-    """The img2img base: a stored NovelAI result or an owner-uploaded picture (exactly one)."""
+    """The img2img base: a NovelAI result, an uploaded picture or a ComfyUI gallery image."""
 
     model_config = ConfigDict(extra="forbid")
     generation_id: uuid.UUID | None = None
     image_index: int = Field(0, ge=0, le=7)
     upload_id: uuid.UUID | None = None  # comfy_base_uploads
+    # Refining: a ComfyUI gallery image of this owner; source_run_id only links back to it.
+    comfy_image_id: uuid.UUID | None = None
+    source_run_id: uuid.UUID | None = None
     denoise: float = Field(0.55, ge=0.05, le=1)
     # 1 = no second pass; otherwise upscale by this factor and repaint at upscale_denoise
     upscale: float = Field(1.5, ge=1, le=2)
     upscale_denoise: float = Field(0.5, ge=0.05, le=1)
     # "" = interpolate (repaint.upscale_method); otherwise this upscale model, then scale down
     upscale_model: str = Field(DEFAULT_UPSCALE_MODEL, max_length=200)
+    # Inpaint: only figures with ``repaint`` are redrawn, inside their region boxes; the
+    # result is composited back onto the base so everything outside stays identical.
+    inpaint: bool = False
+    feather: float = Field(0.03, ge=0, le=0.2)  # mask edge, fraction of the shorter side
 
     @model_validator(mode="before")
     @classmethod
@@ -324,8 +335,12 @@ class ComfySceneBase(BaseModel):
 
     @model_validator(mode="after")
     def _one_source(self) -> ComfySceneBase:
-        if (self.generation_id is None) == (self.upload_id is None):
-            raise ValueError("The base needs either a NovelAI result or an uploaded picture")
+        sources = (self.generation_id is not None, self.upload_id is not None,
+                   self.comfy_image_id is not None)
+        if sum(sources) != 1:
+            raise ValueError(
+                "The base needs exactly one of generation_id, upload_id or comfy_image_id"
+            )
         return self
 
 
@@ -998,6 +1013,65 @@ def hand_detail(graph: _Graph, scene: ComfyScene, seed: int, image: list, model:
                      scene.negative)
 
 
+def box_mask_pixels(canvas: ComfySceneCanvas, region: ComfySceneRegion,
+                    feather: float) -> tuple[int, int, int, int, tuple[int, int, int, int]]:
+    """Pixel box (x, y, w, h) of a region and its feather (left, top, right, bottom).
+
+    Edges on the canvas border are not feathered so the mask reaches the image edge.
+    """
+    width, height = canvas.w, canvas.h
+    x = min(width - 1, max(0, round(region.x * width)))
+    y = min(height - 1, max(0, round(region.y * height)))
+    w = max(1, min(width - x, round(region.w * width)))
+    h = max(1, min(height - y, round(region.h * height)))
+    size = min(round(feather * min(width, height)), w // 2, h // 2)
+    edges = (size if x > 0 else 0, size if y > 0 else 0,
+             size if x + w < width else 0, size if y + h < height else 0)
+    return x, y, w, h, edges
+
+
+def inpaint_composite(graph: _Graph, scene: ComfyScene, seed: int, base_image: list,
+                      repainted: list, clip: list, vae: list,
+                      parts: list[tuple[list, list, str, str]],
+                      regions: list[ComfySceneRegion]) -> list:
+    """Paste each repainted figure back onto the base through its feathered box mask.
+
+    With face detail, every detected face is re-drawn once per repainted figure with that
+    figure's LoRA and text encoder; only the faces inside its own box survive the composite,
+    so faces of figures that are kept (or of other figures) never change.
+    """
+    assert scene.base is not None
+    canvas = scene.canvas
+    destination = base_image
+    if scene.base.upscale > 1:
+        destination = graph.add(INPAINT_BASE_SCALE, "ImageScaleBy", "原图放大（贴回用）",
+                                image=base_image, upscale_method=scene.repaint.upscale_method,
+                                scale_by=_round(scene.base.upscale))
+    segs = (_detect(graph, FACE_DETECTOR, FACE_SEGS, "人脸检测", FACE_MODEL, repainted,
+                    scene.face_detail.threshold) if scene.face_detail.enabled else None)
+    zero = graph.add(INPAINT_ZERO, "SolidMask", value=0.0, width=canvas.w, height=canvas.h)
+    for rank, (part, region) in enumerate(zip(parts, regions, strict=True)):
+        source = repainted
+        if segs is not None:
+            figure_model, figure_clip, positive, negative = part
+            source = _detailer(graph, FACE_BASE + 10 * rank, f"脸部细化 {rank + 1}", scene,
+                               scene.face_detail, repainted, segs, figure_model, clip, vae,
+                               face_seed(seed, rank), positive, negative, figure_clip)
+        x, y, w, h, edges = box_mask_pixels(canvas, region, scene.base.feather)
+        b = INPAINT_BASE + 10 * rank
+        mask = graph.add(str(b), "SolidMask", value=1.0, width=w, height=h)
+        if any(edges):
+            left, top, right, bottom = edges
+            mask = graph.add(str(b + 1), "FeatherMask", mask=mask, left=left, top=top,
+                             right=right, bottom=bottom)
+        mask = graph.add(str(b + 2), "MaskComposite", f"区域 {rank + 1}", destination=zero,
+                         source=mask, x=x, y=y, operation="add")
+        destination = graph.add(str(b + 3), "ImageCompositeMasked", f"贴回区域 {rank + 1}",
+                                destination=destination, source=source, x=0, y=0,
+                                resize_source=False, mask=mask)
+    return destination
+
+
 def base_regions(figures: list[ComfySceneFigure]) -> list[ComfySceneRegion]:
     """Explicit boxes, else equal vertical strips in figure order (no overlap)."""
     count = len(figures)
@@ -1096,6 +1170,13 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
     if not figures:
         raise SceneError("comfy_scene_figures_required", "Add at least one figure")
     resolved = [_preset_for(figure, presets) for figure in figures]
+    inpaint = scene.base.inpaint
+    active = [index for index, figure in enumerate(figures) if figure.repaint or not inpaint]
+    if not active:
+        raise SceneError("comfy_scene_inpaint_figures", "Tick at least one figure to repaint")
+    if inpaint and any(figures[index].region is None for index in active):
+        raise SceneError("comfy_scene_inpaint_region",
+                         "Each repainted figure needs its own region box")
     graph.add(CKPT, "CheckpointLoaderSimple", "底模", ckpt_name=scene.sampler.checkpoint)
     model, clip, vae = [CKPT, 0], [CKPT, 1], [CKPT, 2]
     if scene.style.lora:
@@ -1103,7 +1184,8 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
                   strength_model=_round(scene.style.strength),
                   strength_clip=_round(scene.style.strength), model=model, clip=clip)
         model, clip = [STYLE, 0], [STYLE, 1]
-    image = graph.add(BASE_IMAGE, "LoadImage", "NovelAI 底图",
+    image = graph.add(BASE_IMAGE, "LoadImage",
+                      "NovelAI 底图" if scene.base.comfy_image_id is None else "精修底图",
                       image=f"base-{base_sha256}.png")
     latent = graph.add(BASE_ENCODE, "VAEEncode", pixels=image, vae=vae)
     base = ", ".join(split_tags(scene.base_prompt.replace(_POSITIONS, "")))
@@ -1152,7 +1234,7 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
 
     def regional(node_id: str, samples: list, denoise: float, node_seed: int,
                  suffix: str) -> list:
-        if len(figures) == 1:
+        if len(parts) == 1:
             figure_model, figure_clip, positive, negative = parts[0]
             positive_cond, negative_cond = locked(
                 f"1102{suffix}", _text(graph, f"1101{suffix}", figure_clip, positive),
@@ -1200,9 +1282,10 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
                          additional_mode="ratio between", additional_sampler="AUTO",
                          additional_sigma_ratio=0.3)
 
-    regions = base_regions(figures)
-    parts = [figure_parts(index) for index in range(len(figures))]
-    brushed = brush_masks(scene, regions) if len(figures) > 1 else None
+    every_region = base_regions(figures)
+    regions = [every_region[index] for index in active]
+    parts = [figure_parts(index) for index in active]
+    brushed = brush_masks(scene, regions) if (not inpaint and len(parts) > 1) else None
     masks: list[list] = []
     mask_files: dict[str, bytes] = {}
     if brushed is not None:
@@ -1233,10 +1316,15 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
         samples = regional(str(REPAINT_SAMPLER_BASE), upscaled, scene.base.upscale_denoise,
                            repaint_seed(seed, 0), "u")
     final = graph.add(DECODE, "VAEDecode", samples=samples, vae=vae)
-    if scene.face_detail.enabled:
-        final = face_detail(graph, scene, seed, final, clip, vae, parts, regions, masks)
-    if scene.hand_detail.enabled:
-        final = hand_detail(graph, scene, seed, final, model, clip, vae)
+    if inpaint:
+        if scene.hand_detail.enabled:
+            final = hand_detail(graph, scene, seed, final, model, clip, vae)
+        final = inpaint_composite(graph, scene, seed, image, final, clip, vae, parts, regions)
+    else:
+        if scene.face_detail.enabled:
+            final = face_detail(graph, scene, seed, final, clip, vae, parts, regions, masks)
+        if scene.hand_detail.enabled:
+            final = hand_detail(graph, scene, seed, final, model, clip, vae)
     graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=final)
     return CompiledScene(graph=graph.nodes, pose_png=None, pose_sha256=None,
                          outputs={SAVE: "final"}, seed_node=FIRST_SAMPLER,

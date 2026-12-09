@@ -16,17 +16,28 @@ export interface SceneFigure {
   extra_negative: string
   /** Brush region (NovelAI-base repaints): run lengths on the 8-px grid, see mask-paint.ts. */
   mask: string | null
+  /** Inpaint bases only: false = keep this figure exactly as in the base (absent = true). */
+  repaint?: boolean
 }
 
 export type RepaintMode = 't4' | 'regional' | 'off'
 /**
  * The picture repainted with character LoRAs instead of drawing from the skeleton: a stored NovelAI result
- * (generation_id + image_index) or an owner-uploaded picture (upload_id); exactly one is set.
+ * (`generation_id`), an owner-uploaded picture (`upload_id`) or a ComfyUI gallery image (`comfy_image_id`,
+ * refining; `source_run_id` links back to its run). `inpaint` = only ticked figures redraw inside their boxes.
  */
-export interface SceneBase { generation_id: string | null; image_index: number; upload_id: string | null; denoise: number; upscale: number; upscale_denoise: number; upscale_model: string }
+export interface SceneBase {
+  generation_id: string | null; image_index: number; upload_id: string | null
+  comfy_image_id?: string | null; source_run_id?: string | null
+  denoise: number; upscale: number; upscale_denoise: number; upscale_model: string
+  inpaint?: boolean; feather?: number
+}
 export type BaseSource = { generation_id: string; image_index: number } | { upload_id: string }
+export const DEFAULT_REFINE_DENOISE = 0.45
+export const DEFAULT_FEATHER = 0.03
 /** Same-origin API path of the base picture (or its thumbnail). */
-export function baseImagePath(base: Pick<SceneBase, 'generation_id' | 'image_index' | 'upload_id'>, thumbnail = false): string {
+export function baseImagePath(base: Pick<SceneBase, 'generation_id' | 'image_index' | 'upload_id' | 'comfy_image_id'>, thumbnail = false): string {
+  if (base.comfy_image_id) return `/api/comfy/images/${base.comfy_image_id}${thumbnail ? '/thumbnail' : ''}`
   if (base.upload_id) return `/api/comfy/base-uploads/${base.upload_id}/${thumbnail ? 'thumbnail' : 'image'}`
   return `/api/generation-results/${base.generation_id}/images/${base.image_index}${thumbnail ? '/thumbnail' : ''}`
 }
@@ -443,14 +454,31 @@ export function withBase(draft: SceneDraft, base: BaseSource, w: number, h: numb
   }
 }
 
+/**
+ * Refine a ComfyUI gallery image: canvas = image size, the scene's figures keep their
+ * presets/prompts/LoRA strengths and get explicit boxes (from the skeleton or equal strips),
+ * every figure is ticked for an inpaint repaint at a lower strength without a new upscale.
+ */
+export function withComfyBase(draft: SceneDraft, image: { id: string; width: number; height: number }, sourceRunId: string | null): SceneDraft {
+  const strips = stripRegions(Math.max(1, draft.figures.length))
+  const figures = draft.figures.map((figure, index) => ({ ...figure, region: figureRegion(figure) ?? strips[index], mask: null, repaint: true }))
+  return {
+    ...draft, canvas: { ...draft.canvas, w: canvasSize(image.width), h: canvasSize(image.height) }, figures, novelai: null,
+    sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
+    base: { generation_id: null, image_index: 0, upload_id: null, comfy_image_id: image.id, source_run_id: sourceRunId,
+      denoise: DEFAULT_REFINE_DENOISE, upscale: 1, upscale_denoise: draft.base?.upscale_denoise ?? DEFAULT_UPSCALE_DENOISE,
+      upscale_model: draft.base?.upscale_model ?? DEFAULT_UPSCALE_MODEL, inpaint: true, feather: DEFAULT_FEATHER },
+  }
+}
+
 /** The API scene (extra browser fields removed). */
 export function toScene(draft: SceneDraft): Scene {
   const copy = JSON.parse(JSON.stringify(draft)) as SceneDraft
   return {
     ...copy,
     seeds: { mode: copy.seeds.mode, value: copy.seeds.mode === 'random' ? null : copy.seeds.value },
-    figures: copy.figures.map(({ joints, region, character_preset, lora_strength, prompt, action, extra_negative, mask }) =>
-      ({ joints, region, character_preset, lora_strength, prompt: joinPrompt(prompt, action), extra_negative, mask: mask ?? null })),
+    figures: copy.figures.map(({ joints, region, character_preset, lora_strength, prompt, action, extra_negative, mask, repaint }) =>
+      ({ joints, region, character_preset, lora_strength, prompt: joinPrompt(prompt, action), extra_negative, mask: mask ?? null, ...(repaint === false ? { repaint } : {}) })),
   }
 }
 
@@ -472,13 +500,23 @@ const upscaleModel = (value: unknown) =>
   typeof value === 'string' && (value === '' || /^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$/.test(value)) ? value : DEFAULT_UPSCALE_MODEL
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const uuidOrNull = (value: unknown) => typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : null
 function normalizeBase(value: unknown): SceneBase | null {
   const raw = obj(value)
-  const id = (key: string) => typeof raw[key] === 'string' && UUID.test(raw[key] as string) ? (raw[key] as string).toLowerCase() : null
-  const upload = id('upload_id'), generation = upload ? null : id('generation_id')
-  if (!upload && !generation) return null
-  return { generation_id: generation, image_index: upload ? 0 : int(raw.image_index, 0, 0, 7), upload_id: upload, denoise: num(raw.denoise, DEFAULT_BASE_DENOISE, 0.05, 1),
-    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, DEFAULT_UPSCALE_DENOISE, 0.05, 1), upscale_model: upscaleModel(raw.upscale_model) }
+  const generation = uuidOrNull(raw.generation_id), upload = uuidOrNull(raw.upload_id), comfy = uuidOrNull(raw.comfy_image_id)
+  if (Number(Boolean(generation)) + Number(Boolean(upload)) + Number(Boolean(comfy)) !== 1) return null
+  const common = {
+    image_index: generation ? int(raw.image_index, 0, 0, 7) : 0,
+    denoise: num(raw.denoise, comfy ? DEFAULT_REFINE_DENOISE : DEFAULT_BASE_DENOISE, 0.05, 1),
+    upscale: num(raw.upscale, comfy ? 1 : 1.5, 1, 2),
+    upscale_denoise: num(raw.upscale_denoise, DEFAULT_UPSCALE_DENOISE, 0.05, 1),
+    upscale_model: upscaleModel(raw.upscale_model),
+    // Optional fields stay absent unless set, so older drafts keep their exact shape.
+    ...(typeof raw.inpaint === 'boolean' ? { inpaint: raw.inpaint } : {}),
+    ...(typeof raw.feather === 'number' ? { feather: num(raw.feather, DEFAULT_FEATHER, 0, 0.2) } : {}),
+  }
+  return comfy ? { generation_id: null, upload_id: null, comfy_image_id: comfy, source_run_id: uuidOrNull(raw.source_run_id), ...common }
+    : { generation_id: generation, upload_id: upload, ...common }
 }
 
 function normalizeNovelAi(value: unknown): SceneNovelAi | null {
@@ -529,6 +567,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
       lora_strength: nullableNum(figure.lora_strength, -4, 4),
       prompt: stripAction(str(figure.prompt, ''), str(figure.action, '', 2000)), extra_negative: str(figure.extra_negative, ''),
       mask: typeof figure.mask === 'string' && figure.mask.length <= 400000 && /^\d+(,\d+)*$/.test(figure.mask) ? figure.mask : null,
+      ...(figure.repaint === false ? { repaint: false } : {}),
     }
   }) : base.figures
   const seedValue = nullableNum(seeds.value, 0, Number.MAX_SAFE_INTEGER)

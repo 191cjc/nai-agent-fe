@@ -5,7 +5,7 @@ import type {
 } from './comfy-api'
 import {
   MAX_FIGURES, applyPosePreset, dragJointPose, splitActionTags, type JointDragMode, autoRegion, defaultDraft, featurePrompt, dragRegion, freeSlot, mirrorFigure, newFigure,
-  normalizeDraft, refitFigure, restoreJoint, rotateFigure, scaleFigure, toScene, translateFigure, withBase,
+  normalizeDraft, refitFigure, restoreJoint, rotateFigure, scaleFigure, stripRegions, toScene, translateFigure, withBase, withComfyBase,
   type DraftFigure, type Point, type Scene, type SceneDraft,
 } from './scene-geometry.ts'
 import { repaintSource, type RepaintSource } from './repaint-base.ts'
@@ -457,6 +457,18 @@ export class SceneStore {
     this.updateFigure(id, item => { item.joints[joint] = next })
   }
 
+  /** Inpaint needs a box per figure: figures without one get their skeleton box or a strip. */
+  setInpaint(on: boolean): void {
+    if (on) this.brushMode = 'off'
+    this.update(draft => {
+      if (!draft.base) return
+      draft.base.inpaint = on
+      if (!on) return
+      const strips = stripRegions(Math.max(1, draft.figures.length))
+      draft.figures.forEach((figure, index) => { if (!figure.region) figure.region = autoRegion(figure.joints) ?? strips[index] })
+    })
+  }
+
   /** Manual regions start from the current automatic box (or the whole canvas). */
   setRegionManual(id: string, manual: boolean): void {
     this.updateFigure(id, figure => {
@@ -591,6 +603,15 @@ export class SceneStore {
   /** Re-open a frozen run scene in the editor (undoable). */
   openScene(scene: unknown): void {
     const draft = normalizeDraft(scene)
+    this.checkpoint()
+    this.replace(draft)
+    this.selectedId = draft.figures[0]?.id ?? null
+  }
+
+  /** Refine a ComfyUI gallery image: its run's scene with that image as an inpaint base. */
+  refineImage(scene: unknown, image: { id: string; width: number; height: number }, runId: string | null): void {
+    const draft = withComfyBase(normalizeDraft(scene), image, runId)
+    this.brushMode = 'off'
     this.checkpoint()
     this.replace(draft)
     this.selectedId = draft.figures[0]?.id ?? null

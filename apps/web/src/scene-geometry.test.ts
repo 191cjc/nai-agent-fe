@@ -365,11 +365,11 @@ test('bases from an upload: withBase keeps figures, normalizeBase and image path
   assert.equal(baseImagePath(based.base!, true), `/api/comfy/base-uploads/${upload}/thumbnail`)
   const restored = normalizeDraft(JSON.parse(JSON.stringify(toScene(based))))
   assert.deepEqual(restored.base, based.base)
-  // A NovelAI base keeps its old shape; both ids -> the upload wins; neither -> no base.
+  // A NovelAI base keeps its old shape; conflicting or missing ids -> no base.
   const nai = withBase(draft, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 2 }, 1216, 832, [])
   assert.equal(nai.base?.upload_id, null)
   assert.equal(baseImagePath(nai.base!), '/api/generation-results/00000000-0000-4000-8000-0000000000aa/images/2')
-  assert.equal(normalizeDraft({ ...toScene(nai), base: { ...nai.base, upload_id: upload } }).base?.generation_id, null)
+  assert.equal(normalizeDraft({ ...toScene(nai), base: { ...nai.base, upload_id: upload } }).base, null)
   assert.equal(normalizeDraft({ ...toScene(nai), base: { upload_id: 'x' } }).base, null)
   const legacy = normalizeDraft({ ...toScene(nai), base: { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1 } })
   assert.deepEqual(legacy.base && [legacy.base.upload_id, legacy.base.image_index], [null, 1])

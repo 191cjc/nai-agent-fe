@@ -167,7 +167,8 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
 
   const figures = scene.draft.figures
   const selected = scene.selected
-  const painting = Boolean(scene.draft.base && selected && scene.brushMode !== 'off')
+  const canBrush = Boolean(scene.draft.base) && !scene.draft.base?.inpaint
+  const painting = Boolean(canBrush && selected && scene.brushMode !== 'off')
   const grid = maskGrid(w, h)
   const startPaint = (event: ReactPointerEvent<SVGRectElement>) => {
     const point = toCanvas(event)
@@ -177,10 +178,10 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
     scene.paintStroke(selected.id, point, point, erase)
   }
   const zoom = scene.zoom
-  const brushOn = Boolean(scene.draft.base) && scene.brushMode !== 'off'
+  const brushOn = canBrush && scene.brushMode !== 'off'
   return <div className="scene-canvas-wrap">
-    {(scene.draft.base || zoom.s > 1) && <div className="scene-canvas-tools" role="toolbar" aria-label="选区工具">
-      {scene.draft.base && <>
+    {(canBrush || mobile || zoom.s > 1) && <div className="scene-canvas-tools" role="toolbar" aria-label="选区工具">
+      {canBrush && <>
         <div className="scene-tool-seg">
           {([['off', '方框'], ['paint', '画笔'], ['erase', '橡皮']] as const).map(([mode, label]) => <button key={mode} type="button"
             className={scene.brushMode === mode ? 'active' : ''} aria-pressed={scene.brushMode === mode} onClick={() => scene.setBrush(mode)}>{label}</button>)}

@@ -677,15 +677,24 @@ class RunService:
         return await asyncio.to_thread(self.store.get, user_id, run_id)
 
     def _base_image(self, user_id: str, scene: ComfyScene) -> tuple[bytes, str] | None:
-        """Metadata-free copy of the owner's base image; checks it fits the canvas."""
+        """Metadata-free copy of the owner's base image (NovelAI result, uploaded picture or
+        ComfyUI gallery image); checks it fits the canvas."""
         if scene.base is None:
             return None
-        if scene.base.upload_id is not None:
+        data: bytes | None = None
+        if scene.base.comfy_image_id is not None:
+            try:
+                row = self.store.image(user_id, str(scene.base.comfy_image_id))
+            except ComfyFailure:
+                row = None
+            if row is not None:
+                data = self.images.read(row["run_id"], row["file_name"])
+        elif scene.base.upload_id is not None:
             data = self._uploads.read(user_id, str(scene.base.upload_id)) \
                 if self._uploads else None
-        else:
+        elif self._base_reader:
             data = self._base_reader(user_id, str(scene.base.generation_id),
-                                     scene.base.image_index) if self._base_reader else None
+                                     scene.base.image_index)
         if data is None:
             raise ComfyFailure(404, "comfy_scene_base_unavailable",
                                "The base image is unavailable")

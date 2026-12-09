@@ -375,6 +375,34 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   20 unfinished per owner); a restart interrupts the NovelAI job as well. The web polls
   every 3 s while a chain works and adds created runs via `GET /api/comfy/runs/{id}`.
 
+## Refining a gallery image (2026-11-29, no schema change)
+
+- `ComfySceneBase` has exactly one source: `generation_id` (+ `image_index`, NovelAI),
+  `upload_id` (owner-uploaded base) or `comfy_image_id` (an owner's ComfyUI gallery image;
+  another owner's id reads as 404 `comfy_scene_base_unavailable`). `source_run_id` is
+  informational only (web "查看上一版"). The base is copied into the run like a NovelAI base
+  (`.base.png`), so a refine run survives deleting its source. Canvas must equal the image size.
+- `base.inpaint` (default false): only figures with `repaint` (default true) are sampled;
+  each needs an explicit `region` (`comfy_scene_inpaint_region`, none ticked =
+  `comfy_scene_inpaint_figures`). `repaint=false` is ignored without inpaint. Conflict
+  negatives still use every figure; brush masks are ignored in inpaint mode (box masks only).
+- Graph tail (core nodes only): when `hand_detail.enabled`, hand detail runs on the decoded
+  repaint before the composite so hands outside ticked boxes never change. Empty `SolidMask`
+  4000 at canvas size; per ticked figure rank i, `SolidMask` box 4010+10i -> `FeatherMask`
+  +1 (`base.feather` × shorter side, capped at half the box, no feather on canvas-border
+  edges) -> `MaskComposite add` +2 at the box offset -> `ImageCompositeMasked` +3 pasting
+  onto the base (scaled by `ImageScaleBy` 4001 when `upscale` > 1; the mask is resized to
+  the source). With face detail each ticked figure re-draws every face (3000+10i+4,
+  unfiltered SEGS, with that figure's LoRA model + text encoder) before its paste, so only
+  faces inside its own box change.
+- Web: gallery viewer 「精修」 (scene runs with a frozen scene) opens that scene through
+  `withComfyBase` (canvas = image size, figures keep presets/prompts/LoRA strengths, clear
+  brush masks and get explicit boxes, inpaint on, denoise 0.45, upscale 1). Optional base
+  fields (`inpaint`, `feather`) and `repaint: false` stay absent from drafts unless set.
+- Structure lock passes (2026-12-04): `ComfySceneStructure.passes` (`"both"` default /
+  `"upscale"`): `"upscale"` leaves the first repaint pass free and locks only the upscale
+  pass (`u`) to Canny edges of the upscaled first-pass result (warns and skips if `upscale == 1`).
+
 ## Style presets (schema 25, 2026-11-29)
 
 - `comfy/style_presets.py`, routes `GET /api/comfy/style-presets[?target=]`, `POST` (201),

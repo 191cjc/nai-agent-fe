@@ -3389,13 +3389,32 @@
       },
       "ComfySceneBase": {
         "additionalProperties": false,
-        "description": "The img2img base: a stored NovelAI result or an owner-uploaded picture (exactly one).",
+        "description": "The img2img base: a NovelAI result, an uploaded picture or a ComfyUI gallery image.",
         "properties": {
+          "comfy_image_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comfy Image Id"
+          },
           "denoise": {
             "default": 0.55,
             "maximum": 1.0,
             "minimum": 0.05,
             "title": "Denoise",
+            "type": "number"
+          },
+          "feather": {
+            "default": 0.03,
+            "maximum": 0.2,
+            "minimum": 0.0,
+            "title": "Feather",
             "type": "number"
           },
           "generation_id": {
@@ -3416,6 +3435,23 @@
             "minimum": 0.0,
             "title": "Image Index",
             "type": "integer"
+          },
+          "inpaint": {
+            "default": false,
+            "title": "Inpaint",
+            "type": "boolean"
+          },
+          "source_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Id"
           },
           "upload_id": {
             "anyOf": [
@@ -3816,6 +3852,11 @@
                 "type": "null"
               }
             ]
+          },
+          "repaint": {
+            "default": true,
+            "title": "Repaint",
+            "type": "boolean"
           }
         },
         "required": [
