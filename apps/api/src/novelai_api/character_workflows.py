@@ -21,6 +21,9 @@ from .advice import (
 from .dataset_plan import DatasetRunCreate, has_comment_line
 from .db import Database
 from .generations import (
+    EXTERNAL_IMAGE_LABELS,
+    EXTERNAL_IMAGE_SAMPLERS,
+    EXTERNAL_IMAGE_SIZES,
     DatasetDraw,
     DatasetItem,
     GenerationManager,
@@ -78,16 +81,36 @@ class WorkflowCorrections(BaseModel):
     right: str = Field(default="", max_length=2000, exclude_if=lambda value: not value)
 
 
+# Run canvases per execution provider: portrait, square, landscape.
+NOVELAI_CANVASES = ((832, 1216), (1024, 1024), (1216, 832))
+WORKFLOW_CANVASES = {
+    "gpt": ((1024, 1536), (1024, 1024), (1536, 1024)),
+    "gemini": ((1024, 1536), (1024, 1024), (1536, 1024)),
+    "novelai": NOVELAI_CANVASES,
+}
+
+
+def orientation(width: int, height: int) -> int:
+    return 0 if width < height else 1 if width == height else 2
+
+
 class PreparationSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     width: int = 1024
     height: int = 1536
+    # GPT only; Gemini has no quality setting and ignores it.
     quality: Literal["low", "medium", "high"] = "high"
+    # Image model that renders the views; omitted for GPT so saved drafts keep their bytes.
+    provider: Literal["gpt", "gemini"] = Field(
+        default="gpt", exclude_if=lambda value: value == "gpt",
+    )
 
     @model_validator(mode="after")
     def valid_size(self) -> Self:
-        if (self.width, self.height) not in {(1024, 1024), (1024, 1536), (1536, 1024)}:
-            raise ValueError("Unsupported GPT preparation size")
+        if (self.width, self.height) not in EXTERNAL_IMAGE_SIZES[self.provider]:
+            raise ValueError(
+                f"Unsupported {EXTERNAL_IMAGE_LABELS[self.provider]} preparation size",
+            )
         return self
 
 
@@ -139,7 +162,8 @@ class WorkflowProviderConfig(BaseModel):
 
 class WorkflowDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    dataset_mode: Literal["both", "gpt", "novelai"] = Field(
+    # "gemini" renders both content pools with Gemini, like "gpt" does with GPT.
+    dataset_mode: Literal["both", "gpt", "novelai", "gemini"] = Field(
         default="both", exclude_if=lambda value: value == "both",
     )
     view_mode: Literal["three", "four"] = Field(
@@ -612,7 +636,10 @@ class WorkflowStore:
                 fail(404, "not_found", "Revision not found")
             return self.revision(row)
 
-    def prepare(self, user_id, workflow_id, payload: WorkflowPreparation, *, model: str):
+    def prepare(
+        self, user_id, workflow_id, payload: WorkflowPreparation, *, model: str,
+        gemini_model: str | None = None,
+    ):
         with self.database.connect(write=True) as connection:
             self.own(connection, user_id, workflow_id)
             existing = connection.execute(
@@ -627,10 +654,13 @@ class WorkflowStore:
                     operation_id=str(payload.operation_id),
                     revisions=[self.revision(r) for r in existing],
                 )
-            if self.manager.gpt_provider is None:
-                fail(503, "gpt_image_unavailable", "GPT image generation is not configured")
             row = self.own(connection, user_id, workflow_id, payload.expected_version)
             draft = WorkflowDraft.model_validate_json(row["draft_json"])
+            provider = draft.preparation.provider
+            if self.manager.external_provider(provider) is None:
+                label = EXTERNAL_IMAGE_LABELS[provider]
+                fail(503, f"{provider}_image_unavailable",
+                     f"{label} image generation is not configured")
             if any(view not in draft.required_views for view in payload.views):
                 fail(422, "workflow_view_invalid", "View does not belong to this workflow mode")
             front = None
@@ -686,18 +716,20 @@ class WorkflowStore:
                     "source_references": [r.model_dump(mode="json") for r in sources],
                     "base_reference": base.model_dump(mode="json") if base else None,
                     "instruction": payload.instruction,
-                    "quality": draft.preparation.quality,
+                    # Gemini has no quality setting: keep the neutral default.
+                    "quality": draft.preparation.quality if provider == "gpt" else "high",
+                    **({"provider": provider} if provider != "gpt" else {}),
                     **({"front_reference": front.model_dump(mode="json")} if front else {}),
                     **({"design_notes": draft.design_notes} if draft.design_notes else {}),
                 }
                 parameters = GenerationRequest(
                     positive_prompt="Character reference preparation",
-                    model=model,
+                    model=(gemini_model or model) if provider == "gemini" else model,
                     width=draft.preparation.width,
                     height=draft.preparation.height,
                     steps=1,
                     cfg_scale=0,
-                    sampler="gpt-image",
+                    sampler=EXTERNAL_IMAGE_SAMPLERS[provider],
                     sample_count=1,
                     quality=False,
                     preparation=purpose,
@@ -869,7 +901,10 @@ class WorkflowStore:
             next_offset=offset + limit if len(rows) > limit else None,
         )
 
-    def launch(self, user_id, workflow_id, payload: WorkflowOperation, *, gpt_model: str):
+    def launch(
+        self, user_id, workflow_id, payload: WorkflowOperation, *, gpt_model: str,
+        gemini_model: str | None = None,
+    ):
         # Idempotent reconciliation comes before today's draft/provider checks.
         with self.database.connect() as connection:
             self.own(connection, user_id, workflow_id)
@@ -886,8 +921,11 @@ class WorkflowStore:
         if detail.version != payload.expected_version:
             fail(409, "workflow_version_conflict", "Workflow changed; reload before launching")
         draft, fingerprint = detail.draft, detail.selection_fingerprint
-        providers = {"gpt": self.manager.gpt_provider, "novelai": self.manager.provider}
-        used = providers if draft.dataset_mode == "both" else (draft.dataset_mode,)
+        providers = {
+            "gpt": self.manager.gpt_provider, "novelai": self.manager.provider,
+            "gemini": self.manager.gemini_provider,
+        }
+        used = ("gpt", "novelai") if draft.dataset_mode == "both" else (draft.dataset_mode,)
         if any(providers[provider] is None for provider in used):
             fail(503, "provider_unavailable", "Selected image providers must be configured")
         if fingerprint is None:
@@ -904,10 +942,14 @@ class WorkflowStore:
         requests = {}
         for branch, content in (("gpt", draft.gpt), ("novelai", draft.novelai)):
             provider = branch if draft.dataset_mode == "both" else draft.dataset_mode
-            config = getattr(draft, provider)
+            # "全用 Gemini" executes with the GPT slot's settings (samples, concurrency, model-
+            # neutral fields); there is no separate Gemini configuration slot.
+            config = getattr(draft, "gpt" if provider == "gemini" else provider)
             if content is None or config is None:
                 fail(422, "workflow_configuration_invalid", "Configure both dataset content pools")
-            mode = "gpt" if provider == "gpt" else "precise"
+            mode = provider if provider in ("gpt", "gemini") else "precise"
+            external = mode != "precise"
+            label = EXTERNAL_IMAGE_LABELS.get(mode, "NovelAI")
             key, avoid = draft.key_traits.strip(), draft.avoid_traits.strip()
             traits = draft.traits
             if mode == "precise" and key:
@@ -923,13 +965,15 @@ class WorkflowStore:
                         **({"key_traits": key} if key else {}),
                         **({"avoid_traits": avoid} if avoid else {}),
                     }
-                    if mode == "gpt"
+                    if external
                     else {}
                 ),
                 "reference_ids": [r.id for r in refs],
                 **(
                     {"gpt_quality": config.gpt_quality}
                     if mode == "gpt"
+                    else {}
+                    if mode == "gemini"
                     else {
                         "precise_type": config.precise_type or "character",
                         "precise_strength": config.precise_strength
@@ -949,22 +993,28 @@ class WorkflowStore:
             if provider != branch:
                 # Content and its styles remain independent of execution settings.
                 parameters["style_prompt"] = content.styles[0]
-                canvases = (
-                    ((1024, 1536), (1024, 1024), (1536, 1024))
-                    if provider == "gpt"
-                    else ((832, 1216), (1024, 1024), (1216, 832))
-                )
+                canvases = WORKFLOW_CANVASES.get(provider, NOVELAI_CANVASES)
                 items = []
                 for item in content.items:
                     if item.width is None:
                         items.append(item)
                         continue
-                    width, height = canvases[
-                        0 if item.width < item.height else 1 if item.width == item.height else 2
-                    ]
+                    width, height = canvases[orientation(item.width, item.height)]
                     items.append(item.model_copy(update={"width": width, "height": height}))
+                if mode == "gemini":
+                    # The GPT slot's run canvas and neutral fields, mapped to Gemini.
+                    width, height = canvases[
+                        orientation(parameters["width"], parameters["height"])
+                    ]
+                    parameters.update({
+                        "width": width, "height": height,
+                        "sampler": EXTERNAL_IMAGE_SAMPLERS["gemini"], "steps": 1,
+                        "cfg_scale": 0, "quality": False, "negative_prompt": "",
+                    })
             if mode == "gpt":
                 parameters["model"] = gpt_model
+            if mode == "gemini":
+                parameters["model"] = gemini_model or parameters["model"]
             try:
                 request = DatasetRunCreate.model_validate(
                     {
@@ -974,20 +1024,23 @@ class WorkflowStore:
                         "styles": content.styles,
                         "character": character,
                         "name": (
-                            f"{detail.name[:64]} · {'GPT' if mode == 'gpt' else 'NovelAI'}"
+                            f"{detail.name[:64]} · {label}"
                             if draft.dataset_mode == "both"
                             else f"{detail.name[:64]} · 内容库{'一' if branch == 'gpt' else '二'}"
-                            f" · {'GPT' if mode == 'gpt' else 'NovelAI'}"
+                            f" · {label}"
                         ),
-                        **({"gpt_concurrency": config.gpt_concurrency} if mode == "gpt" else {}),
+                        **({"gpt_concurrency": config.gpt_concurrency} if external else {}),
                     }
                 )
             except ValidationError:
                 fail(422, "workflow_configuration_invalid", "Dataset configuration is invalid")
             if request.gpt_concurrency and request.gpt_concurrency > self.manager.parallelism(
-                "gpt"
+                mode
             ):
-                fail(422, "gpt_concurrency_too_high", "GPT concurrency exceeds the server limit")
+                fail(
+                    422, "gpt_concurrency_too_high",
+                    f"{label} concurrency exceeds the server limit",
+                )
             requests[branch] = request
         with self.database.connect(write=True) as connection:
             # Recheck retry inside the same transaction before the mutable draft/version.
@@ -1154,11 +1207,13 @@ class WorkflowService:
                             self.store.manager.store.finish(job.id, error_code="outcome_unknown")
                         self._terminal_revision(user_id, revision_id, error="outcome_unknown")
                     continue
-                if user_id in admitted_owners or not self.store.manager.lane_ready("gpt"):
+                if user_id in admitted_owners:
                     continue
                 parameters = GenerationRequest.model_validate(
                     json.loads(row["input_json"])["parameters"]
                 )
+                if not self.store.manager.lane_ready(self.store.manager.lane(parameters)):
+                    continue
 
                 def claim(owner, request, *, current_id=revision_id):
                     with self.store.database.connect(write=True) as connection:

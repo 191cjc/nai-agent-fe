@@ -28,7 +28,8 @@ export interface WorkflowProviderConfig {
 export interface WorkflowDraft {
   source_reference_ids: string[]
   view_mode?: 'three' | 'four'
-  dataset_mode?: 'both' | 'gpt' | 'novelai'
+  /** gemini = both content pools on Gemini, using the gpt slot's execution config (like gpt). */
+  dataset_mode?: 'both' | 'gpt' | 'gemini' | 'novelai'
   design_notes?: string
   selected_views: Record<typeof LEGACY_WORKFLOW_VIEWS[number], string | null> & Partial<Record<'left' | 'right', string | null>>
   corrections: Record<typeof LEGACY_WORKFLOW_VIEWS[number], string> & Partial<Record<'left' | 'right', string>>
@@ -38,7 +39,8 @@ export interface WorkflowDraft {
   avoid_traits?: string
   translations: TraitAdviceResult['translations']
   traits_reviewed_fingerprint: string | null
-  preparation: { width: number; height: number; quality: 'low' | 'medium' | 'high' }
+  /** provider omitted = GPT; quality applies to GPT only and keeps its saved value for Gemini. */
+  preparation: { width: number; height: number; quality: 'low' | 'medium' | 'high'; provider?: 'gpt' | 'gemini' }
   gpt: WorkflowProviderConfig | null
   novelai: WorkflowProviderConfig | null
 }
@@ -87,7 +89,8 @@ export function workflowViews(draft: Pick<WorkflowDraft, 'view_mode'>): readonly
 
 /** Keep new empty defaults out of legacy operation/save identities. */
 export function workflowDraftPayload(draft: WorkflowDraft): WorkflowDraft {
-  const result = { ...draft, selected_views: { ...draft.selected_views }, corrections: { ...draft.corrections } }
+  const result = { ...draft, selected_views: { ...draft.selected_views }, corrections: { ...draft.corrections }, preparation: { ...draft.preparation } }
+  if (result.preparation.provider === undefined || result.preparation.provider === 'gpt') delete result.preparation.provider
   if (result.view_mode !== 'four') delete result.view_mode
   if (result.dataset_mode === undefined || result.dataset_mode === 'both') delete result.dataset_mode
   if (!result.design_notes) delete result.design_notes

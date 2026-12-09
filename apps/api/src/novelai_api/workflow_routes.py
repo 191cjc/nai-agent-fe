@@ -38,6 +38,7 @@ def register_workflow_routes(
     error_model,
     thumbnails,
     gpt_model,
+    gemini_model=None,
 ):
     read_errors = {code: {"model": error_model} for code in (401, 404, 422, 503)}
     write_errors = {code: {"model": error_model} for code in (401, 403, 404, 409, 422, 503)}
@@ -100,7 +101,9 @@ def register_workflow_routes(
         payload: WorkflowPreparation,
         user: Annotated[object, Depends(require_user)],
     ):
-        return store.prepare(user.id, str(workflow_id), payload, model=gpt_model)
+        return store.prepare(
+            user.id, str(workflow_id), payload, model=gpt_model, gemini_model=gemini_model,
+        )
 
     @app.get(
         "/api/character-workflows/{workflow_id}/revisions",
@@ -175,7 +178,9 @@ def register_workflow_routes(
         payload: WorkflowOperation,
         user: Annotated[object, Depends(require_user)],
     ):
-        return store.launch(user.id, str(workflow_id), payload, gpt_model=gpt_model)
+        return store.launch(
+            user.id, str(workflow_id), payload, gpt_model=gpt_model, gemini_model=gemini_model,
+        )
 
     @app.get(
         "/api/character-workflows/{workflow_id}/launches",

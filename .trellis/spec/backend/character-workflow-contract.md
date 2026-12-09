@@ -46,7 +46,9 @@ The saved draft contains `source_reference_ids` (0..4 while drafting),
 (up to 4000 characters), editable `traits` and `translations`,
 `traits_reviewed_fingerprint`, preparation image settings, and independent
 `gpt` / `novelai` provider configurations. `dataset_mode` is `both` (default),
-`gpt` or `novelai`; omit the default during canonical serialization so old
+`gpt`, `novelai` or `gemini` (both pools on Gemini, executed with the `gpt`
+slot's settings mapped to Gemini: sampler, model and orientation canvas; no
+`gpt_quality`); omit the default during canonical serialization so old
 create/save/retry identities remain unchanged. This mode controls only the final
 dataset stage, never preparation, corrections or trait advice. New browser drafts explicitly use
 `view_mode=four`, with required order `front,left,back,right`. Missing mode
@@ -213,8 +215,13 @@ enforces `CHECK(gpt_run_id IS NOT NULL OR novelai_run_id IS NOT NULL)`.
 Existing per-run Stop, review, caption edits, discard and export remain owners
 of those actions. Stopping one branch does not stop its sibling.
 
+Preparation settings carry an optional `provider` (`gpt` default, omitted;
+`gemini` renders views on the Gemini lane with Gemini canvases, `quality` is
+ignored and frozen as `high`). `prepare()` requires the selected provider
+(503 `<provider>_image_unavailable`); dispatch waits on that lane's health.
+
 `/api/capabilities` adds `novelai_images` and `trait_advice` alongside existing
-GPT flags. These report configuration, not upstream health or generated quality.
+GPT flags, plus `gemini_image` / `gemini_image_model` / `gemini_concurrency_max`. These report configuration, not upstream health or generated quality.
 
 ### Browser lifecycle and presentation
 
@@ -225,7 +232,7 @@ history/correction controls, confirmed-front then remaining-view actions,
 unified design notes and an explicit legacy upgrade, explicitly applied
 bilingual advice and separate
 content/style editors plus used-provider settings. The final “训练集” stage saves
-“全用 GPT / 全用 NovelAI / 分别使用 GPT 和 NovelAI”. Always show both source
+“全用 GPT / 全用 NovelAI / 分别使用 GPT 和 NovelAI / 全用 Gemini”. Always show both source
 content/style editors; defaults/categories/resets follow their original library.
 Execution settings are shown once per used provider and shared by both content
 pools in all-one mode. Counts/validation use actual execution sample count/settings.

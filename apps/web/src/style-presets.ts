@@ -28,7 +28,8 @@ const PRECISE_PRESETS: readonly StylePreset[] = [
 ]
 
 export function characterStylePresets(mode: CharacterMode): readonly StylePreset[] {
-  return mode === 'gpt' ? GPT_PRESETS : PRECISE_PRESETS
+  // Gemini follows natural-language style instructions like GPT.
+  return mode === 'precise' ? PRECISE_PRESETS : GPT_PRESETS
 }
 
 export function defaultCharacterStyles(mode: CharacterMode): string[] {

@@ -8,7 +8,7 @@ const MAX_FINISHED = 5
 
 /**
  * Observes the owner's server-side run queue. Several runs may be unfinished at once:
- * each lane (NovelAI / GPT) executes its oldest run and the rest wait. Detaching never
+ * each lane (NovelAI / GPT / Gemini) executes its oldest run and the rest wait. Detaching never
  * sends a stop request.
  */
 export class StyleRunStore {
@@ -304,7 +304,7 @@ export class StyleRunStore {
     }
   }
 
-  /** Change an unfinished GPT run's concurrency; in-flight items are never cancelled. */
+  /** Change an unfinished GPT or Gemini run's concurrency; in-flight items are never cancelled. */
   async setParallelism(id: string, parallelism: number): Promise<string> {
     if (!this.observing) return ''
     const epoch = this.epoch

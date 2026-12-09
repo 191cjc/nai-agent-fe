@@ -2,6 +2,7 @@ import type { CharacterPrompt, CharacterRunRequest, DatasetItem, PreciseType } f
 import { previewStyle, validateStyleEdits, type DatasetDraw, type DatasetRecipeSnapshot, type RecipeReference, type StyleEdits } from './recipe'
 import { validateRecipeSnapshotBudget } from './recipe-snapshots'
 import type { CharacterMode } from './character-prompts'
+import type { ExternalImageMode, ImageShape } from './image-providers'
 import { compilePromptComments } from './prompt-weights'
 
 export const MAX_DATASET_ITEMS = 4000
@@ -206,12 +207,10 @@ export function datasetItems(entries: readonly DatasetEntry[], styles: readonly 
   })
 }
 
-export type GptSize = 'portrait' | 'square' | 'landscape'
-export const GPT_SIZES: Record<GptSize, { label: string; width: number; height: number }> = {
-  portrait: { label: '竖版 1024×1536', width: 1024, height: 1536 },
-  square: { label: '方形 1024×1024', width: 1024, height: 1024 },
-  landscape: { label: '横版 1536×1024', width: 1536, height: 1024 },
-}
+export { GPT_SIZES, GEMINI_SIZES } from './image-providers'
+export type GptSize = ImageShape
+/** A Gemini aspect ratio key of GEMINI_RATIO_SIZES, e.g. '2:3'. */
+export type GeminiSize = string
 
 export interface CharacterSettings {
   traits: string
@@ -223,10 +222,21 @@ export interface CharacterSettings {
   gptSamples: string
   /** GPT only: items generated at once, 1..server maximum. */
   gptConcurrency: string
+  /** Gemini only: aspect ratio (rendered at 1K), images per item (one paid call each) and items at once. */
+  geminiSize: GeminiSize
+  geminiSamples: string
+  geminiConcurrency: string
   /** Precise Reference only: what to copy, strength 0.01–1 and fidelity 0–1. */
   preciseType: PreciseType
   preciseStrength: string
   preciseFidelity: string
+}
+
+/** The selected external service's size, images per item and concurrency fields. */
+export function externalCharacterSettings(settings: CharacterSettings, mode: ExternalImageMode): { size: string; samples: string; concurrency: string } {
+  return mode === 'gpt'
+    ? { size: settings.gptSize, samples: settings.gptSamples, concurrency: settings.gptConcurrency }
+    : { size: settings.geminiSize, samples: settings.geminiSamples, concurrency: settings.geminiConcurrency }
 }
 
 function ratio(value: string, label: string, min: number, max: number): number {
@@ -247,6 +257,10 @@ export function characterRequest(settings: CharacterSettings, model: string, pre
       ...(settings.gptQuality === 'auto' ? {} : { gpt_quality: settings.gptQuality }),
     }
   }
+  if (settings.mode === 'gemini') {
+    // Same reference and trait semantics as GPT; Gemini has no quality setting.
+    return { traits: settings.traits, mode: 'gemini', reference_ids: [...settings.referenceIds] }
+  }
   if (settings.mode === 'precise') {
     if (!preciseModels.includes(model.trim())) throw new Error('精准参考（Precise Reference）只支持 V4.5 模型，请在生成设置中切换模型。')
     return {
@@ -256,5 +270,5 @@ export function characterRequest(settings: CharacterSettings, model: string, pre
       precise_fidelity: ratio(settings.preciseFidelity, '精准参考保真度', 0, 1),
     }
   }
-  throw new Error('角色训练集仅支持 GPT 或 Precise Reference。')
+  throw new Error('角色训练集仅支持 GPT、Gemini 或 Precise Reference。')
 }

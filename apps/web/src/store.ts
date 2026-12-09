@@ -15,7 +15,8 @@ import {
   type StyleExperimentRange,
 } from './style-experiment'
 import { SavedResultsStore } from './saved-results'
-import { GPT_SIZES, NAI_SHAPE_SIZES, characterRequest, datasetItems, datasetRecipeSnapshots, type CharacterSettings, type DatasetEntry } from './dataset-run'
+import { NAI_SHAPE_SIZES, characterRequest, datasetItems, datasetRecipeSnapshots, externalCharacterSettings, type CharacterSettings, type DatasetEntry } from './dataset-run'
+import { EXTERNAL_IMAGE, externalImageParameters, isExternalImageMode } from './image-providers'
 import { StyleRunStore } from './style-run-store'
 import { PromptSnapshotStore } from './prompt-snapshots'
 import { BalanceStore } from './balance-store'
@@ -428,8 +429,8 @@ export class GenerationStore {
     }
     this.draftVersion += 1
     this.invalidateAssistant()
-    if (item.parameters.reference?.mode === 'gpt') {
-      // GPT is only for training-set runs: reuse its prompts, keep the NovelAI settings.
+    if (isExternalImageMode(item.parameters.reference?.mode)) {
+      // GPT and Gemini are only for training-set runs: reuse their prompts, keep the NovelAI settings.
       this.draft = {
         ...this.draft, shared_sections: metadata.shared, style_prompt: item.parameters.style_prompt ?? '',
         character_prompts: [newCharacter()], seed: '',
@@ -514,7 +515,7 @@ export class GenerationStore {
    * Freeze the draft's settings; each dataset item supplies all content. An optional
    * style pool (first entry becomes the frozen style) and character block are frozen too.
    */
-  async startDatasetRun(entries: readonly DatasetEntry[], options: { styles?: string[]; character?: CharacterSettings; gptModel?: string; gptConcurrencyMax?: number; name?: string; autoShape?: boolean } = {}): Promise<void> {
+  async startDatasetRun(entries: readonly DatasetEntry[], options: { styles?: string[]; character?: CharacterSettings; gptModel?: string; gptConcurrencyMax?: number; geminiModel?: string; geminiConcurrencyMax?: number; name?: string; autoShape?: boolean } = {}): Promise<void> {
     if (this.operationLocked || this.busy || this.activeId || this.submitUncertain) return
     this.error = ''
     let parameters: GenerationRequest
@@ -526,27 +527,30 @@ export class GenerationStore {
       const styles = options.styles ?? [this.draft.style_prompt]
       // Per-item canvases by framing for the selected provider.
       const mode = options.character?.mode
-      const sizes = !options.autoShape ? undefined : mode === 'gpt' ? GPT_SIZES : NAI_SHAPE_SIZES
-      items = datasetItems(entries, styles, options.character?.traits, supportsNativeCharacters(this.draft.model), sizes, mode === 'gpt' ? '' : this.draft.negative_prompt)
+      const external = isExternalImageMode(mode) ? mode : null
+      const sizes = !options.autoShape ? undefined : external ? EXTERNAL_IMAGE[external].sizes : NAI_SHAPE_SIZES
+      items = datasetItems(entries, styles, options.character?.traits, supportsNativeCharacters(this.draft.model), sizes, external ? '' : this.draft.negative_prompt)
       recipeSnapshots = datasetRecipeSnapshots(entries)
-      if (options.character?.mode === 'gpt') {
-        // GPT image runs are independent of NovelAI: no NAI draft settings are used.
-        const size = GPT_SIZES[options.character.gptSize]
-        const samples = Number(options.character.gptSamples)
-        if (!Number.isInteger(samples) || samples < 1 || samples > 4) throw new Error('GPT 每条张数须为 1–4。')
-        const concurrencyText = options.character.gptConcurrency.trim()
+      if (options.character && external) {
+        // External image runs are independent of NovelAI: no NAI draft settings are used.
+        const provider = EXTERNAL_IMAGE[external]
+        const settings = externalCharacterSettings(options.character, external)
+        const size = provider.choices[settings.size]
+        if (!size) throw new Error(`${provider.label} 输出尺寸无效。`)
+        const samples = Number(settings.samples)
+        if (!Number.isInteger(samples) || samples < 1 || samples > provider.maxSamples) throw new Error(`${provider.label} 每条张数须为 1–${provider.maxSamples}。`)
+        const concurrencyText = settings.concurrency.trim()
         if (concurrencyText) {
           const concurrency = Number(concurrencyText)
-          const max = options.gptConcurrencyMax ?? 16
-          if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > max) throw new Error(`GPT 同时生成条数须为 1–${max}。`)
+          const max = (external === 'gpt' ? options.gptConcurrencyMax : options.geminiConcurrencyMax) ?? 16
+          if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > max) throw new Error(`${provider.label} 同时生成条数须为 1–${max}。`)
+          // The API field keeps its GPT-era name for every external lane.
           gptConcurrency = concurrency
         }
-        parameters = {
-          prompt_comments: true, positive_prompt: '', style_prompt: styles[0], character_prompts: [],
-          auto_character_position: false, negative_prompt: '', model: options.gptModel ?? 'gpt-image-2.6-sunburst',
-          width: size.width, height: size.height, steps: 1, cfg_scale: 0, sampler: 'gpt-image',
-          seed: null, sample_count: samples, quality: false,
-        }
+        parameters = externalImageParameters(external, {
+          model: external === 'gpt' ? options.gptModel : options.geminiModel,
+          style: styles[0], width: size.width, height: size.height, samples,
+        })
       } else {
         const base = requestFromDraft({ ...this.draft, style_prompt: styles[0], shared_sections: emptySharedSections(), character_prompts: [] })
         parameters = { ...base, positive_prompt: '', character_prompts: [], auto_character_position: false }

@@ -3,7 +3,8 @@ import { observer } from 'mobx-react-lite'
 import { Download, FileUp, Layers, Plus, RotateCcw, Shuffle, Trash2, Upload, UserRound, X } from 'lucide-react'
 import { ApiFailure, errorText, MAX_EXPERIMENT_NAME, type GenerationView, type WorkspaceApi } from './api'
 import { characterCategories, type CharacterMode } from './character-prompts'
-import { CUSTOM_CATEGORY, MAX_DATASET_ITEMS, MAX_DATASET_PROMPT_LENGTH, RECIPE_CATEGORY, SHAPE_LABELS, datasetItemEditSummary, datasetItemText, datasetItems, itemShape, markEdited, nextCustomId, type DatasetCategory, type DatasetEntry, type ItemShape } from './dataset-run'
+import { CUSTOM_CATEGORY, MAX_DATASET_ITEMS, MAX_DATASET_PROMPT_LENGTH, RECIPE_CATEGORY, SHAPE_LABELS, datasetItemEditSummary, datasetItemText, datasetItems, externalCharacterSettings, itemShape, markEdited, nextCustomId, type DatasetCategory, type DatasetEntry, type ItemShape } from './dataset-run'
+import { EXTERNAL_IMAGE, isExternalImageMode } from './image-providers'
 import { previewStyle } from './recipe'
 import { RecipeEditor, type RecipeDraftResult } from './RecipeEditor'
 import { translatePrompt } from './prompt-zh'
@@ -200,7 +201,7 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
   const [runName, setRunName] = useState('')
   const [entries, setEntries] = useState<DatasetEntry[]>(defaultDatasetEntries)
   const [characterEntriesByMode, setCharacterEntriesByMode] = useState<Record<CharacterMode, DatasetEntry[]>>(() => ({
-    gpt: defaultCharacterEntries('gpt'), precise: defaultCharacterEntries('precise'),
+    gpt: defaultCharacterEntries('gpt'), gemini: defaultCharacterEntries('gemini'), precise: defaultCharacterEntries('precise'),
   }))
   const [autoShape, setAutoShape] = useState(true)
   const [recipeOpen, setRecipeOpen] = useState(false)
@@ -217,17 +218,19 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
   const negative = generation.draft.negative_prompt
   const active = mode === 'style' ? entries : characterEntries
   const selected = active.filter(entry => entry.selected)
-  const gptMode = mode === 'character' && character.settings.mode === 'gpt'
+  // GPT or Gemini: natural-language reference services that ignore the NovelAI settings.
+  const external = mode === 'character' && isExternalImageMode(character.settings.mode) ? character.settings.mode : null
+  const externalLabel = external ? EXTERNAL_IMAGE[external].label : ''
   const shapes = autoShape
   const shapeCounts = shapes ? selected.reduce<Record<ItemShape, number>>((counts, entry) => {
     counts[entry.shape ?? itemShape(entry.prompt, entry.characters)] += 1
     return counts
   }, { portrait: 0, square: 0, landscape: 0 }) : null
-  const sampleText = gptMode ? character.settings.gptSamples : generation.draft.sample_count
+  const sampleText = external ? externalCharacterSettings(character.settings, external).samples : generation.draft.sample_count
   const samples = /^\d+$/.test(sampleText) ? Number(sampleText) : null
   const error = !selected.length ? '' : mode === 'style'
     ? childSafetyError(entries, style) || validationError(entries, [style], '', supportsNativeCharacters(generation.draft.model), negative)
-    : validationError(characterEntries, character.styles, character.settings.traits, undefined, gptMode ? '' : negative) || character.error(generation.draft.model)
+    : validationError(characterEntries, character.styles, character.settings.traits, undefined, external ? '' : negative) || character.error(generation.draft.model)
   const locked = generation.operationLocked || generation.activeId !== null || generation.busy || generation.submitUncertain
 
   function start() {
@@ -236,7 +239,9 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
       ? generation.startDatasetRun(entries, { name: runName, autoShape: shapes })
       : generation.startDatasetRun(characterEntries, {
         styles: character.styles, character: character.settings, gptModel: character.gpt?.gpt_image_model ?? undefined,
-        gptConcurrencyMax: character.gpt?.gpt_concurrency_max ?? undefined, name: runName, autoShape: shapes,
+        gptConcurrencyMax: character.gpt?.gpt_concurrency_max ?? undefined,
+        geminiModel: character.gpt?.gemini_image_model ?? undefined, geminiConcurrencyMax: character.gpt?.gemini_concurrency_max ?? undefined,
+        name: runName, autoShape: shapes,
       })
     // A queued run keeps its name; clear the field so the next set gets its own.
     void started.then(() => { if (!runs.createError && !runs.pendingId && !generation.error) setRunName('') })
@@ -273,8 +278,8 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
     {mode === 'style'
       ? <p className="prompt-hint">用当前「画风」固定风格，逐条运行下面的内容提示词，生成用于训练画风 LoRA 的图片。提示词只描述内容，不含画风与质量词；导出时作为 caption。用「随机配方」按分区和占比生成条目：看不见的部位不写（半身不写鞋）、冲突自动排除、规则可按条目增删画风 tag（只发给模型，不进 caption）。也可以手动添加或批量导入。每条下方的中文只用于阅读，不会发送。</p>
       : <p className="prompt-hint">用参考图和固定的角色特征，逐条运行景别、表情、姿势、场景等内容提示词，生成用于训练角色 LoRA 的图片。导出的 caption 包含每张图使用的画风和内容提示词，不含角色特征（让画法不会被学成角色的一部分）。</p>}
-    <p className="prompt-hint">公共分区和人物卡片不参与批跑。{gptMode
-      ? 'GPT 的尺寸、质量和每条张数使用下方独立设置，自动比例开启时按条目调整尺寸；NovelAI 参数不参与。'
+    <p className="prompt-hint">公共分区和人物卡片不参与批跑。{external
+      ? `${externalLabel} 的尺寸、${external === 'gpt' ? '质量和' : ''}每条张数使用下方独立设置，自动比例开启时按条目调整尺寸；NovelAI 参数不参与。`
       : '负面提示词、模型、尺寸（关闭自动比例时）、步数、CFG、采样器和每条张数取自当前生成设置。'}</p>
     {snapshot ? <div className="experiment-note" role="status">
       <p>这里展示本次训练集批跑固定的配置与 {snapshot.items?.length ?? 0} 条提示词。编辑草稿不会改变服务器批跑。</p>
@@ -293,15 +298,15 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
         placeholder="添加自定义内容提示词，例如 1girl, solo, sitting, library" name="画风训练集" allowCharacters showShape={shapes} />
     </> : <>
       <CharacterRunSettings api={api} state={character} model={generation.draft.model} draftStyle={style} />
-      <p className="prompt-hint">{characterMode === 'gpt'
-        ? 'GPT 默认条目覆盖肖像、正侧背面、站立、半身和坐姿等日常姿态，并穿插俯视、仰视和侧面。'
+      <p className="prompt-hint">{characterMode !== 'precise'
+        ? `${EXTERNAL_IMAGE[characterMode].label} 默认条目覆盖肖像、正侧背面、站立、半身和坐姿等日常姿态，并穿插俯视、仰视和侧面。`
         : 'Precise 默认条目保留基础角色视图，并增加瑜伽、战斗姿态、四肢着地、坐位前屈和碰脚尖等复杂动作，搭配不同视角。'} 当前方式的条目编辑、勾选和自定义内容会单独保留；切换方式不会覆盖另一套。</p>
       <PromptLibrary key={characterMode} entries={characterEntries} setEntries={setCharacterEntries} categories={characterCategories(characterMode)} defaults={() => defaultCharacterEntries(characterMode)}
         placeholder="添加自定义内容提示词（不写性别、人数和外貌），例如 sitting, library, reading" name="角色训练集" allowCharacters={false} showShape={shapes} />
     </>}
     {!snapshot && <label className="dataset-shape-toggle">
       <input type="checkbox" checked={shapes} onChange={event => setAutoShape(event.target.checked)} />
-      <span>按构图自动选比例：躺姿、四肢着地、爬行、平板支撑、侧平板、下犬式、坐位前屈，以及远景、风景和多人全身优先用横图，其他全身、七分身用竖图，其余用方图（{gptMode ? 'GPT 1024×1536 / 1024×1024 / 1536×1024' : '832×1216 / 1024×1024 / 1216×832'}）。关闭后整套使用{gptMode ? '下方 GPT 设置' : '生成设置'}的尺寸。</span>
+      <span>按构图自动选比例：躺姿、四肢着地、爬行、平板支撑、侧平板、下犬式、坐位前屈，以及远景、风景和多人全身优先用横图，其他全身、七分身用竖图，其余用方图（{external ? `${externalLabel} ${(['portrait', 'square', 'landscape'] as const).map(shape => `${EXTERNAL_IMAGE[external].sizes[shape].width}×${EXTERNAL_IMAGE[external].sizes[shape].height}`).join(' / ')}` : '832×1216 / 1024×1024 / 1216×832'}）。关闭后整套使用{external ? `下方 ${externalLabel} 设置` : '生成设置'}的尺寸。</span>
     </label>}
     {!snapshot && error && <p className="alert" role="alert">{error}</p>}
     {!snapshot && <div className="experiment-preview" aria-live="polite" aria-atomic="true">
@@ -310,15 +315,16 @@ export const DatasetRunConfig = observer(({ generation, api, hidden, onOpenWorkf
         {shapeCounts && <>：竖图 {shapeCounts.portrait}、方图 {shapeCounts.square}、横图 {shapeCounts.landscape}</>}</p>
       <p className="prompt-hint">{mode === 'style'
         ? '每条提示词是一次付费生成。画风 LoRA 一般 30–150 张精选图即可。'
-        : gptMode ? '每条提示词是一次 GPT 付费生成，请人工筛选角色一致、动作正确的图片，并核对 caption。'
+        : external === 'gpt' ? '每条提示词是一次 GPT 付费生成，请人工筛选角色一致、动作正确的图片，并核对 caption。'
+          : external === 'gemini' ? '每张图是一次 Gemini 付费生成（每条张数即调用次数），请人工筛选角色一致、动作正确的图片，并核对 caption。'
           : '每条提示词是一次 NovelAI 付费生成，Precise Reference 会额外消耗 Anlas。请人工筛选角色一致、肢体正确的图片，并核对 caption。'}</p>
     </div>}
-    {!snapshot && <p className="prompt-hint">{gptMode
-      ? 'GPT 生图接口不接收种子，调整 NovelAI 的种子不会改变 GPT 请求，也无法靠种子保证复现。'
+    {!snapshot && <p className="prompt-hint">{external
+      ? `${externalLabel} 生图接口不接收种子，调整 NovelAI 的种子不会改变 ${externalLabel} 请求，也无法靠种子保证复现。`
       : mode === 'style'
         ? '每条由服务器各自随机一个种子，生成设置里的种子不参与；种子随条目保存，续跑时保持不变。'
         : '每条使用不同种子：生成设置中的种子作为基础种子（留空则服务器随机一次），第 N 条使用基础种子 + N − 1。'}</p>}
-    <p className="prompt-hint">批跑在服务器依次执行，单条失败后继续下一条，不会自动重试。刷新、关闭页面或退出登录不会停止；只有“停止”会阻止后续条目。已有任务在运行时会加入队列：NovelAI 与 GPT 各自按加入顺序逐个执行，互不等待；最多 10 个未完成任务。</p>
+    <p className="prompt-hint">批跑在服务器依次执行，单条失败后继续下一条，不会自动重试。刷新、关闭页面或退出登录不会停止；只有“停止”会阻止后续条目。已有任务在运行时会加入队列：NovelAI、GPT 与 Gemini 各自按加入顺序逐个执行，互不等待；最多 10 个未完成任务。</p>
     <p className="prompt-hint">可从历史记录的「实验与训练集」中查看和导出已保存的图片。</p>
     {!snapshot && generation.error && !generation.submitUncertain && <p className="alert" role="alert">{generation.error}</p>}
     {!snapshot && <label className="dataset-run-name">训练集名称（可选）

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
 import { Check, Layers, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react'
-import { MAX_EXPERIMENT_NAME, type ExperimentRunState, type GenerationRequest } from './api'
+import { MAX_EXPERIMENT_NAME, type Capabilities, type ExperimentRunState, type GenerationRequest } from './api'
 import type { AppStore } from './store'
 import { PRECISE_MODELS } from './store'
 import { ReferencePicker } from './CharacterDataset'
@@ -13,6 +13,7 @@ import { DEFAULT_NOVELAI_NEGATIVE_PROMPT } from './generation-defaults'
 import { defaultCharacterStyles, characterStylePresets } from './style-presets'
 import { characterCategories, type CharacterMode } from './character-prompts'
 import { datasetItems, GPT_SIZES, NAI_SHAPE_SIZES, MAX_STYLE_POOL, MAX_TRAITS_LENGTH, type DatasetEntry } from './dataset-run'
+import { EXTERNAL_IMAGE, isExternalImageMode, sizeForShape, supportedSize, type ExternalImageMode } from './image-providers'
 import { appendTag, presetPrompts, MAX_AVOID_TRAITS_LENGTH, MAX_KEY_TRAITS_LENGTH } from './character-key-traits'
 import type { ComfyLora } from './comfy-api'
 import { VIEW_LABELS, workflowActive, type SimilarWorkflow, type WorkflowAdvice, type WorkflowDraft, type WorkflowProviderConfig, type WorkflowView } from './character-workflow-types'
@@ -22,12 +23,32 @@ const STEPS = ['角色视图', '角色特征', '训练集']
 const STATUS = { queued: '等待执行', claimed: '执行中', succeeded: '已完成', failed: '失败' }
 const RUN_STATUS_ORDER = { running: 0, stopping: 1, stopped: 2, completed: 2 }
 const time = (value: number) => new Date(value * 1000).toLocaleString()
+/** Content pool and execution-config slot; the slot names are historical. */
 type DatasetProvider = 'gpt' | 'novelai'
-const PROVIDER_LABELS = { gpt: 'GPT', novelai: 'NovelAI' }
+/** Image service that actually executes a pool. */
+type ExecutionProvider = 'gpt' | 'gemini' | 'novelai'
+const PROVIDER_LABELS: Record<ExecutionProvider, string> = { gpt: 'GPT', gemini: 'Gemini', novelai: 'NovelAI' }
 const CONTENT_LABELS = { gpt: '内容库一（原 GPT）', novelai: '内容库二（原 NovelAI）' }
 
-function executionProvider(draft: WorkflowDraft, branch: DatasetProvider): DatasetProvider {
+function executionProvider(draft: WorkflowDraft, branch: DatasetProvider): ExecutionProvider {
   return !draft.dataset_mode || draft.dataset_mode === 'both' ? branch : draft.dataset_mode
+}
+
+/** Gemini shares the gpt slot's execution config (samples, concurrency), like 「全用 GPT」. */
+function configSlot(provider: ExecutionProvider): DatasetProvider {
+  return provider === 'novelai' ? 'novelai' : 'gpt'
+}
+
+function externalAvailable(capabilities: Capabilities | null, provider: ExternalImageMode): boolean {
+  return Boolean(provider === 'gemini' ? capabilities?.gemini_image : capabilities?.gpt_image)
+}
+
+function externalConcurrencyMax(capabilities: Capabilities | null, provider: ExternalImageMode): number {
+  return (provider === 'gemini' ? capabilities?.gemini_concurrency_max : capabilities?.gpt_concurrency_max) ?? 16
+}
+
+function preparationProvider(draft: WorkflowDraft): ExternalImageMode {
+  return draft.preparation.provider ?? 'gpt'
 }
 
 function providerDefaults(mode: CharacterMode, model?: string | null): WorkflowProviderConfig {
@@ -63,13 +84,14 @@ function restoredEntries(config: WorkflowProviderConfig): DatasetEntry[] {
     ...(item.characters?.length ? { characters: item.characters.map(character => character.prompt) } : {}) }))
 }
 
-function executionError(config: WorkflowProviderConfig | null, provider: DatasetProvider, concurrencyMax: number): string {
+function executionError(config: WorkflowProviderConfig | null, provider: ExecutionProvider, concurrencyMax: number): string {
   if (!config) return `请先初始化 ${PROVIDER_LABELS[provider]} 生图设置。`
   try {
     const p = config.parameters
-    if (!Number.isInteger(p.sample_count) || p.sample_count < 1 || p.sample_count > (provider === 'gpt' ? 4 : 8)) throw new Error('每条张数无效。')
-    if (provider === 'gpt') {
-      if (!Object.values(GPT_SIZES).some(size => size.width === p.width && size.height === p.height)) throw new Error('GPT 输出尺寸无效。')
+    if (!Number.isInteger(p.sample_count) || p.sample_count < 1 || p.sample_count > (isExternalImageMode(provider) ? EXTERNAL_IMAGE[provider].maxSamples : 8)) throw new Error('每条张数无效。')
+    if (isExternalImageMode(provider)) {
+      // The shared gpt slot keeps its GPT canvas; Gemini maps it by orientation on the server.
+      if (!supportedSize('gpt', p.width, p.height)) throw new Error('GPT 输出尺寸无效。')
       if (config.gpt_concurrency != null && (!Number.isInteger(config.gpt_concurrency) || config.gpt_concurrency < 1 || config.gpt_concurrency > concurrencyMax)) throw new Error(`同时生成条数须为 1–${concurrencyMax}。`)
     } else {
       if (!PRECISE_MODELS.includes(p.model)) throw new Error('精准参考仅支持 V4.5 模型。')
@@ -84,10 +106,10 @@ function executionError(config: WorkflowProviderConfig | null, provider: Dataset
   } catch (error) { return error instanceof Error ? error.message : '分支设置无效。' }
 }
 
-function contentError(content: WorkflowProviderConfig | null, execution: WorkflowProviderConfig | null, branch: DatasetProvider, provider: DatasetProvider, traits: string): string {
+function contentError(content: WorkflowProviderConfig | null, execution: WorkflowProviderConfig | null, branch: DatasetProvider, provider: ExecutionProvider, traits: string): string {
   if (!content) return '请先初始化此内容库。'
   try {
-    datasetItems(restoredEntries(content), content.styles, traits, true, undefined, provider === 'gpt' ? '' : execution?.parameters.negative_prompt ?? '')
+    datasetItems(restoredEntries(content), content.styles, traits, true, undefined, isExternalImageMode(provider) ? '' : execution?.parameters.negative_prompt ?? '')
     if (!content.items.length) throw new Error('此内容库尚无可执行条目，请检查勾选和提示词。')
     if (provider === 'gpt' && execution) {
       for (const item of content.items) {
@@ -100,6 +122,7 @@ function contentError(content: WorkflowProviderConfig | null, execution: Workflo
         if (!Object.values(GPT_SIZES).some(value => value.width === size.width && value.height === size.height)) throw new Error('条目的 GPT 输出尺寸无效。')
       }
     }
+    // Gemini never owns a pool: explicit canvases and the gpt slot canvas map by orientation.
     return ''
   } catch (error) { return error instanceof Error ? error.message : '内容库无效。' }
 }
@@ -152,9 +175,9 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
       placeholder="例如：保留原画风，调整发型或衣服细节"
       onChange={event => store.update(current => ({ ...current, corrections: { ...current.corrections, [view]: event.target.value } }))} /></label>
     <div className="experiment-config-actions">
-      <button className="secondary" type="button" disabled={store.actionLocked || active || Boolean(preparationIssue) || !draft.source_reference_ids.length || !store.capabilities?.gpt_image}
+      <button className="secondary" type="button" disabled={store.actionLocked || active || Boolean(preparationIssue) || !draft.source_reference_ids.length || !externalAvailable(store.capabilities, preparationProvider(draft))}
         onClick={() => void store.prepare([view])}><Sparkles size={14} aria-hidden="true" /> {revisions.length ? '重新生成（付费）' : '生成（付费）'}</button>
-      <button className="text-action" type="button" disabled={store.actionLocked || active || Boolean(preparationIssue) || !selected || !draft.corrections[view]?.trim() || !store.capabilities?.gpt_image}
+      <button className="text-action" type="button" disabled={store.actionLocked || active || Boolean(preparationIssue) || !selected || !draft.corrections[view]?.trim() || !externalAvailable(store.capabilities, preparationProvider(draft))}
         onClick={() => { if (selected) void store.prepare([view], selected) }}>基于确认版本回改（付费）</button>
     </div>
     {preparationIssue && <p className="prompt-hint">{preparationIssue}</p>}
@@ -183,7 +206,9 @@ const PreparationStep = observer(({ app }: { app: AppStore }) => {
   const hasActive = store.detail?.active_revisions.some(item => workflowActive(item.status)) || store.revisions.some(item => workflowActive(item.status))
   const remaining: WorkflowView[] = ['left', 'back', 'right']
   const remainingIssue = four ? store.preparationIssue(remaining) : ''
-  const disabled = store.actionLocked || Boolean(hasActive) || !draft.source_reference_ids.length || !store.capabilities?.gpt_image
+  const provider = preparationProvider(draft)
+  const available = externalAvailable(store.capabilities, provider)
+  const disabled = store.actionLocked || Boolean(hasActive) || !draft.source_reference_ids.length || !available
   return <>
     <p className="prompt-hint">{four
       ? '准备正面、角色左侧、背面、角色右侧四张独立全身图。先生成并确认正面，再填写统一设计说明，最后生成另外三个方向。左右均以角色自身为准；远侧配饰可被遮挡，不应换侧或复制。'
@@ -193,12 +218,26 @@ const PreparationStep = observer(({ app }: { app: AppStore }) => {
       onClick={() => store.update(current => ({ ...current, view_mode: 'four' }))}>升级为四视图</button><span className="prompt-hint">保留原正面、背面和侧面历史；升级后需补齐左右侧面，并让背面依据当前正面和设计说明重新生成或回改。</span></div>}
     <ReferencePicker api={app.api} selected={draft.source_reference_ids} pruneMissing={false} onChange={update => store.update(current => ({ ...current, source_reference_ids: update(current.source_reference_ids) }))} />
     <div className="experiment-range-fields">
+      <label className="field"><span>视图生图服务</span><select value={provider}
+        onChange={event => {
+          const next = event.target.value as ExternalImageMode
+          store.update(current => {
+            // Keep the chosen orientation on the new service's canvas; GPT stays the omitted default.
+            const size = sizeForShape(next, current.preparation.width, current.preparation.height)
+            const preparation: WorkflowDraft['preparation'] = { ...current.preparation, width: size.width, height: size.height, provider: next }
+            if (next === 'gpt') delete preparation.provider
+            return { ...current, preparation }
+          })
+        }}>
+        <option value="gpt">GPT</option>
+        <option value="gemini" disabled={provider !== 'gemini' && store.capabilities !== null && !store.capabilities.gemini_image}>Gemini</option>
+      </select></label>
       <label className="field"><span>视图输出尺寸</span><select value={`${draft.preparation.width}x${draft.preparation.height}`}
         onChange={event => { const [width, height] = event.target.value.split('x').map(Number); store.update(current => ({ ...current, preparation: { ...current.preparation, width, height } })) }}>
-        {Object.values(GPT_SIZES).map(size => <option key={size.label} value={`${size.width}x${size.height}`}>{size.label}</option>)}
+        {Object.values(EXTERNAL_IMAGE[provider].choices).map(size => <option key={size.label} value={`${size.width}x${size.height}`}>{size.label}</option>)}
       </select></label>
-      <label className="field"><span>视图质量</span><select value={draft.preparation.quality} onChange={event => store.update(current => ({ ...current, preparation: { ...current.preparation, quality: event.target.value as WorkflowDraft['preparation']['quality'] } }))}>
-        <option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>
+      {provider === 'gpt' && <label className="field"><span>视图质量</span><select value={draft.preparation.quality} onChange={event => store.update(current => ({ ...current, preparation: { ...current.preparation, quality: event.target.value as WorkflowDraft['preparation']['quality'] } }))}>
+        <option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>}
     </div>
     {four ? <>
       <button className="primary" type="button" disabled={disabled} onClick={() => void store.prepare(['front'])}><Sparkles size={15} aria-hidden="true" /> 生成正面（1 次付费请求）</button>
@@ -212,7 +251,7 @@ const PreparationStep = observer(({ app }: { app: AppStore }) => {
       {remainingIssue && <p className="prompt-hint">{remainingIssue}</p>}
     </> : <button className="primary" type="button" disabled={disabled}
       onClick={() => void store.prepare([...store.views])}><Sparkles size={15} aria-hidden="true" /> 生成三张独立视图（3 次付费请求）</button>}
-    {store.capabilities && !store.capabilities.gpt_image && <p className="alert">GPT 生图尚未配置。</p>}
+    {store.capabilities && !available && <p className="alert">{EXTERNAL_IMAGE[provider].label} 生图尚未配置。</p>}
     <div className="workflow-views">{store.views.map(view => <ViewCard key={view} app={app} view={view} />)}</div>
     {four && <details className="workflow-versions"><summary>升级前的侧面历史</summary><ViewCard app={app} view="side" historical /></details>}
     {store.revisionsNext !== null && <button className="text-action" type="button" disabled={store.moreLoading} onClick={() => void store.loadMore('revisions')}>加载更早的视图版本</button>}
@@ -287,10 +326,10 @@ const KeyTraits = observer(({ app }: { app: AppStore }) => {
   }, [app, id, version])
   const addAvoid = (tag: string) => store.update(current => ({ ...current, avoid_traits: appendTag(current.avoid_traits ?? '', tag) }))
   return <section className="workflow-key-traits">
-    <label className="field"><span>关键特征（3～5 个最能认出角色的标签；GPT 提示中重点强调，NovelAI 加权 1.2，同样不进训练描述）</span>
+    <label className="field"><span>关键特征（3～5 个最能认出角色的标签；GPT／Gemini 提示中重点强调，NovelAI 加权 1.2，同样不进训练描述）</span>
       <input value={draft.key_traits ?? ''} maxLength={MAX_KEY_TRAITS_LENGTH} spellCheck={false} placeholder="例如 center part, parted bangs, green crystal hair ornament"
         onChange={event => store.update(current => ({ ...current, key_traits: event.target.value }))} /></label>
-    <label className="field"><span>排除项（不能出现的特征；GPT 写明不要画，NovelAI 追加到负面词）</span>
+    <label className="field"><span>排除项（不能出现的特征；GPT／Gemini 写明不要画，NovelAI 追加到负面词）</span>
       <input value={draft.avoid_traits ?? ''} maxLength={MAX_AVOID_TRAITS_LENGTH} spellCheck={false} placeholder="例如 hair between eyes, side braids"
         onChange={event => store.update(current => ({ ...current, avoid_traits: event.target.value }))} /></label>
     {similar.length > 0 && <div className="workflow-similar"><strong>相似角色（同框时容易融合）</strong>
@@ -353,23 +392,27 @@ const PresetFromWorkflow = observer(({ app }: { app: AppStore }) => {
 
 const ExecutionSettings = observer(({ app, branch }: { app: AppStore; branch: DatasetProvider }) => {
   const store = app.characterWorkflows
-  const config = store.draft![branch]
-  const title = `${PROVIDER_LABELS[branch]} 生图设置`
+  const draft = store.draft!
+  const config = draft[branch]
+  const provider = executionProvider(draft, branch)
+  const external = isExternalImageMode(provider) ? provider : null
+  const concurrencyMax = external ? externalConcurrencyMax(store.capabilities, external) : 16
+  const title = `${PROVIDER_LABELS[provider]} 生图设置`
   if (!config) return <section className="workflow-provider"><h3>{title}</h3><p className="prompt-hint">请先初始化{CONTENT_LABELS[branch]}，同时恢复此服务的默认生图设置。</p></section>
-  const error = executionError(config, branch, store.capabilities?.gpt_concurrency_max ?? 16)
+  const error = executionError(config, provider, concurrencyMax)
   const p = config.parameters
   function update(change: Partial<WorkflowProviderConfig>) { updateProviderConfig(store, branch, change) }
   function parameter(change: Partial<GenerationRequest>) { update({ parameters: { ...p, ...change } }) }
   return <section className="workflow-provider" aria-label={title}>
     <h3>{title}</h3>
-    <p className="prompt-hint">{store.draft!.dataset_mode === branch ? '两套内容库共用下面的生图设置，画风仍按各自的画风池轮换。' : `用于${CONTENT_LABELS[branch]}。`}</p>
-    <p className="prompt-hint">{branch === 'gpt' ? `每条同时使用已确认的${store.viewLabel}。` : '每条轮流使用一张确认参考图；仅 V4.5 模型，独立计算 Anlas。'}</p>
+    <p className="prompt-hint">{draft.dataset_mode !== undefined && draft.dataset_mode !== 'both' ? '两套内容库共用下面的生图设置，画风仍按各自的画风池轮换。' : `用于${CONTENT_LABELS[branch]}。`}</p>
+    <p className="prompt-hint">{external ? `每条同时使用已确认的${store.viewLabel}。${external === 'gemini' ? 'Gemini 按构图方向选 2:3 / 1:1 / 3:2 比例，以 1K 尺寸出图（竖图约 848×1264），每张单独付费，没有质量选项。' : ''}` : '每条轮流使用一张确认参考图；仅 V4.5 模型，独立计算 Anlas。'}</p>
     <div className="experiment-range-fields">
-      {branch === 'gpt' ? <>
-        <label className="field"><span>服务器配置的 GPT 模型</span><input value={store.capabilities?.gpt_image_model ?? p.model} readOnly /></label>
-        <label className="field"><span>质量</span><select value={config.gpt_quality ?? 'auto'} onChange={event => update({ gpt_quality: event.target.value === 'auto' ? null : event.target.value as WorkflowProviderConfig['gpt_quality'] })}>
-          <option value="auto">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>
-        <label className="field"><span>同时生成条数（留空为最大）</span><input type="number" min={1} max={store.capabilities?.gpt_concurrency_max ?? 16} value={config.gpt_concurrency ?? ''} onChange={event => update({ gpt_concurrency: event.target.value === '' ? null : Number(event.target.value) })} /></label>
+      {external ? <>
+        <label className="field"><span>服务器配置的 {PROVIDER_LABELS[external]} 模型</span><input value={(external === 'gemini' ? store.capabilities?.gemini_image_model ?? EXTERNAL_IMAGE.gemini.defaultModel : store.capabilities?.gpt_image_model) ?? p.model} readOnly /></label>
+        {external === 'gpt' && <label className="field"><span>质量</span><select value={config.gpt_quality ?? 'auto'} onChange={event => update({ gpt_quality: event.target.value === 'auto' ? null : event.target.value as WorkflowProviderConfig['gpt_quality'] })}>
+          <option value="auto">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>}
+        <label className="field"><span>同时生成条数（留空为最大）</span><input type="number" min={1} max={concurrencyMax} value={config.gpt_concurrency ?? ''} onChange={event => update({ gpt_concurrency: event.target.value === '' ? null : Number(event.target.value) })} /></label>
       </> : <>
         <label className="field"><span>NovelAI 模型</span><select value={p.model} onChange={event => parameter({ model: event.target.value })}>{PRECISE_MODELS.map(model => <option key={model} value={model}>{model}</option>)}</select></label>
         <label className="field"><span>采样器</span><input value={p.sampler} maxLength={100} onChange={event => parameter({ sampler: event.target.value })} /></label>
@@ -399,7 +442,7 @@ const ContentEditor = observer(({ app, branch }: { app: AppStore; branch: Datase
   const selectedCount = entries.filter(entry => entry.selected).length
   const presets = characterStylePresets(mode)
   const provider = executionProvider(draft, branch)
-  const execution = draft[provider]
+  const execution = draft[configSlot(provider)]
   const samples = execution?.parameters.sample_count
   const error = contentError(config, execution, branch, provider, draft.traits)
   function update(change: Partial<WorkflowProviderConfig>) { updateProviderConfig(store, branch, change, true) }
@@ -432,7 +475,8 @@ const RunBranch = observer(({ app, label, run, id, onReview }: { app: AppStore; 
     .sort((left, right) => right.updated_at - left.updated_at || Number(right.processed_count) - Number(left.processed_count)
       || RUN_STATUS_ORDER[right.status] - RUN_STATUS_ORDER[left.status])[0]
   const active = current && ['running', 'stopping'].includes(current.status)
-  const provider = current.lane ?? (current.character?.mode === 'gpt' ? 'gpt' : current.character ? 'novelai' : null)
+  const mode = current.character?.mode
+  const provider = current.lane ?? (isExternalImageMode(mode) ? mode : current.character ? 'novelai' : null)
   return <div className="workflow-run"><strong>{label}{provider && ` · ${PROVIDER_LABELS[provider]}`}</strong><span className="subtle">{id.slice(0, 8)}</span>
     <p role="status">{current ? `${current.processed_count} / ${current.total} 条 · 成功 ${current.succeeded_count} · 失败 ${current.failed_count} · ${{ running: '执行或排队中', stopping: '正在停止', stopped: '已停止', completed: '已结束' }[current.status]}` : '状态暂不可用'}</p>
     <div className="experiment-config-actions">{active && <button className="secondary" type="button" disabled={app.styleRuns.isStopping(id) || current?.status === 'stopping'} onClick={() => void app.styleRuns.stop(id)}>停止此分支</button>}
@@ -444,19 +488,20 @@ const DatasetStep = observer(({ app }: { app: AppStore }) => {
   const store = app.characterWorkflows
   const draft = store.draft!
   const mode = draft.dataset_mode ?? 'both'
-  const useGpt = mode !== 'novelai'
-  const useNovelai = mode !== 'gpt'
+  // gpt slot config runs on GPT or Gemini; the novelai slot config only on NovelAI.
+  const external: ExternalImageMode | null = mode === 'gemini' ? 'gemini' : mode === 'novelai' ? null : 'gpt'
+  const useNovelai = mode === 'both' || mode === 'novelai'
   const gptContentProvider = executionProvider(draft, 'gpt')
   const novelaiContentProvider = executionProvider(draft, 'novelai')
-  const invalid = contentError(draft.gpt, draft[gptContentProvider], 'gpt', gptContentProvider, draft.traits)
-    || contentError(draft.novelai, draft[novelaiContentProvider], 'novelai', novelaiContentProvider, draft.traits)
-    || (useGpt && executionError(draft.gpt, 'gpt', store.capabilities?.gpt_concurrency_max ?? 16))
+  const invalid = contentError(draft.gpt, draft[configSlot(gptContentProvider)], 'gpt', gptContentProvider, draft.traits)
+    || contentError(draft.novelai, draft[configSlot(novelaiContentProvider)], 'novelai', novelaiContentProvider, draft.traits)
+    || (external && executionError(draft.gpt, external, externalConcurrencyMax(store.capabilities, external)))
     || (useNovelai && executionError(draft.novelai, 'novelai', 16))
-  const missingProvider = useGpt && !store.capabilities?.gpt_image || useNovelai && !store.capabilities?.novelai_images
-  const providerLabel = mode === 'both' ? 'GPT 与 NovelAI' : mode === 'gpt' ? 'GPT' : 'NovelAI'
+  const missingProvider = external !== null && !externalAvailable(store.capabilities, external) || useNovelai && !store.capabilities?.novelai_images
+  const providerLabel = mode === 'both' ? 'GPT 与 NovelAI' : PROVIDER_LABELS[mode]
   const totalImages = draft.gpt && draft.novelai
-    ? draft.gpt.items.length * (draft[gptContentProvider]?.parameters.sample_count ?? 0)
-      + draft.novelai.items.length * (draft[novelaiContentProvider]?.parameters.sample_count ?? 0)
+    ? draft.gpt.items.length * (draft[configSlot(gptContentProvider)]?.parameters.sample_count ?? 0)
+      + draft.novelai.items.length * (draft[configSlot(novelaiContentProvider)]?.parameters.sample_count ?? 0)
     : null
   function review(id: string) { store.close(); void app.savedResults.openExperiment(id) }
   return <>
@@ -468,9 +513,10 @@ const DatasetStep = observer(({ app }: { app: AppStore }) => {
     <label className="field"><span>训练集生图服务</span><select value={mode}
       onChange={event => store.update(current => ({ ...current, dataset_mode: event.target.value as WorkflowDraft['dataset_mode'] }))}>
       <option value="gpt">全用 GPT</option><option value="novelai">全用 NovelAI</option><option value="both">分别使用 GPT 和 NovelAI</option>
+      <option value="gemini" disabled={mode !== 'gemini' && store.capabilities !== null && !store.capabilities.gemini_image}>全用 Gemini{store.capabilities && !store.capabilities.gemini_image ? '（未配置）' : ''}</option>
     </select></label>
     <p className="prompt-hint">始终保留下面两套训练内容。{mode === 'both' ? '内容库一由 GPT 生成，内容库二由 NovelAI 生成，各自使用对应服务的设置。' : `两套内容都由 ${providerLabel} 生成，共用该服务的生图设置；两套画风池各自保留。`}</p>
-    <div className="workflow-providers">{useGpt && <ExecutionSettings app={app} branch="gpt" />}{useNovelai && <ExecutionSettings app={app} branch="novelai" />}</div>
+    <div className="workflow-providers">{external && <ExecutionSettings app={app} branch="gpt" />}{useNovelai && <ExecutionSettings app={app} branch="novelai" />}</div>
     <div className="workflow-providers"><ContentEditor app={app} branch="gpt" /><ContentEditor app={app} branch="novelai" /></div>
     {!invalid && totalImages !== null && <p className="prompt-hint">两套训练集合计 {totalImages} 张。</p>}
     <p className="prompt-hint">{mode === 'both'
@@ -527,7 +573,7 @@ export const CharacterWorkflow = observer(({ app }: { app: AppStore }) => {
             {store.step === 0 ? <PreparationStep key={store.detail.id} app={app} /> : store.step === 1 ? <TraitsStep key={store.detail.id} app={app} /> : <DatasetStep key={store.detail.id} app={app} />}
           </fieldset>
           <footer className="workflow-step-footer"><button type="button" className="secondary" disabled={store.step === 0} onClick={() => { store.step -= 1 }}>上一步</button><button type="button" className="secondary" disabled={store.step === 2} onClick={() => { store.step += 1 }}>下一步</button></footer>
-        </> : !store.loading && <div className="workflow-empty"><Sparkles size={28} aria-hidden="true" /><p>创建或打开一个角色，依次准备四视图、确认特征，再选择 GPT、NovelAI 或同时使用来创建训练集。已有三视图工作流可继续打开使用。</p></div>}
+        </> : !store.loading && <div className="workflow-empty"><Sparkles size={28} aria-hidden="true" /><p>创建或打开一个角色，依次准备四视图、确认特征，再选择 GPT、Gemini、NovelAI 或同时使用 GPT 与 NovelAI 来创建训练集。已有三视图工作流可继续打开使用。</p></div>}
       </div></div>
       <footer className="snapshot-dialog-footer"><span className="prompt-hint">关闭仅离开界面，服务器继续执行。生成和建议只由明确按钮触发。</span><button className="secondary" type="button" onClick={store.close}>关闭</button></footer>
     </div>

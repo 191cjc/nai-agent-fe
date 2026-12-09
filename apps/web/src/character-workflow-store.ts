@@ -354,7 +354,7 @@ export class CharacterWorkflowStore {
     } catch (error) {
       if (epoch !== this.epoch || controller.signal.aborted) return
       const refused = error instanceof ApiFailure && (error.status >= 400 && error.status < 500
-        || error.status === 503 && ['provider_unavailable', 'gpt_image_unavailable', 'advice_unavailable'].includes(error.code))
+        || error.status === 503 && ['provider_unavailable', 'gpt_image_unavailable', 'gemini_image_unavailable', 'advice_unavailable'].includes(error.code))
       runInAction(() => {
         this.error = refused ? message(error) : '操作结果尚未确认。请核对历史或重试同一操作；不会创建新的请求编号。'
         if (refused) this.pending = null

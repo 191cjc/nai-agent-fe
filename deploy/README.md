@@ -595,6 +595,26 @@ web hides the mode and dataset-run creation returns 503. Reference images and
 prompts are sent to that relay only for runs the owner starts; each item is a
 paid call of roughly 1–2 minutes.
 
+## Gemini image mode and lane (schema 30)
+
+Optional. Gemini image generation goes through the operator's relay (nginx
+`/gemini/` on the Tokyo host, which holds the Google API key). Put
+`NAI_GEMINI_RELAY_URL` (e.g. `https://<relay host>/gemini`) and
+`NAI_GEMINI_RELAY_TOKEN` privately in `/etc/novelai/gemini-relay.env`
+(root 0600; the unit loads it with `EnvironmentFile=-`, so it may be absent).
+Optional `NAI_GEMINI_IMAGE_MODEL` (default `gemini-3.1-flash-image`) and
+`NAI_GEMINI_IMAGE_CONCURRENCY` (default 4, 1..16). Without URL and token the
+web disables the Gemini options and Gemini creation returns 503
+`gemini_image_unavailable`. Each Gemini image is one paid call (~10 s).
+
+This release migrates schema 29 → 30 at `ExecStartPre`: it rebuilds
+`style_experiment_runs` so `lane` accepts `gemini` (all columns, rowids, the
+queue index and every `style_experiment_inflight` row are preserved). Take the
+verified private online backup and confirm no active jobs/runs before the
+restart; deploy the API before the web release. Install the updated unit file
+(`systemctl daemon-reload`) before restarting. Rolling the API back below
+schema 30 requires restoring the pre-upgrade backup.
+
 ## Review discard marks (schema 7)
 
 This release migrates schema 6 → 7 at `ExecStartPre` (adds the

@@ -74,7 +74,12 @@ absent/false preserves the legacy contracts below.
   runs) and lane `gpt` (GPT image character groups), so one provider never
   waits behind the other. NovelAI: one worker, 3-slot admission. GPT:
   `NAI_GPT_IMAGE_CONCURRENCY` workers (default 8, 1..16; 15 concurrent relay
-  calls verified 2026-11-05) with workers+2 admission slots.
+  calls verified 2026-11-05) with workers+2 admission slots. Lane `gemini`
+  (schema 30, Gemini image character groups and Gemini workflow views):
+  `NAI_GEMINI_IMAGE_CONCURRENCY` workers (default 4) with workers+2 slots, no
+  health probe. Per-run concurrency (`gpt_concurrency` on create, the
+  parallelism endpoint) applies to both `gpt` and `gemini` runs and is capped
+  by that lane's maximum; NovelAI runs answer `parallelism_unsupported`.
   A run's lane is frozen at create (`style_experiment_runs.lane`, schema 9).
 - In-flight groups (schema 10): `style_experiment_inflight(user_id, run_id,
   job_id, ordinal)` holds every claimed, not-yet-counted group. A run on lane L

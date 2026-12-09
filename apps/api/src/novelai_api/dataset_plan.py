@@ -43,7 +43,7 @@ def has_comment_line(text: str) -> bool:
 
 class CharacterRequest(BaseModel):
     traits: str = Field(min_length=1, max_length=1000)
-    mode: Literal["vibe", "img2img", "gpt", "precise"]
+    mode: Literal["vibe", "img2img", "gpt", "precise", "gemini"]
     reference_ids: list[UUID] = Field(min_length=1, max_length=4)
     strength: float | None = Field(default=None, ge=0.01, le=0.99, allow_inf_nan=False)
     noise: float | None = Field(default=None, ge=0, le=0.99, allow_inf_nan=False)
@@ -60,7 +60,7 @@ class CharacterRequest(BaseModel):
     precise_type: Literal["character", "style", "character&style"] | None = None
     precise_strength: float | None = Field(default=None, ge=0.01, le=1.0, allow_inf_nan=False)
     precise_fidelity: float | None = Field(default=None, ge=0, le=1.0, allow_inf_nan=False)
-    # GPT only: identity tags the instruction must stress, and tags it must not draw.
+    # GPT/Gemini only: identity tags the instruction must stress, and tags it must not draw.
     key_traits: str | None = Field(default=None, min_length=1, max_length=300)
     avoid_traits: str | None = Field(default=None, min_length=1, max_length=500)
 
@@ -84,12 +84,15 @@ class CharacterRequest(BaseModel):
             raise ValueError("Duplicate reference image")
         if self.mode == "img2img" and (self.strength is None or self.noise is None):
             raise ValueError("Image-to-image requires strength and noise")
-        if self.mode in ("vibe", "gpt") and (self.strength is not None or self.noise is not None):
+        external = self.mode in ("gpt", "gemini")
+        if (self.mode == "vibe" or external) and (
+            self.strength is not None or self.noise is not None
+        ):
             raise ValueError("Only image-to-image has strength and noise")
-        if self.mode == "gpt" and (
+        if external and (
             self.information_extracted is not None or self.reference_strength is not None
         ):
-            raise ValueError("GPT image mode has no vibe settings")
+            raise ValueError("GPT and Gemini image modes have no vibe settings")
         if self.mode != "gpt" and self.gpt_quality is not None:
             raise ValueError("Only GPT image mode has gpt_quality")
         if self.mode in ("img2img", "precise") and (
@@ -102,8 +105,8 @@ class CharacterRequest(BaseModel):
             self.precise_type, self.precise_strength, self.precise_fidelity,
         )):
             raise ValueError("Only Precise Reference has precise settings")
-        if self.mode != "gpt" and (self.key_traits is not None or self.avoid_traits is not None):
-            raise ValueError("Only GPT image mode has key or avoided traits")
+        if not external and (self.key_traits is not None or self.avoid_traits is not None):
+            raise ValueError("Only GPT or Gemini image mode has key or avoided traits")
         return self
 
 
@@ -111,7 +114,7 @@ class CharacterPlan(BaseModel):
     """Frozen character block: reference ids are pinned to their digests at creation."""
 
     traits: str
-    mode: Literal["vibe", "img2img", "gpt", "precise"]
+    mode: Literal["vibe", "img2img", "gpt", "precise", "gemini"]
     references: list[ReferenceImageUse] = Field(min_length=1, max_length=4)
     strength: float | None = None
     noise: float | None = None
@@ -129,6 +132,12 @@ class CharacterPlan(BaseModel):
             # Every GPT item sees all references, like vibe transfer.
             return ReferenceUse(
                 mode="gpt", images=self.references, gpt_quality=self.gpt_quality,
+                key_traits=self.key_traits, avoid_traits=self.avoid_traits,
+            )
+        if self.mode == "gemini":
+            # Gemini sees all references too; it has no quality setting.
+            return ReferenceUse(
+                mode="gemini", images=self.references,
                 key_traits=self.key_traits, avoid_traits=self.avoid_traits,
             )
         if self.mode == "vibe":
@@ -192,7 +201,7 @@ class DatasetRunCreate(BaseModel):
     character: CharacterRequest | None = None
     # Display name only; never part of the frozen definition or its retry comparison.
     name: ExperimentName = Field(default=None, max_length=400)
-    # GPT image runs only: groups in flight at once (absent = server maximum). Mutable
+    # GPT/Gemini image runs only: groups in flight at once (absent = server maximum). Mutable
     # while the run is unfinished, so it is stored beside, not inside, the definition.
     gpt_concurrency: int | None = Field(default=None, ge=1, le=16)
     # Server-only (a private attribute, so request bodies cannot set it): one random seed per
@@ -241,9 +250,9 @@ class DatasetRunCreate(BaseModel):
             # The source image is sent at the run size; per-item canvases would distort it.
             raise ValueError("Image-to-image runs keep one size for every item")
         if self.gpt_concurrency is not None and (
-            self.character is None or self.character.mode != "gpt"
+            self.character is None or self.character.mode not in ("gpt", "gemini")
         ):
-            raise ValueError("Only GPT image character runs have gpt_concurrency")
+            raise ValueError("Only GPT or Gemini image character runs have gpt_concurrency")
         character = None
         if self.character is not None:
             character = CharacterPlan(

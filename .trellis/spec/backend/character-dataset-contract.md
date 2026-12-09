@@ -87,6 +87,29 @@ workflow revisions add `origin: 'workflow'` and use retained generation bytes.
   moderation/safety wording → `content_policy`; transport failures after send
   → `outcome_unknown` (never retried). Verified with paid probes 2026-10-30
   (~90–116 s per image, ~3 MB PNG).
+- Gemini image mode (`mode: "gemini"`, schema 30) mirrors GPT mode on its own
+  `gemini` lane: enabled only with `NAI_GEMINI_RELAY_URL` +
+  `NAI_GEMINI_RELAY_TOKEN` (create → 503 `gemini_image_unavailable`
+  otherwise), model `NAI_GEMINI_IMAGE_MODEL` (default
+  `gemini-3.1-flash-image`), concurrency `NAI_GEMINI_IMAGE_CONCURRENCY`
+  (default 4; owners set it with the same `gpt_concurrency` field). Groups pin
+  neutral NAI fields with `sampler="gemini-image"`; the canvas selects one of
+  Gemini's 14 aspect ratios through an exact 64-multiple canvas
+  (`GEMINI_IMAGE_SIZES`: 1:1 1024², 2:3/3:2 1024×1536, 3:4/4:3 1152×1536,
+  4:5/5:4 1024×1280, 9:16/16:9 1152×2048, 21:9 1344×576, 1:4/4:1 512×2048,
+  1:8/8:1 256×2048); Gemini renders at its 1K size (848×1264 for 2:3).
+  Automatic framing and workflow orientation mapping use 2:3 / 1:1 / 3:2. Each image is one `POST {relay}/v1beta/models/{model}:generateContent`
+  (Gemini rejects `candidateCount>1`, so `n` images = n sequential calls; any
+  failure fails the whole group, never retried) with every pinned reference as
+  `inlineData` plus the same `gpt_prompt` text; key/avoid traits apply, no
+  `gpt_quality`. Gemini always answers JPEG; the adapter re-encodes to PNG.
+  The request snapshot records model, prompt, aspect ratio, image size, n and
+  image digests only — never bytes or the relay token. Mapping: 401/403 →
+  `provider_auth_error`; 429 with `limit: 0` (no billing) →
+  `insufficient_balance`, other 429 → `provider_rate_limited`; 400 with
+  safety/policy wording, `promptFeedback.blockReason` or an image-safety
+  `finishReason` → `content_policy`; 5xx/transport after send →
+  `outcome_unknown`.
 - Upstream tool errors are logged as one bounded, printable line
   (`NovelAI tool <name> failed: …`); they never contain images or tokens.
 - At call time the manager loads bytes and verifies the pinned sha256;

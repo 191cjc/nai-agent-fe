@@ -68,6 +68,7 @@ from .dataset_recipes import (
 )
 from .dataset_review import DatasetReviewStore, register_dataset_review_routes
 from .db import Database
+from .gemini_images import GeminiImageProvider
 from .generations import (
     DiscardedImagesDeleted,
     ExperimentConflict,
@@ -121,6 +122,7 @@ from .style_experiments import (
     RunCreate,
     RunState,
     StyleExperimentService,
+    run_lane,
 )
 from .tags import SearchFailure, SearchRequest, SearchResults, TagSearch
 from .thumbnails import ThumbnailBusy, ThumbnailCache
@@ -207,6 +209,7 @@ def create_app(
     advice_runner: AdviceRunner | None = None,
     balance_provider: BalanceProvider | None = None,
     gpt_image_provider: ImageProvider | None = None,
+    gemini_image_provider: ImageProvider | None = None,
     comfy_connector: RemoteConnector | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
@@ -218,10 +221,26 @@ def create_app(
         gpt_image_provider = GptImageProvider(
             settings.gpt_image_endpoint, settings.gpt_image_api_key, settings.gpt_image_model,
         )
+    if gemini_image_provider is None and settings.gemini_image_enabled:
+        gemini_image_provider = GeminiImageProvider(
+            settings.gemini_relay_url, settings.gemini_relay_token, settings.gemini_image_model,
+        )
     manager = GenerationManager(
         database, image_provider, cache=result_cache, gpt_provider=gpt_image_provider,
         gpt_parallelism=settings.gpt_image_concurrency,
+        gemini_provider=gemini_image_provider,
+        gemini_parallelism=settings.gemini_image_concurrency,
     )
+    external_labels = {"gpt": "GPT", "gemini": "Gemini"}
+
+    def external_unavailable(lane: str) -> JSONResponse | None:
+        """503 when a GPT/Gemini lane's provider is not configured; None otherwise."""
+        if lane in external_labels and manager.external_provider(lane) is None:
+            return error(
+                503, f"{lane}_image_unavailable",
+                f"{external_labels[lane]} image generation is not configured",
+            )
+        return None
     experiments = StyleExperimentService(database, manager)
     thumbnails = ThumbnailCache()
     snapshots = PromptSnapshotStore(database)
@@ -784,13 +803,12 @@ def create_app(
     ) -> RunState | JSONResponse:
         # Dataset runs share the durable run lifecycle; read/Stop use the style run routes.
         resolved = None
-        if payload.character is not None and payload.character.mode == "gpt" and (
-            manager.gpt_provider is None
-        ):
-            return error(503, "gpt_image_unavailable", "GPT image generation is not configured")
+        lane = run_lane(payload)
+        if (unavailable := external_unavailable(lane)) is not None:
+            return unavailable
         if (
             payload.gpt_concurrency is not None
-            and payload.gpt_concurrency > manager.parallelism("gpt")
+            and payload.gpt_concurrency > manager.parallelism(lane)
         ):
             return error(
                 422, "gpt_concurrency_too_high", "GPT concurrency exceeds the server limit",
@@ -892,10 +910,8 @@ def create_app(
             source_run = own_run(user, str(payload.experiment_id))
             if source_run.kind != "dataset":
                 return error(422, "rerun_unsupported", "Only training-set images can be re-run")
-            if source_run.lane == "gpt" and manager.gpt_provider is None:
-                return error(
-                    503, "gpt_image_unavailable", "GPT image generation is not configured",
-                )
+            if (unavailable := external_unavailable(source_run.lane)) is not None:
+                return unavailable
             for position, item in enumerate(payload.items, start=1):
                 job = manager.store.get(user.id, item.job_id)
                 context = job.parameters.experiment if job is not None else None
@@ -935,12 +951,12 @@ def create_app(
         # A new run for the never-claimed items of a stopped dataset run; retries with the
         # same new id return the same run.
         source = own_run(user, str(run_id))
-        if source.lane == "gpt" and manager.gpt_provider is None:
-            return error(503, "gpt_image_unavailable", "GPT image generation is not configured")
+        if (unavailable := external_unavailable(source.lane)) is not None:
+            return unavailable
         try:
             created = experiments.store.continue_run(
                 user.id, str(run_id), payload.id, reference_digest,
-                gpt_model=settings.gpt_image_model,
+                gpt_model=settings.gpt_image_model, gemini_model=settings.gemini_image_model,
             )
         except ContinuationRefused as exception:
             status = 409 if exception.code == "experiment_run_active" else 422
@@ -970,9 +986,15 @@ def create_app(
     def set_run_parallelism(
         run_id: UUID, payload: RunParallelism, user: Annotated[UserInfo, Depends(require_user)],
     ) -> RunState | JSONResponse:
-        if payload.parallelism > manager.parallelism("gpt"):
+        run = own_run(user, str(run_id))
+        if run.lane not in external_labels:
             return error(
-                422, "gpt_concurrency_too_high", "GPT concurrency exceeds the server limit",
+                422, "parallelism_unsupported", "Only GPT or Gemini image runs are concurrent",
+            )
+        if payload.parallelism > manager.parallelism(run.lane):
+            return error(
+                422, "gpt_concurrency_too_high",
+                f"{external_labels[run.lane]} concurrency exceeds the server limit",
             )
         result = experiments.store.set_parallelism(user.id, str(run_id), payload.parallelism)
         if result is None:
@@ -980,8 +1002,10 @@ def create_app(
                 status_code=404,
                 detail=ApiError(code="not_found", message="Experiment run not found").model_dump(),
             )
-        if result == "not_gpt":
-            return error(422, "parallelism_unsupported", "Only GPT image runs are concurrent")
+        if result == "not_external":
+            return error(
+                422, "parallelism_unsupported", "Only GPT or Gemini image runs are concurrent",
+            )
         if result == "finished":
             return error(409, "experiment_run_finished", "The run has already finished")
         return result
@@ -1476,9 +1500,8 @@ def create_app(
             parameters = rerun_parameters(job, payload)
         except RerunRefused as refused:
             return rerun_refusal(refused)
-        reference = job.parameters.reference
-        if reference is not None and reference.mode == "gpt" and manager.gpt_provider is None:
-            return error(503, "gpt_image_unavailable", "GPT image generation is not configured")
+        if (unavailable := external_unavailable(manager.lane(job.parameters))) is not None:
+            return unavailable
         try:
             new_id = manager.submit(user.id, parameters, create=manager.store.create_rerun)
         except GenerationNotConfigured:
@@ -1575,6 +1598,10 @@ def create_app(
         gpt_image_model: str | None
         # Server cap for one GPT run's concurrency (NAI_GPT_IMAGE_CONCURRENCY).
         gpt_concurrency_max: int | None = None
+        gemini_image: bool = False
+        gemini_image_model: str | None = None
+        # Server cap for one Gemini run's concurrency (NAI_GEMINI_IMAGE_CONCURRENCY).
+        gemini_concurrency_max: int | None = None
         novelai_images: bool = False
         trait_advice: bool = False
 
@@ -1585,10 +1612,14 @@ def create_app(
     )
     def capabilities(_user: Annotated[UserInfo, Depends(require_user)]) -> Capabilities:
         available = manager.gpt_provider is not None
+        gemini = manager.gemini_provider is not None
         return Capabilities(
             gpt_image=available,
             gpt_image_model=settings.gpt_image_model if available else None,
             gpt_concurrency_max=manager.parallelism("gpt") if available else None,
+            gemini_image=gemini,
+            gemini_image_model=settings.gemini_image_model if gemini else None,
+            gemini_concurrency_max=manager.parallelism("gemini") if gemini else None,
             novelai_images=manager.provider is not None,
             trait_advice=advice_service.runner is not None,
         )
@@ -1822,6 +1853,7 @@ def create_app(
     register_workflow_routes(
         app, workflows, workflow_service, require_user=require_user, error_model=ApiError,
         thumbnails=thumbnails, gpt_model=settings.gpt_image_model,
+        gemini_model=settings.gemini_image_model,
     )
     app.state.comfy_provisioning = comfy_provisioning
     app.state.comfy_runs = comfy_runs

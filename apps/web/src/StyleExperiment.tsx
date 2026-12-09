@@ -151,9 +151,9 @@ function runStatus(run: ExperimentRunState): string {
   return { stopping: '正在停止', stopped: '已停止', completed: '已完成' }[run.status] ?? run.status
 }
 
-const LANES = { novelai: 'NovelAI', gpt: 'GPT' } as const
+const LANES = { novelai: 'NovelAI', gpt: 'GPT', gemini: 'Gemini' } as const
 
-/** Items a GPT run generates at once; lowering it lets in-flight items finish first. */
+/** Items a GPT or Gemini run generates at once; lowering it lets in-flight items finish first. */
 function ParallelismControl({ runs, run }: { runs: StyleRunStore; run: ExperimentRunState }) {
   const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)
@@ -228,7 +228,7 @@ const RunRow = observer(({ runs, run, saved }: { runs: StyleRunStore; run: Exper
           onClick={() => runs.dismissFinished(run.id)}><X size={14} aria-hidden="true" /></button>
       </>}
     </div>
-    {unfinished && run.lane === 'gpt' && <ParallelismControl runs={runs} run={run} />}
+    {unfinished && (run.lane === 'gpt' || run.lane === 'gemini') && <ParallelismControl runs={runs} run={run} />}
     {run.error_code && <p className="experiment-note">最近一{unit}诊断：{errorText(new ApiFailure(0, run.error_code, `本${unit}处理失败。`))}
       {run.status === 'running' && ` 服务器会继续处理后续${unit}，不会重试这一${unit}。`}</p>}
     {rerun ? <details className="result-parameters server-run-snapshot"><summary>重跑批次信息</summary>
@@ -263,7 +263,7 @@ export const StyleExperimentProgress = observer(({ generation, saved }: { genera
   return <div className="experiment-progress run-queue" aria-label="实验与训练集队列">
     <div className="experiment-progress-line">
       <strong>实验与训练集队列</strong>
-      <span>{runs.runs.length ? `${runs.runs.length} 个未完成 · NovelAI 与 GPT 各自按顺序执行` : '没有未完成的任务'}</span>
+      <span>{runs.runs.length ? `${runs.runs.length} 个未完成 · NovelAI、GPT 与 Gemini 各自按顺序执行` : '没有未完成的任务'}</span>
       {runs.running && !runs.connected && <span>进度连接中断，后台可能仍在运行</span>}
       {pendingLabel && <span>{pendingLabel}{runs.pendingId && ` · 编号 ${runs.pendingId}`}</span>}
     </div>

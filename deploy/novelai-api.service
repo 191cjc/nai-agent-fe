@@ -11,6 +11,8 @@ User=novelai
 Group=novelai
 WorkingDirectory=/srv/novelai/current/apps/api
 EnvironmentFile=/etc/novelai/api.env
+# Optional Gemini relay settings (NAI_GEMINI_RELAY_URL / NAI_GEMINI_RELAY_TOKEN).
+EnvironmentFile=-/etc/novelai/gemini-relay.env
 Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 StateDirectory=novelai
 StateDirectoryMode=0700

@@ -102,7 +102,7 @@ def test_backfill_preserves_valid_legacy_semantics_and_frozen_rows(tmp_path: Pat
     assert not database.check_ready()
     database.migrate()
     with database.connect() as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 29
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 30
         assert [tuple(row) for row in connection.execute(
             "SELECT rowid,* FROM generation_jobs",
         )] == before

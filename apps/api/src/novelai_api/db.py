@@ -9,7 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from urllib.parse import quote
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 
 
 def _restrict_existing_file(path: Path, *, missing_ok: bool = False) -> None:
@@ -104,6 +104,7 @@ class Database:
                 (27, "0027_comfy_training_sets.sql"),
                 (28, "0028_dataset_review_requests.sql"),
                 (29, "0029_review_tag_filters.sql"),
+                (30, "0030_gemini_lane.sql"),
             ):
                 if version >= next_version:
                     continue

@@ -1,11 +1,12 @@
 /**
  * Content-only character libraries, independently edited for GPT and Precise.
+ * Gemini reads the same natural-language instructions as GPT and uses the GPT library.
  * Every item owns its framing and pose; categories are not combined at runtime.
  * Identity, clothing and accessories come from traits, and style comes from the pool.
  */
 import type { DatasetCategory, DatasetPrompt } from './dataset-run'
 
-export type CharacterMode = 'gpt' | 'precise'
+export type CharacterMode = 'gpt' | 'gemini' | 'precise'
 
 export interface CharacterCategory extends DatasetCategory {
   defaultSelected: boolean
@@ -269,11 +270,11 @@ const PRECISE_LIBRARY = library('precise', [
 
 /** New pickers use only their mode's library; existing runs keep frozen item text. */
 export function characterCategories(mode: CharacterMode): readonly CharacterCategory[] {
-  return (mode === 'gpt' ? GPT_LIBRARY : PRECISE_LIBRARY).categories
+  return (mode === 'precise' ? PRECISE_LIBRARY : GPT_LIBRARY).categories
 }
 
 export function characterPrompts(mode: CharacterMode): readonly DatasetPrompt[] {
-  return (mode === 'gpt' ? GPT_LIBRARY : PRECISE_LIBRARY).prompts
+  return (mode === 'precise' ? PRECISE_LIBRARY : GPT_LIBRARY).prompts
 }
 
 /** Saved review category labels include older shared-library item IDs. */

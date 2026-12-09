@@ -182,6 +182,33 @@
       },
       "Capabilities": {
         "properties": {
+          "gemini_concurrency_max": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gemini Concurrency Max"
+          },
+          "gemini_image": {
+            "default": false,
+            "title": "Gemini Image",
+            "type": "boolean"
+          },
+          "gemini_image_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gemini Image Model"
+          },
           "gpt_concurrency_max": {
             "anyOf": [
               {
@@ -362,7 +389,8 @@
               "vibe",
               "img2img",
               "gpt",
-              "precise"
+              "precise",
+              "gemini"
             ],
             "title": "Mode",
             "type": "string"
@@ -551,7 +579,8 @@
               "vibe",
               "img2img",
               "gpt",
-              "precise"
+              "precise",
+              "gemini"
             ],
             "title": "Mode",
             "type": "string"
@@ -7470,6 +7499,15 @@
             "title": "Instruction",
             "type": "string"
           },
+          "provider": {
+            "default": "gpt",
+            "enum": [
+              "gpt",
+              "gemini"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
           "quality": {
             "default": "high",
             "enum": [
@@ -7527,6 +7565,15 @@
             "default": 1536,
             "title": "Height",
             "type": "integer"
+          },
+          "provider": {
+            "default": "gpt",
+            "enum": [
+              "gpt",
+              "gemini"
+            ],
+            "title": "Provider",
+            "type": "string"
           },
           "quality": {
             "default": "high",
@@ -8035,7 +8082,8 @@
               "vibe",
               "img2img",
               "gpt",
-              "precise"
+              "precise",
+              "gemini"
             ],
             "title": "Mode",
             "type": "string"
@@ -8936,7 +8984,8 @@
             "default": "novelai",
             "enum": [
               "novelai",
-              "gpt"
+              "gpt",
+              "gemini"
             ],
             "title": "Lane",
             "type": "string"
@@ -10301,7 +10350,8 @@
             "enum": [
               "both",
               "gpt",
-              "novelai"
+              "novelai",
+              "gemini"
             ],
             "title": "Dataset Mode",
             "type": "string"

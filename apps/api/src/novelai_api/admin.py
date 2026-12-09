@@ -109,7 +109,7 @@ def main() -> None:
         try:
             created = RunStore(database).continue_run(
                 row["user_id"], arguments.run_id, uuid.uuid4(), digest,
-                gpt_model=settings.gpt_image_model,
+                gpt_model=settings.gpt_image_model, gemini_model=settings.gemini_image_model,
             )
         except ContinuationRefused as exception:
             parser.error(f"Cannot continue: {exception.code}")

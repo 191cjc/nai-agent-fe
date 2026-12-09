@@ -59,7 +59,7 @@ class RunCreate(BaseModel):
         return json.dumps(definition, sort_keys=True, separators=(",", ":")), str(plan.total)
 
 
-Lane = Literal["novelai", "gpt"]
+Lane = Literal["novelai", "gpt", "gemini"]
 ACTIVE_STATUSES = "('running', 'stopping')"
 # Unfinished (running, stopping or queued) runs one owner may hold at once.
 MAX_ACTIVE_RUNS = 10
@@ -73,9 +73,11 @@ _INFLIGHT_ORDER = "ORDER BY length(ordinal), ordinal"
 
 
 def run_lane(request: "RunCreate | DatasetRunCreate") -> Lane:
-    """GPT image character runs use the relay; everything else uses NovelAI."""
+    """GPT and Gemini image character runs use their relays; everything else uses NovelAI."""
     character = getattr(request, "character", None)
-    return "gpt" if character is not None and character.mode == "gpt" else "novelai"
+    if character is not None and character.mode in ("gpt", "gemini"):
+        return character.mode
+    return "novelai"
 
 
 class RunState(BaseModel):
@@ -104,7 +106,8 @@ class RunState(BaseModel):
     # Running runs only: epoch seconds until which the lane's provider is paused after an
     # outage (no new groups are claimed meanwhile); None when claims may proceed.
     provider_paused_until: int | None = None
-    # GPT runs: owner-chosen concurrency (None = server maximum); always None on NovelAI.
+    # GPT/Gemini runs: owner-chosen concurrency (None = server maximum); always None on
+    # NovelAI.
     parallelism: int | None = None
     seed: int
     sample_count: int
@@ -156,6 +159,7 @@ CONTINUATION_SUFFIX = "（续）"
 
 def continuation_request(
     run: RunState, new_id: UUID, *, name: str | None, gpt_model: str | None = None,
+    gemini_model: str | None = None,
 ) -> tuple[DatasetRunCreate, list[ReferenceImageUse] | None]:
     """A new dataset run for the stopped run's never-claimed items, rendered exactly as the
     original would have: same seed per item, same style rotation and reference rotation."""
@@ -173,8 +177,10 @@ def continuation_request(
     parameters = run.parameters.model_copy(update={
         "seed": run_item_seed(run, offset + 1),
         **({"style_prompt": styles[0]} if styles else {}),
-        # GPT groups render with the server's current model; record that, not the old one.
+        # GPT/Gemini groups render with the server's current model; record that, not the
+        # old one.
         **({"model": gpt_model} if gpt_model and run.lane == "gpt" else {}),
+        **({"model": gemini_model} if gemini_model and run.lane == "gemini" else {}),
     })
     character = None
     pinned = None
@@ -435,6 +441,7 @@ class RunStore:
     def continue_run(
         self, user_id: str, run_id: str, new_id: UUID,
         reference_digest: Callable[[str, str], str | None], *, gpt_model: str | None = None,
+        gemini_model: str | None = None,
     ) -> RunState | None:
         """Create (idempotently, by new_id) the continuation of a stopped dataset run."""
         run = self.get(user_id, run_id)
@@ -447,6 +454,7 @@ class RunStore:
             )
         request, pinned = continuation_request(
             run, new_id, name=self.name(user_id, run_id), gpt_model=gpt_model,
+            gemini_model=gemini_model,
         )
         if pinned is not None and any(
             reference_digest(user_id, reference.id) != reference.sha256 for reference in pinned
@@ -457,16 +465,17 @@ class RunStore:
 
     def set_parallelism(
         self, user_id: str, run_id: str, parallelism: int,
-    ) -> RunState | Literal["not_gpt", "finished"] | None:
-        """Change an unfinished GPT run's concurrency; in-flight groups are never cancelled."""
+    ) -> RunState | Literal["not_external", "finished"] | None:
+        """Change an unfinished GPT/Gemini run's concurrency; in-flight groups are never
+        cancelled."""
         with self.database.connect(write=True) as connection:
             row = connection.execute(
                 _ROW + "WHERE user_id = ? AND id = ?", (user_id, run_id),
             ).fetchone()
             if row is None:
                 return None
-            if row["lane"] != "gpt":
-                return "not_gpt"
+            if row["lane"] not in ("gpt", "gemini"):
+                return "not_external"
             if row["status"] not in ("running", "stopping"):
                 return "finished"
             connection.execute(

@@ -59,7 +59,7 @@ export interface ReferenceImageUse {
 
 /** Frozen reference images for one character dataset group; bytes stay on the server. */
 export interface ReferenceUse {
-  mode: 'vibe' | 'img2img' | 'gpt' | 'precise'
+  mode: 'vibe' | 'img2img' | 'gpt' | 'gemini' | 'precise'
   images: ReferenceImageUse[]
   strength?: number | null
   noise?: number | null
@@ -70,7 +70,7 @@ export interface ReferenceUse {
   precise_type?: PreciseType | null
   precise_strength?: number | null
   precise_fidelity?: number | null
-  /** GPT only: identity tags stressed in the instruction and tags it must not draw. */
+  /** GPT and Gemini only: identity tags stressed in the instruction and tags it must not draw. */
   key_traits?: string | null
   avoid_traits?: string | null
 }
@@ -82,6 +82,11 @@ export interface Capabilities {
   gpt_image_model: string | null
   /** Server cap for one GPT run's concurrency (absent on older servers). */
   gpt_concurrency_max?: number | null
+  /** Gemini image relay configured (absent on older servers = unavailable). */
+  gemini_image?: boolean
+  gemini_image_model?: string | null
+  /** Server cap for one Gemini run's concurrency. */
+  gemini_concurrency_max?: number | null
   novelai_images?: boolean
   trait_advice?: boolean
 }
@@ -104,7 +109,7 @@ export interface TraitAdviceResult {
 
 export interface CharacterRunRequest {
   traits: string
-  mode: 'vibe' | 'img2img' | 'gpt' | 'precise'
+  mode: 'vibe' | 'img2img' | 'gpt' | 'gemini' | 'precise'
   reference_ids: string[]
   strength?: number
   noise?: number
@@ -120,7 +125,7 @@ export interface CharacterRunRequest {
 
 export interface CharacterRunPlan {
   traits: string
-  mode: 'vibe' | 'img2img' | 'gpt' | 'precise'
+  mode: 'vibe' | 'img2img' | 'gpt' | 'gemini' | 'precise'
   references: ReferenceImageUse[]
   strength?: number | null
   noise?: number | null
@@ -388,15 +393,15 @@ export interface ExperimentRunDefinition {
   character?: CharacterRunRequest | CharacterRunPlan | null
   /** Display name: sent on create, echoed by the queue listing; never frozen. */
   name?: string | null
-  /** GPT runs: items generated at once (sent on create; mutable while unfinished). */
+  /** GPT and Gemini runs: items generated at once (sent on create; mutable while unfinished). */
   gpt_concurrency?: number
 }
 
-export type ExperimentLane = 'novelai' | 'gpt'
+export type ExperimentLane = 'novelai' | 'gpt' | 'gemini'
 
 export interface ExperimentRunState extends ExperimentRunDefinition {
   status: 'running' | 'stopping' | 'stopped' | 'completed'
-  /** Execution lane: GPT image runs queue apart from NovelAI runs. */
+  /** Execution lane: GPT and Gemini image runs each queue apart from NovelAI runs. */
   lane?: ExperimentLane
   /** Unfinished runs: 0 is executing in its lane, N waits behind N earlier runs. */
   queue_position?: number | null
@@ -411,7 +416,7 @@ export interface ExperimentRunState extends ExperimentRunDefinition {
   in_flight_count?: number
   /** Running runs: epoch seconds the lane's provider stays paused after an outage (no new items start), null when not paused. */
   provider_paused_until?: number | null
-  /** GPT runs: owner-chosen concurrency, null = server maximum. */
+  /** GPT and Gemini runs: owner-chosen concurrency, null = server maximum. */
   parallelism?: number | null
   /** Re-run batches: their training set and one source per ordinal. */
   rerun_experiment_id?: string | null
@@ -516,7 +521,8 @@ function checkedWorkflowDetail(value: WorkflowDetail, id?: string): WorkflowDeta
       return (draft.selected_views[view] == null || workflowUuid(draft.selected_views[view]))
         && (draft.corrections[view] === undefined || typeof draft.corrections[view] === 'string')
     }) || draft.view_mode !== undefined && !['three', 'four'].includes(draft.view_mode)
-    || draft.dataset_mode !== undefined && !['both', 'gpt', 'novelai'].includes(draft.dataset_mode)
+    || draft.dataset_mode !== undefined && !['both', 'gpt', 'gemini', 'novelai'].includes(draft.dataset_mode)
+    || draft.preparation?.provider !== undefined && !['gpt', 'gemini'].includes(draft.preparation.provider)
     || draft.design_notes !== undefined && (typeof draft.design_notes !== 'string' || draft.design_notes.length > 4000)
     || typeof draft.traits !== 'string' || !Array.isArray(draft.translations) || !draft.preparation
     || !Array.isArray(value.selected_revisions) || !Array.isArray(value.active_revisions)
@@ -600,8 +606,8 @@ export function errorText(error: unknown): string {
       mirror_dataset_required: '只能修改训练集中的图片。',
       experiment_conflict: '这组画风实验已经提交或实验信息不一致，请先检查历史记录。',
       experiment_run_active: '已有进行中的画风实验或训练集批跑，请查看其进度或手动停止。',
-      gpt_concurrency_too_high: 'GPT 并发数超过了服务器上限（NAI_GPT_IMAGE_CONCURRENCY）。',
-      parallelism_unsupported: '只有 GPT 角色训练集可以调整并发数。',
+      gpt_concurrency_too_high: '同时生成条数超过了服务器上限（GPT：NAI_GPT_IMAGE_CONCURRENCY；Gemini：NAI_GEMINI_IMAGE_CONCURRENCY）。',
+      parallelism_unsupported: '只有 GPT 或 Gemini 角色训练集可以调整并发数。',
       nothing_to_continue: '这个训练集没有未开始的条目了。',
       continuation_unsupported: '只有训练集可以继续剩余条目。',
       experiment_run_finished: '这个任务已经结束，无法再调整。',
@@ -668,7 +674,8 @@ export function errorText(error: unknown): string {
       reference_unavailable: '参考图已被删除或内容变化，本条已跳过。',
       unsupported_reference_mode: 'NovelAI 服务不支持该参考图模式（MCP 服务未提供精准参考参数），本组未付费。',
       gpt_image_unavailable: 'GPT 生图未配置（服务器缺少 NAI_GPT_IMAGE_API_KEY）。',
-      content_policy: '被 GPT 内容审核拒绝，本条已跳过。',
+      gemini_image_unavailable: 'Gemini 图像服务未配置或不可用（服务器缺少 NAI_GEMINI_RELAY_URL / NAI_GEMINI_RELAY_TOKEN）。',
+      content_policy: '被图像服务内容审核拒绝，本条已跳过。',
       not_ready: '服务暂不可用，请稍后重试。',
     }
     const detail = messages[error.code] ?? error.message

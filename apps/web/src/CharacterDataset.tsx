@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Palette, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react'
 import { ReferenceThumb } from './ReferencePreview'
 import { ApiFailure, errorText, type Capabilities, type ReferenceImage, type TraitAdviceResult, type WorkspaceApi } from './api'
-import { GPT_SIZES, MAX_REFERENCES, MAX_STYLE_POOL, MAX_TRAITS_LENGTH, characterRequest, type CharacterSettings, type GptSize } from './dataset-run'
+import { MAX_REFERENCES, MAX_STYLE_POOL, MAX_TRAITS_LENGTH, characterRequest, externalCharacterSettings, type CharacterSettings } from './dataset-run'
+import { EXTERNAL_IMAGE, isExternalImageMode, type ExternalImageMode } from './image-providers'
 import { PRECISE_MODELS } from './store'
 import type { PreciseType } from './api'
 import type { CharacterMode } from './character-prompts'
@@ -13,7 +14,7 @@ const MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 export { characterSnapshotSummary } from './character-summary'
 
 export interface CharacterState {
-  /** null until checked: whether the server has a GPT image key configured. */
+  /** null until checked: which external image services (GPT, Gemini) the server has configured. */
   gpt: Capabilities | null
   setGpt: (gpt: Capabilities) => void
   settings: CharacterSettings
@@ -26,9 +27,10 @@ export interface CharacterState {
 /** Character run settings live in the dataset panel so collapsing it keeps them. */
 export function useCharacterSettings(): CharacterState {
   const [settings, setSettingsState] = useState<CharacterSettings>({ traits: '', mode: 'gpt', referenceIds: [],
-    gptSize: 'portrait', gptQuality: 'auto', gptSamples: '1', gptConcurrency: '', preciseType: 'character', preciseStrength: '1', preciseFidelity: '1' })
+    gptSize: 'portrait', gptQuality: 'auto', gptSamples: '1', gptConcurrency: '',
+    geminiSize: '2:3', geminiSamples: '1', geminiConcurrency: '', preciseType: 'character', preciseStrength: '1', preciseFidelity: '1' })
   const [stylePools, setStylePools] = useState<Record<CharacterMode, string[]>>(() => ({
-    gpt: defaultCharacterStyles('gpt'), precise: defaultCharacterStyles('precise'),
+    gpt: defaultCharacterStyles('gpt'), gemini: defaultCharacterStyles('gemini'), precise: defaultCharacterStyles('precise'),
   }))
   const styles = stylePools[settings.mode]
   const [gpt, setGpt] = useState<Capabilities | null>(null)
@@ -38,6 +40,7 @@ export function useCharacterSettings(): CharacterState {
     setStyles: update => setStylePools(current => ({ ...current, [settings.mode]: update(current[settings.mode]) })),
     error: model => {
       if (settings.mode === 'gpt' && !gpt?.gpt_image) return 'GPT 生图未配置，请在服务器上设置 NAI_GPT_IMAGE_API_KEY。'
+      if (settings.mode === 'gemini' && !gpt?.gemini_image) return 'Gemini 生图未配置，请在服务器上设置 NAI_GEMINI_RELAY_URL 与 NAI_GEMINI_RELAY_TOKEN。'
       try {
         characterRequest(settings, model, PRECISE_MODELS)
         return ''
@@ -48,7 +51,7 @@ export function useCharacterSettings(): CharacterState {
   }
 }
 
-/** Mirrors server instruction wording, with a placeholder for the selected item. */
+/** Mirrors server instruction wording (shared by GPT and Gemini), with a placeholder for the selected item. */
 function gptPromptPreview(traits: string, style: string): string {
   return [
     'Use the attached reference image(s) only to identify the same character.',
@@ -269,6 +272,39 @@ function TraitAdvice({ api, referenceIds, traits, onApply }: {
   </div>
 }
 
+/** Size, images per item and concurrency of the selected external image service. */
+function ExternalImageSettings({ mode, state }: { mode: ExternalImageMode; state: CharacterState }) {
+  const { settings, setSettings, styles, gpt } = state
+  const provider = EXTERNAL_IMAGE[mode]
+  const values = externalCharacterSettings(settings, mode)
+  const keys = mode === 'gpt'
+    ? { size: 'gptSize', samples: 'gptSamples', concurrency: 'gptConcurrency' } as const
+    : { size: 'geminiSize', samples: 'geminiSamples', concurrency: 'geminiConcurrency' } as const
+  const concurrencyMax = mode === 'gpt' ? gpt?.gpt_concurrency_max : gpt?.gemini_concurrency_max
+  return <>
+    <p className="prompt-hint">{mode === 'gpt'
+      ? 'GPT 模式不使用 NovelAI 的模型、采样器、步数、CFG 和负面提示词。所有参考图会和下方提示词一起发送给中转站的 GPT 生图模型；每条一次付费调用，约 1–2 分钟；暴露或有版权的内容可能被审核拒绝（记为失败，继续下一条）。'
+      : 'Gemini 模式不使用 NovelAI 的模型、采样器、步数、CFG 和负面提示词。所有参考图会和下方提示词一起经中转站发送给 Gemini 生图模型；每张图一次付费调用，约 10 秒；可选 14 种比例，按 1K 尺寸出图（如 2:3 约 848×1264），没有质量选项；暴露或有版权的内容可能被审核拒绝（记为失败，继续下一条）。'}</p>
+    <div className="experiment-range-fields">
+      <label className="field"><span>输出尺寸</span>
+        <select value={values.size} onChange={event => setSettings(current => ({ ...current, [keys.size]: event.target.value }))}>
+          {Object.entries(provider.choices).map(([key, size]) => <option key={key} value={key}>{size.label}</option>)}
+        </select></label>
+      {mode === 'gpt' && <label className="field"><span>质量</span>
+        <select value={settings.gptQuality} onChange={event => setSettings(current => ({ ...current, gptQuality: event.target.value as CharacterSettings['gptQuality'] }))}>
+          <option value="auto">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option>
+        </select></label>}
+      <label className="field"><span>每条张数（1–{provider.maxSamples}{mode === 'gemini' ? '；每张单独付费' : ''}）</span>
+        <input type="text" inputMode="numeric" value={values.samples} onChange={event => setSettings(current => ({ ...current, [keys.samples]: event.target.value }))} /></label>
+      <label className="field"><span>同时生成条数（1–{concurrencyMax ?? 16}；留空为最大，运行中可在队列里调整）</span>
+        <input type="text" inputMode="numeric" placeholder={String(concurrencyMax ?? '')} value={values.concurrency}
+          onChange={event => setSettings(current => ({ ...current, [keys.concurrency]: event.target.value }))} /></label>
+    </div>
+    <details className="dataset-category"><summary><strong>{provider.label} 提示词模板预览</strong></summary>
+      <pre className="request-snapshot-json">{gptPromptPreview(settings.traits, styles[0] ?? '')}</pre></details>
+  </>
+}
+
 export function CharacterRunSettings({ api, state, model, draftStyle }: {
   api: WorkspaceApi; state: CharacterState; model: string; draftStyle: string
 }) {
@@ -277,7 +313,7 @@ export function CharacterRunSettings({ api, state, model, draftStyle }: {
   useEffect(() => {
     const controller = new AbortController()
     api.capabilities(controller.signal).then(setGpt).catch(() => {
-      if (!controller.signal.aborted) setGpt({ gpt_image: false, gpt_image_model: null })
+      if (!controller.signal.aborted) setGpt({ gpt_image: false, gpt_image_model: null, gemini_image: false, gemini_image_model: null })
     })
     return () => controller.abort()
     // setGpt is a stable state setter wrapper recreated per render.
@@ -287,6 +323,7 @@ export function CharacterRunSettings({ api, state, model, draftStyle }: {
   // that is itself a style and would mix into every preset.
   const [styleOptions, setStyleOptions] = useState<Record<CharacterMode, { prefix: string; presetIds: readonly string[] }>>(() => ({
     gpt: { prefix: '', presetIds: characterStylePresets('gpt').filter(preset => preset.defaultOn).map(preset => preset.id) },
+    gemini: { prefix: '', presetIds: characterStylePresets('gemini').filter(preset => preset.defaultOn).map(preset => preset.id) },
     precise: { prefix: '', presetIds: characterStylePresets('precise').filter(preset => preset.defaultOn).map(preset => preset.id) },
   }))
   const mode = settings.mode
@@ -314,28 +351,11 @@ export function CharacterRunSettings({ api, state, model, draftStyle }: {
       <legend>生成方式</legend>
       <label className="history-select"><input type="radio" name="character-mode" checked={settings.mode === 'gpt'} disabled={!gpt?.gpt_image}
         onChange={() => setSettings(current => ({ ...current, mode: 'gpt' }))} /> GPT 参考图生成（{gpt?.gpt_image_model ?? 'GPT 生图'}；与 NovelAI 无关{gpt && !gpt.gpt_image ? '；未配置' : ''}）</label>
+      <label className="history-select"><input type="radio" name="character-mode" checked={settings.mode === 'gemini'} disabled={!gpt?.gemini_image}
+        onChange={() => setSettings(current => ({ ...current, mode: 'gemini' }))} /> Gemini 参考图生成（{gpt?.gemini_image_model ?? 'Gemini 生图'}；与 NovelAI 无关{gpt && !gpt.gemini_image ? '；未配置' : ''}）</label>
       <label className="history-select"><input type="radio" name="character-mode" checked={settings.mode === 'precise'}
         onChange={() => setSettings(current => ({ ...current, mode: 'precise' }))} /> NovelAI 精准参考 Precise Reference（参考图按条目轮流使用；仅 V4.5 模型）</label>
-      {settings.mode === 'gpt' && <>
-        <p className="prompt-hint">GPT 模式不使用 NovelAI 的模型、采样器、步数、CFG 和负面提示词。所有参考图会和下方提示词一起发送给中转站的 GPT 生图模型；每条一次付费调用，约 1–2 分钟；暴露或有版权的内容可能被审核拒绝（记为失败，继续下一条）。</p>
-        <div className="experiment-range-fields">
-          <label className="field"><span>输出尺寸</span>
-            <select value={settings.gptSize} onChange={event => setSettings(current => ({ ...current, gptSize: event.target.value as GptSize }))}>
-              {(Object.keys(GPT_SIZES) as GptSize[]).map(size => <option key={size} value={size}>{GPT_SIZES[size].label}</option>)}
-            </select></label>
-          <label className="field"><span>质量</span>
-            <select value={settings.gptQuality} onChange={event => setSettings(current => ({ ...current, gptQuality: event.target.value as CharacterSettings['gptQuality'] }))}>
-              <option value="auto">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option>
-            </select></label>
-          <label className="field"><span>每条张数（1–4）</span>
-            <input type="text" inputMode="numeric" value={settings.gptSamples} onChange={event => setSettings(current => ({ ...current, gptSamples: event.target.value }))} /></label>
-          <label className="field"><span>同时生成条数（1–{gpt?.gpt_concurrency_max ?? 16}；留空为最大，运行中可在队列里调整）</span>
-            <input type="text" inputMode="numeric" placeholder={String(gpt?.gpt_concurrency_max ?? '')} value={settings.gptConcurrency}
-              onChange={event => setSettings(current => ({ ...current, gptConcurrency: event.target.value }))} /></label>
-        </div>
-        <details className="dataset-category"><summary><strong>GPT 提示词模板预览</strong></summary>
-          <pre className="request-snapshot-json">{gptPromptPreview(settings.traits, styles[0] ?? '')}</pre></details>
-      </>}
+      {isExternalImageMode(settings.mode) && <ExternalImageSettings mode={settings.mode} state={state} />}
       {settings.mode === 'precise' && <div className="experiment-range-fields">
         <label className="field"><span>参考内容</span>
           <select value={settings.preciseType} onChange={event => setSettings(current => ({ ...current, preciseType: event.target.value as PreciseType }))}>
@@ -352,8 +372,8 @@ export function CharacterRunSettings({ api, state, model, draftStyle }: {
       {settings.mode === 'precise' && !preciseSupported && <p className="experiment-note">当前模型不支持精准参考，请在生成设置中选择 V4.5 模型。</p>}
     </fieldset>
     <fieldset className="dataset-categories">
-      <legend>{mode === 'gpt' ? 'GPT' : 'Precise'} 独立画风池（{styles.length} / {MAX_STYLE_POOL}，按条目轮流使用）</legend>
-      <p className="prompt-hint">两种方式各自保存画风、预设选择与公共前缀，切换时互不覆盖。默认各用 4 种清晰彩色画风，导出时默认写进 caption。设定稿风格每张仍只画一个角色、一个视角。</p>
+      <legend>{mode === 'precise' ? 'Precise' : EXTERNAL_IMAGE[mode].label} 独立画风池（{styles.length} / {MAX_STYLE_POOL}，按条目轮流使用）</legend>
+      <p className="prompt-hint">每种方式各自保存画风、预设选择与公共前缀，切换时互不覆盖。默认各用 4 种清晰彩色画风，导出时默认写进 caption。设定稿风格每张仍只画一个角色、一个视角。</p>
       {styles.map((style, index) => <div className="dataset-custom" key={index}>
         <input type="text" value={style} spellCheck={false} aria-label={`画风 ${index + 1}`} placeholder="画风、媒介与画质标签"
           onChange={event => setStyles(current => current.map((item, position) => position === index ? event.target.value : item))} />

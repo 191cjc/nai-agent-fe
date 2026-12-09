@@ -76,6 +76,29 @@ GPT_IMAGE_SIZES = frozenset({(1024, 1024), (1024, 1536), (1536, 1024)})
 GPT_SAMPLER = "gpt-image"
 # Upper bound for concurrent GPT image calls (15 concurrent calls verified on the relay).
 MAX_GPT_PARALLELISM = 16
+# Gemini image groups (operator's Gemini relay): the canvas selects Gemini's aspect ratio
+# (canvases stay multiples of 64 like every group); Gemini renders it at its 1K size, e.g.
+# 848x1264 for 2:3 (verified 2026-12-09). Same neutral NovelAI fields as GPT.
+# Every Gemini aspect ratio has an exact 64-multiple canvas (at most 2048 per side).
+GEMINI_IMAGE_SIZES: dict[tuple[int, int], str] = {
+    (1024, 1024): "1:1",
+    (1024, 1536): "2:3", (1536, 1024): "3:2",
+    (1152, 1536): "3:4", (1536, 1152): "4:3",
+    (1024, 1280): "4:5", (1280, 1024): "5:4",
+    (1152, 2048): "9:16", (2048, 1152): "16:9",
+    (1344, 576): "21:9",
+    (512, 2048): "1:4", (2048, 512): "4:1",
+    (256, 2048): "1:8", (2048, 256): "8:1",
+}
+GEMINI_SAMPLER = "gemini-image"
+# Reference-image lanes served by an external image model instead of NovelAI.
+ExternalImageMode = Literal["gpt", "gemini"]
+EXTERNAL_IMAGE_MODES: frozenset[str] = frozenset({"gpt", "gemini"})
+EXTERNAL_IMAGE_SIZES: dict[str, frozenset[tuple[int, int]]] = {
+    "gpt": GPT_IMAGE_SIZES, "gemini": frozenset(GEMINI_IMAGE_SIZES),
+}
+EXTERNAL_IMAGE_SAMPLERS: dict[str, str] = {"gpt": GPT_SAMPLER, "gemini": GEMINI_SAMPLER}
+EXTERNAL_IMAGE_LABELS: dict[str, str] = {"gpt": "GPT", "gemini": "Gemini"}
 
 
 class ReferenceImageUse(BaseModel):
@@ -99,8 +122,11 @@ class PreparationPurpose(BaseModel):
         default=None, exclude_if=lambda value: value is None,
     )
     design_notes: str = Field(default="", max_length=4000, exclude_if=lambda value: not value)
+    # GPT image quality; Gemini has no quality setting and keeps the default.
     quality: Literal["low", "medium", "high"] = "high"
     instruction: str = Field(default="", max_length=2000)
+    # Image model that renders the view; omitted for GPT so stored GPT rows keep their identity.
+    provider: ExternalImageMode = Field(default="gpt", exclude_if=lambda value: value == "gpt")
 
     @property
     def attachments(self) -> list[ReferenceImageUse]:
@@ -112,7 +138,7 @@ class PreparationPurpose(BaseModel):
 class ReferenceUse(BaseModel):
     """Frozen reference images for one dataset group; bytes stay in the private store."""
 
-    mode: Literal["vibe", "img2img", "gpt", "precise"]
+    mode: Literal["vibe", "img2img", "gpt", "precise", "gemini"]
     images: list[ReferenceImageUse] = Field(min_length=1, max_length=4)
     strength: float | None = Field(default=None, ge=0.01, le=0.99, allow_inf_nan=False)
     noise: float | None = Field(default=None, ge=0, le=0.99, allow_inf_nan=False)
@@ -143,7 +169,7 @@ class ReferenceUse(BaseModel):
         default=None, ge=0, le=1.0, allow_inf_nan=False,
         exclude_if=lambda value: value is None,
     )
-    # GPT only: identity tags stressed in the instruction and tags it must not draw.
+    # GPT/Gemini only: identity tags stressed in the instruction and tags it must not draw.
     key_traits: str | None = Field(
         default=None, min_length=1, max_length=300, exclude_if=lambda value: value is None,
     )
@@ -153,8 +179,9 @@ class ReferenceUse(BaseModel):
 
     @model_validator(mode="after")
     def valid_mode(self) -> Self:
-        if self.mode != "gpt" and (self.key_traits is not None or self.avoid_traits is not None):
-            raise ValueError("Only GPT image mode has key or avoided traits")
+        external = self.mode in EXTERNAL_IMAGE_MODES
+        if not external and (self.key_traits is not None or self.avoid_traits is not None):
+            raise ValueError("Only GPT or Gemini image mode has key or avoided traits")
         precise = (self.precise_type, self.precise_strength, self.precise_fidelity)
         if self.mode != "precise" and any(value is not None for value in precise):
             raise ValueError("Only Precise Reference has precise settings")
@@ -168,8 +195,8 @@ class ReferenceUse(BaseModel):
             raise ValueError("Precise Reference uses one image with type, strength and fidelity")
         nai_tuning = (self.strength, self.noise, self.information_extracted,
                       self.reference_strength)
-        if self.mode == "gpt" and any(value is not None for value in nai_tuning):
-            raise ValueError("GPT image mode has no NovelAI reference settings")
+        if external and any(value is not None for value in nai_tuning):
+            raise ValueError("GPT and Gemini image modes have no NovelAI reference settings")
         if self.mode != "gpt" and self.gpt_quality is not None:
             raise ValueError("Only GPT image mode has gpt_quality")
         if self.mode == "img2img" and (len(self.images) != 1 or self.strength is None
@@ -425,20 +452,28 @@ class GenerationRequest(BaseModel):
             if (
                 self.reference is not None or self.experiment is not None
                 or self.character_prompts or self.sample_count != 1
-                or (self.width, self.height) not in GPT_IMAGE_SIZES
-                or self.sampler != GPT_SAMPLER or self.steps != 1
+                or (self.width, self.height)
+                not in EXTERNAL_IMAGE_SIZES[self.preparation.provider]
+                or self.sampler != EXTERNAL_IMAGE_SAMPLERS[self.preparation.provider]
+                or self.steps != 1
                 or self.cfg_scale != 0 or self.quality or self.negative_prompt
+                or (self.preparation.provider != "gpt" and self.preparation.quality != "high")
             ):
-                raise ValueError("Preparation uses one GPT image with dedicated sources")
+                raise ValueError("Preparation uses one GPT or Gemini image with dedicated sources")
         if self.reference is not None:
             if self.effective_character_prompts:
                 raise ValueError("Reference generation does not use native character prompts")
-            if self.reference.mode == "gpt" and (
-                (self.width, self.height) not in GPT_IMAGE_SIZES or self.sampler != GPT_SAMPLER
+            mode = self.reference.mode
+            if mode in EXTERNAL_IMAGE_MODES and (
+                (self.width, self.height) not in EXTERNAL_IMAGE_SIZES[mode]
+                or self.sampler != EXTERNAL_IMAGE_SAMPLERS[mode]
                 or self.steps != 1 or self.cfg_scale != 0 or self.quality
                 or self.negative_prompt
             ):
-                raise ValueError("GPT image groups use only GPT sizes and no NovelAI settings")
+                label = EXTERNAL_IMAGE_LABELS[mode]
+                raise ValueError(
+                    f"{label} image groups use only {label} sizes and no NovelAI settings"
+                )
             if self.reference.mode == "vibe" and self.model not in VIBE_MODELS:
                 raise ValueError("Vibe transfer requires a V4 or V4.5 model")
             if self.reference.mode == "precise" and self.model not in PRECISE_MODELS:
@@ -1442,14 +1477,17 @@ class GenerationManager:
         vibe_tokens: Callable[[str], VibeTokens] | None = None,
         gpt_provider: ImageProvider | None = None,
         gpt_parallelism: int = 1,
+        gemini_provider: ImageProvider | None = None,
+        gemini_parallelism: int = 1,
     ):
         from .image_results import DiskResultStore
         from .reference_images import ReferenceImageStore
 
         self.store = JobStore(database)
         self.provider = provider
-        # GPT image groups never touch the NovelAI provider.
+        # GPT and Gemini image groups never touch the NovelAI provider.
         self.gpt_provider = gpt_provider
+        self.gemini_provider = gemini_provider
         store = ReferenceImageStore(database)
         # Encoded vibes are paid once per image/model/information and reused across groups.
         self.vibe_tokens = vibe_tokens or store.vibe_tokens
@@ -1466,9 +1504,11 @@ class GenerationManager:
         # the reverse). NovelAI sees one call at a time; the GPT relay accepts several
         # concurrent calls, so its lane runs `gpt_parallelism` workers. Each lane keeps
         # two admission slots beyond its workers for ordinary submissions and re-runs.
-        if not 1 <= gpt_parallelism <= MAX_GPT_PARALLELISM:
-            raise ValueError(f"gpt_parallelism must be 1..{MAX_GPT_PARALLELISM}")
-        self._workers = {"novelai": 1, "gpt": gpt_parallelism}
+        # The Gemini relay lane works the same way with its own workers.
+        for name, value in (("gpt", gpt_parallelism), ("gemini", gemini_parallelism)):
+            if not 1 <= value <= MAX_GPT_PARALLELISM:
+                raise ValueError(f"{name}_parallelism must be 1..{MAX_GPT_PARALLELISM}")
+        self._workers = {"novelai": 1, "gpt": gpt_parallelism, "gemini": gemini_parallelism}
         self._capacity = {
             lane: threading.BoundedSemaphore(workers + 2)
             for lane, workers in self._workers.items()
@@ -1478,6 +1518,7 @@ class GenerationManager:
         self.health = {
             "novelai": LaneHealth("novelai", probe if callable(probe) else None),
             "gpt": LaneHealth("gpt"),
+            "gemini": LaneHealth("gemini"),
         }
         self._executors: dict[str, ThreadPoolExecutor] = {}
         self._work_lock = threading.Lock()
@@ -1490,11 +1531,14 @@ class GenerationManager:
             self._executors["novelai"] = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="nai-gen",
             )
-        if self.provider is not None or self.gpt_provider is not None:
-            # Without a GPT provider its groups still finish as gpt_image_unavailable.
-            self._executors["gpt"] = ThreadPoolExecutor(
-                max_workers=self._workers["gpt"], thread_name_prefix="gpt-gen",
-            )
+        if any(item is not None for item in (
+            self.provider, self.gpt_provider, self.gemini_provider,
+        )):
+            # Without an external provider its groups still finish as *_image_unavailable.
+            for lane in EXTERNAL_IMAGE_MODES:
+                self._executors[lane] = ThreadPoolExecutor(
+                    max_workers=self._workers[lane], thread_name_prefix=f"{lane}-gen",
+                )
 
     def stop(self) -> None:
         executors, self._executors = self._executors, {}
@@ -1515,10 +1559,16 @@ class GenerationManager:
 
     @staticmethod
     def lane(request: GenerationRequest) -> str:
+        if request.preparation is not None:
+            return request.preparation.provider
         reference = request.reference
-        return "gpt" if request.preparation is not None or (
-            reference is not None and reference.mode == "gpt"
+        return reference.mode if (
+            reference is not None and reference.mode in EXTERNAL_IMAGE_MODES
         ) else "novelai"
+
+    def external_provider(self, lane: str) -> ImageProvider | None:
+        """The configured provider of an external image lane ("gpt" or "gemini")."""
+        return {"gpt": self.gpt_provider, "gemini": self.gemini_provider}[lane]
 
     def views(self, jobs: Sequence[HistoryItem], user_id: str) -> list[GenerationView]:
         """Batch review metadata lookups for pages instead of one query per job."""
@@ -1662,12 +1712,11 @@ class GenerationManager:
                     if any(data is None for data in references):
                         self.store.finish(job_id, error_code="reference_unavailable")
                         return
-                    provider = (
-                        self.gpt_provider if preparation or parameters.reference.mode == "gpt"
-                        else self.provider
-                    )
-                    if provider is None and (preparation or parameters.reference.mode == "gpt"):
-                        self.store.finish(job_id, error_code="gpt_image_unavailable")
+                    lane = self.lane(parameters)
+                    external = lane in EXTERNAL_IMAGE_MODES
+                    provider = self.external_provider(lane) if external else self.provider
+                    if provider is None and external:
+                        self.store.finish(job_id, error_code=f"{lane}_image_unavailable")
                         return
                     if not isinstance(provider, RequestRecordingImageProvider):
                         self.store.finish(job_id, error_code="unsupported_reference_mode")

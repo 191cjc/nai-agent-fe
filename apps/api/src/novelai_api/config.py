@@ -76,6 +76,12 @@ class Settings:
     gpt_image_model: str = field(default="gpt-image-2.6-sunburst", repr=False)
     # Concurrent GPT image calls (and in-flight groups of one GPT run).
     gpt_image_concurrency: int = 8
+    # Gemini image calls go through the operator's relay, which holds the Google key;
+    # the token only authenticates this server to the relay.
+    gemini_relay_url: str | None = field(default=None, repr=False)
+    gemini_relay_token: str | None = field(default=None, repr=False)
+    gemini_image_model: str = field(default="gemini-3.1-flash-image", repr=False)
+    gemini_image_concurrency: int = 4
 
     def __post_init__(self) -> None:
         validate_codex_base_url(self.codex_base_url)
@@ -84,6 +90,30 @@ class Settings:
         validate_codex_model(self.gpt_image_model)
         if not 1 <= self.gpt_image_concurrency <= 16:
             raise ValueError("NAI_GPT_IMAGE_CONCURRENCY must be an integer from 1 to 16")
+        try:
+            validate_codex_base_url(self.gemini_relay_url)
+        except ValueError:
+            raise ValueError(
+                "NAI_GEMINI_RELAY_URL must be an HTTPS API base URL of at most 2048 characters"
+            ) from None
+        if self.gemini_relay_token is not None and (
+            not self.gemini_relay_token or len(self.gemini_relay_token) > 512
+            or _has_whitespace_or_control(self.gemini_relay_token)
+        ):
+            raise ValueError("NAI_GEMINI_RELAY_TOKEN must be a nonblank token")
+        try:
+            validate_codex_model(self.gemini_image_model)
+        except ValueError:
+            raise ValueError(
+                "NAI_GEMINI_IMAGE_MODEL must be a nonblank identifier of at most 200 "
+                "characters without whitespace or control characters"
+            ) from None
+        if not 1 <= self.gemini_image_concurrency <= 16:
+            raise ValueError("NAI_GEMINI_IMAGE_CONCURRENCY must be an integer from 1 to 16")
+
+    @property
+    def gemini_image_enabled(self) -> bool:
+        return bool(self.gemini_relay_url and self.gemini_relay_token)
 
     @property
     def gpt_image_endpoint(self) -> str | None:
@@ -150,12 +180,22 @@ class Settings:
             gpt_image_base_url=os.environ.get("NAI_GPT_IMAGE_BASE_URL") or None,
             gpt_image_model=os.environ.get("NAI_GPT_IMAGE_MODEL") or "gpt-image-2.6-sunburst",
             gpt_image_concurrency=_concurrency(os.environ.get("NAI_GPT_IMAGE_CONCURRENCY")),
+            gemini_relay_url=os.environ.get("NAI_GEMINI_RELAY_URL") or None,
+            gemini_relay_token=os.environ.get("NAI_GEMINI_RELAY_TOKEN") or None,
+            gemini_image_model=(
+                os.environ.get("NAI_GEMINI_IMAGE_MODEL") or "gemini-3.1-flash-image"
+            ),
+            gemini_image_concurrency=_concurrency(
+                os.environ.get("NAI_GEMINI_IMAGE_CONCURRENCY"), "NAI_GEMINI_IMAGE_CONCURRENCY", 4,
+            ),
         )
 
 
-def _concurrency(value: str | None) -> int:
+def _concurrency(
+    value: str | None, name: str = "NAI_GPT_IMAGE_CONCURRENCY", default: int = 8,
+) -> int:
     if not value:
-        return 8
+        return default
     if not value.strip().isdigit():
-        raise ValueError("NAI_GPT_IMAGE_CONCURRENCY must be an integer from 1 to 16")
+        raise ValueError(f"{name} must be an integer from 1 to 16")
     return int(value)
