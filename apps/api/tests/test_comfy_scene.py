@@ -794,6 +794,32 @@ def test_structure_lock_wraps_base_and_every_figure_in_both_regional_passes() ->
     assert _unlock(graph) == off and "151" not in off
 
 
+def test_structure_lock_on_the_upscale_pass_only_follows_the_first_pass() -> None:
+    scene = _base_duo().model_copy(update={"face_detail": ComfyScene().face_detail})
+    scene = scene.model_copy(update={"structure": scene.structure.model_copy(
+        update={"passes": "upscale"})})
+    compiled = compile_scene(scene, PRESETS, 5, "ab" * 32)
+    graph = compiled.graph
+    # First pass free: no ControlNet on the base pipe or the figures.
+    assert not any(f"{node}" in graph for node in ("2002", "2107", "2117"))
+    assert graph["2000"]["inputs"]["positive"] == ["6", 0]
+    # Upscale pass locked to the lines of the upscaled first-pass result.
+    assert graph["151"]["class_type"] == "Canny"
+    assert graph["151"]["inputs"]["image"] == ["82", 0]
+    for apply_id, pipe_id in {"2002": "2000", "2107": "2103", "2117": "2113"}.items():
+        apply = graph[apply_id + "u"]["inputs"]
+        assert apply["image"] == ["151", 0] and apply["strength"] == 0.25
+        assert graph[pipe_id + "u"]["inputs"]["positive"] == [apply_id + "u", 0]
+    assert not compiled.warnings or all("线稿" not in w for w in compiled.warnings)
+    # Without an upscale pass nothing is locked, with a warning.
+    flat = scene.model_copy(update={"base": scene.base.model_copy(update={"upscale": 1.0})})
+    flat_compiled = compile_scene(flat, PRESETS, 5, "ab" * 32)
+    assert not any(node["class_type"] in ("Canny", "ControlNetApplyAdvanced", "ControlNetLoader")
+                   for node in flat_compiled.graph.values())
+    assert any("不锁线稿" in warning for warning in flat_compiled.warnings)
+    assert ComfyScene.model_validate({"figures": []}).structure.passes == "both"
+
+
 def test_structure_settings_validate_and_default_for_old_scenes() -> None:
     from novelai_api.comfy.scene import ComfySceneStructure
 

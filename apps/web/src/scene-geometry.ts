@@ -49,9 +49,11 @@ export const defaultFaceDetail = (): SceneFaceDetail => ({ enabled: false, denoi
 export interface SceneHandDetail { enabled: boolean; denoise: number; steps: number; threshold: number }
 export const defaultHandDetail = (): SceneHandDetail => ({ enabled: false, denoise: 0.4, steps: 20, threshold: 0.3 })
 /** NovelAI-base repaints: lock composition and limbs with the base's Canny lines (on by default). */
-export interface SceneStructure { enabled: boolean; model: string; strength: number; end: number; low: number; high: number }
+/** both = both repaint passes follow the base's lines; upscale = first pass free, the upscale pass follows the first pass's lines. */
+export type StructurePasses = 'both' | 'upscale'
+export interface SceneStructure { enabled: boolean; passes: StructurePasses; model: string; strength: number; end: number; low: number; high: number }
 export const DEFAULT_CANNY_CONTROLNET = 'noob_sdxl_controlnet_canny.fp16.safetensors'
-export const defaultStructure = (): SceneStructure => ({ enabled: true, model: DEFAULT_CANNY_CONTROLNET, strength: 0.25, end: 0.6, low: 0.4, high: 0.8 })
+export const defaultStructure = (): SceneStructure => ({ enabled: true, passes: 'both', model: DEFAULT_CANNY_CONTROLNET, strength: 0.25, end: 0.6, low: 0.4, high: 0.8 })
 export type SceneSeedMode = 'random' | 'fixed' | 'increment'
 export const UPSCALE_METHODS = ['lanczos', 'bicubic', 'bilinear', 'nearest-exact', 'area'] as const
 
@@ -559,7 +561,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
       threshold: num(face.threshold, 0.4, 0.05, 0.95) },
     hand_detail: { enabled: bool(hand.enabled, false), denoise: num(hand.denoise, 0.4, 0.05, 1), steps: int(hand.steps, 20, 1, 150),
       threshold: num(hand.threshold, 0.3, 0.05, 0.95) },
-    structure: { enabled: bool(lock.enabled, true), model: str(lock.model, DEFAULT_CANNY_CONTROLNET, 200) || DEFAULT_CANNY_CONTROLNET,
+    structure: { enabled: bool(lock.enabled, true), passes: pick(lock.passes, ['both', 'upscale'] as const, 'both'), model: str(lock.model, DEFAULT_CANNY_CONTROLNET, 200) || DEFAULT_CANNY_CONTROLNET,
       strength: num(lock.strength, defaultStructure().strength, 0, 2), end: num(lock.end, 0.6, 0, 1), low, high: Math.max(low, num(lock.high, 0.8, 0.01, 0.99)) },
     keep_first_pass: bool(raw.keep_first_pass, false),
     seeds: { mode: pick(seeds.mode, ['random', 'fixed', 'increment'] as const, 'random'), value: seedValue === null ? null : Math.round(seedValue) },

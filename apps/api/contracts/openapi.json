@@ -4193,6 +4193,15 @@
             "title": "Model",
             "type": "string"
           },
+          "passes": {
+            "default": "both",
+            "enum": [
+              "both",
+              "upscale"
+            ],
+            "title": "Passes",
+            "type": "string"
+          },
           "strength": {
             "default": 0.25,
             "maximum": 2.0,

@@ -395,6 +395,10 @@ class ComfySceneStructure(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     enabled: bool = True
+    # both = both repaint passes follow the base's lines; upscale = the first pass is free
+    # (style / character LoRAs may change details) and only the upscale pass follows the
+    # lines of the first pass's (upscaled) result.
+    passes: Literal["both", "upscale"] = "both"
     model: str = Field(DEFAULT_CANNY_CONTROLNET, max_length=200)
     strength: float = Field(0.25, ge=0, le=2)
     end: float = Field(0.6, ge=0, le=1)  # of the sampling progress; start is always 0
@@ -1125,15 +1129,20 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
         return figure_model, figure_clip, positive, negative
 
     structure = scene.structure
-    if structure.enabled:
+    lock_first = structure.enabled and structure.passes == "both"
+    lock_upscale = structure.enabled and scene.base.upscale > 1
+    if structure.enabled and not (lock_first or lock_upscale):
+        warnings.append("结构锁定设为只锁放大后的重绘，但没有放大，这次不锁线稿")
+    if lock_first or lock_upscale:
         graph.add(CN_CANNY, "ControlNetLoader", "线稿 ControlNet",
                   control_net_name=structure.model)
+    if lock_first:
         graph.add(CANNY, "Canny", "底图线稿", image=image,
                   low_threshold=_round(structure.low), high_threshold=_round(structure.high))
 
     def locked(node_id: str, positive: list, negative: list) -> tuple[list, list]:
         """Attach the Canny ControlNet; the hint is resized to each pass's latent."""
-        if not structure.enabled:
+        if not (lock_upscale if node_id.endswith("u") else lock_first):
             return positive, negative
         graph.add(node_id, "ControlNetApplyAdvanced", positive=positive, negative=negative,
                   control_net=[CN_CANNY, 0], image=[CANNY, 0],
@@ -1216,6 +1225,11 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
         graph.add(UPSCALE, "ImageScaleBy", image=decoded,
                   upscale_method=scene.repaint.upscale_method, scale_by=_round(scale))
         upscaled = graph.add(ENCODE, "VAEEncode", pixels=[UPSCALE, 0], vae=vae)
+        if lock_upscale and not lock_first:
+            # Lines of the first pass's result: keep its new details, only stop drift.
+            graph.add(CANNY, "Canny", "第一遍结果线稿", image=[UPSCALE, 0],
+                      low_threshold=_round(structure.low),
+                      high_threshold=_round(structure.high))
         samples = regional(str(REPAINT_SAMPLER_BASE), upscaled, scene.base.upscale_denoise,
                            repaint_seed(seed, 0), "u")
     final = graph.add(DECODE, "VAEDecode", samples=samples, vae=vae)

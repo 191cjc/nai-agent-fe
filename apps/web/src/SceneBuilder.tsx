@@ -409,6 +409,12 @@ const SceneSettings = observer(({ store, scene }: { store: ComfyStore; scene: Sc
       <h3>结构锁定</h3>
       <Check label="从底图提取线稿锁住构图和肢体（重绘和放大后重绘都锁）" checked={d.structure.enabled} onChange={value => set(draft => { draft.structure.enabled = value })} />
       {d.structure.enabled && <>
+        <label className="field"><span>锁哪几遍</span><select value={d.structure.passes}
+          onChange={event => { const value = event.target.value as 'both' | 'upscale'; set(draft => { draft.structure.passes = value }) }}>
+          <option value="both">两遍都锁原底图线稿（最贴原图）</option>
+          <option value="upscale">第一遍不锁，放大后那遍锁第一遍结果的线稿（画风和角色可改细节）</option>
+        </select></label>
+        {d.structure.passes === 'upscale' && (base?.upscale ?? 1.5) <= 1 && <p className="scene-warning">⚠ 没有放大时只有一遍重绘，这个设置下不会锁线稿。</p>}
         <div className="scene-grid2">
           <NumberField label="锁定强度" value={d.structure.strength} min={0} max={2} step={0.05} onChange={value => set(draft => { draft.structure.strength = value ?? 0.25 }, 'structure-strength')} />
           <NumberField label="作用结束（采样进度）" value={d.structure.end} min={0} max={1} step={0.05} onChange={value => set(draft => { draft.structure.end = value ?? 0.6 }, 'structure-end')} />

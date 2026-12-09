@@ -320,11 +320,13 @@ test('hand detail defaults off and survives normalization', () => {
 
 test('structure lock defaults on, survives normalization and keeps thresholds ordered', () => {
   const draft = defaultDraft()
-  assert.deepEqual(draft.structure, { enabled: true, model: 'noob_sdxl_controlnet_canny.fp16.safetensors', strength: 0.25, end: 0.6, low: 0.4, high: 0.8 })
+  assert.deepEqual(draft.structure, { enabled: true, passes: 'both', model: 'noob_sdxl_controlnet_canny.fp16.safetensors', strength: 0.25, end: 0.6, low: 0.4, high: 0.8 })
   assert.deepEqual(normalizeDraft({}).structure, draft.structure)
   const custom = normalizeDraft({ structure: { enabled: false, strength: 5, end: 0.3, low: 0.9, high: 0.5, model: '' } }).structure
-  assert.deepEqual(custom, { enabled: false, model: 'noob_sdxl_controlnet_canny.fp16.safetensors', strength: 2, end: 0.3, low: 0.9, high: 0.9 })
+  assert.deepEqual(custom, { enabled: false, passes: 'both', model: 'noob_sdxl_controlnet_canny.fp16.safetensors', strength: 2, end: 0.3, low: 0.9, high: 0.9 })
   assert.deepEqual(normalizeDraft(JSON.parse(JSON.stringify(toScene({ ...draft, structure: { ...draft.structure, strength: 0.3 } })))).structure.strength, 0.3)
+  assert.equal(normalizeDraft({ structure: { passes: 'upscale' } }).structure.passes, 'upscale')
+  assert.equal(normalizeDraft({ structure: { passes: 'bogus' } }).structure.passes, 'both')
 })
 
 test('edge-centre region handles move one edge only', () => {
