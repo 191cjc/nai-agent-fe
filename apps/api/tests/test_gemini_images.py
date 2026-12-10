@@ -431,7 +431,7 @@ def test_schema29_upgrade_rebuilds_lane_check_and_keeps_runs_and_inflight(tmp_pa
     upgraded = Database(path)
     upgraded.migrate()
     with upgraded.connect(write=True) as migrated:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 30
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 31
         after = [tuple(row) for row in migrated.execute(
             "SELECT rowid, * FROM style_experiment_runs ORDER BY rowid",
         ).fetchall()]
@@ -566,3 +566,180 @@ def test_gpt_preparation_and_dataset_modes_keep_legacy_canonical_bytes():
         "provider": "gemini", "width": 1024, "height": 1536}})
     assert '"provider":"gemini"' in gemini.model_dump_json()
     assert '"dataset_mode":"gemini"' in gemini.model_dump_json()
+
+
+def test_schema30_to_31_adds_nullable_gemini_run_id_idempotently(tmp_path) -> None:
+    path = tmp_path / "upgrade30.sqlite3"
+    connection = sqlite3.connect(path, isolation_level=None)
+    connection.execute("PRAGMA foreign_keys = ON")
+    for version, filename in MIGRATIONS:
+        if version <= 30:
+            connection.executescript(
+                files("novelai_api").joinpath("migrations", filename).read_text(),
+            )
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 30
+    connection.execute("INSERT INTO users (id, label, created_at) VALUES ('u1', 'synthetic', 1)")
+    wf_id, launch_id, gpt_id, nai_id = str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4())
+    connection.execute(
+        "INSERT INTO character_workflows (user_id, id, name, version, draft_json, create_json, "
+        "created_at, updated_at) VALUES ('u1', ?, 'Hero', 1, '{}', '{}', 1, 1)",
+        (wf_id,),
+    )
+    connection.execute(
+        "INSERT INTO character_workflow_launches (user_id, workflow_id, id, request_json, "
+        "snapshot_json, draft_version, gpt_run_id, novelai_run_id, created_at) "
+        "VALUES ('u1', ?, ?, '{}', '{}', 1, ?, ?, 1)",
+        (wf_id, launch_id, gpt_id, nai_id),
+    )
+    connection.close()
+    upgraded = Database(path)
+    upgraded.migrate()
+    upgraded.migrate()
+    with upgraded.connect() as migrated:
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 31
+        row = migrated.execute(
+            "SELECT gpt_run_id, gemini_run_id, novelai_run_id FROM character_workflow_launches "
+            "WHERE id = ?",
+            (launch_id,),
+        ).fetchone()
+        assert (row["gpt_run_id"], row["gemini_run_id"], row["novelai_run_id"]) == (
+            gpt_id, None, nai_id,
+        )
+
+
+def test_gpt_gemini_dual_mix_uses_independent_or_fallback_config(gstate):
+    db, user, manager, store, _service, detail, _fake = gstate
+    ready = selected(gstate, review=True, configs=True)
+    draft = ready.draft.model_dump(mode="json")
+    draft["dataset_mode"] = "gpt_gemini"
+    draft["gpt"].update(gpt_quality="high", gpt_concurrency=1)
+    draft["gpt"]["parameters"]["sample_count"] = 2
+    draft["gemini"] = {
+        **draft["gpt"],
+        "gpt_quality": None,
+        "gpt_concurrency": 2,
+        "parameters": {
+            **draft["gpt"]["parameters"],
+            "sampler": "gemini-image",
+            "model": "gemini-3.1-flash-image",
+            "sample_count": 1,
+        },
+    }
+    draft["novelai"]["items"] = [
+        {"id": "wide", "prompt": "lying", "width": 1216, "height": 832},
+        {"id": "plain", "prompt": "standing"},
+    ]
+    ready = store.save(user, detail.id, WorkflowSave(
+        expected_version=ready.version, name=ready.name, draft=draft,
+    ))
+    manager.provider = None
+    op_id = uuid4()
+    launch = store.launch(user, detail.id, WorkflowOperation(
+        operation_id=op_id, expected_version=ready.version,
+    ), gpt_model="server-gpt", gemini_model="server-gemini")
+    assert launch.gpt_run is not None and launch.novelai_run is not None
+    assert launch.gemini_run_id is None and launch.gemini_run is None
+    assert launch.gpt_run.lane == "gpt" and launch.gpt_run.character.mode == "gpt"
+    assert launch.gpt_run.sample_count == 2 and launch.gpt_run.parallelism == 1
+    assert launch.novelai_run.lane == "gemini" and launch.novelai_run.character.mode == "gemini"
+    assert launch.novelai_run.sample_count == 1 and launch.novelai_run.parallelism == 2
+    assert launch.novelai_run.parameters.model == "server-gemini"
+    assert [(item.width, item.height) for item in launch.novelai_run.items] == [
+        (1536, 1024), (None, None),
+    ]
+    assert store.runs.name(user, launch.gpt_run.id).endswith(" · GPT")
+    assert store.runs.name(user, launch.novelai_run.id).endswith(" · Gemini")
+    # Replay returns original launch even if providers are gone.
+    manager.gpt_provider = manager.gemini_provider = None
+    replayed = store.launch(user, detail.id, WorkflowOperation(
+        operation_id=op_id, expected_version=ready.version,
+    ), gpt_model="server-gpt", gemini_model="server-gemini")
+    assert (replayed.gpt_run_id, replayed.gemini_run_id, replayed.novelai_run_id) == (
+        launch.gpt_run_id, None, launch.novelai_run_id,
+    )
+    with db.connect() as connection:
+        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 2
+
+
+def test_triple_mix_all_launch_is_atomic_and_requires_three_queue_slots(gstate):
+    db, user, manager, store, _service, detail, _fake = gstate
+    ready = selected(gstate, review=True, configs=True)
+    draft = ready.draft.model_dump(mode="json")
+    draft["dataset_mode"] = "all"
+    # Missing gemini slot fails 422 before creating any runs.
+    saved_no_gemini = store.save(user, detail.id, WorkflowSave(
+        expected_version=ready.version, name=ready.name, draft=draft,
+    ))
+    with pytest.raises(WorkflowFailure) as missing_slot:
+        store.launch(user, detail.id, WorkflowOperation(
+            operation_id=uuid4(), expected_version=saved_no_gemini.version,
+        ), gpt_model="server-gpt", gemini_model="server-gemini")
+    assert missing_slot.value.code == "workflow_configuration_invalid"
+
+    draft["gemini"] = {
+        **draft["gpt"],
+        "gpt_quality": None,
+        "gpt_concurrency": 2,
+        "parameters": {
+            **draft["gpt"]["parameters"],
+            "style_prompt": "anime screencap, cel shading, lineart",
+            "sampler": "gemini-image",
+            "model": "gemini-3.1-flash-image",
+            "sample_count": 1,
+        },
+        "items": [{"id": "gem-1", "prompt": "sitting, looking back"}],
+        "styles": ["anime screencap, cel shading, lineart"],
+    }
+    saved = store.save(user, detail.id, WorkflowSave(
+        expected_version=saved_no_gemini.version, name=ready.name, draft=draft,
+    ))
+    # Fill 8 of 10 unfinished slots -> only 2 slots free -> triple mix must roll back atomically.
+    with db.connect(write=True) as connection:
+        for index in range(8):
+            connection.execute(
+                "INSERT INTO style_experiment_runs (user_id, id, definition_json, total, seed, "
+                "status, created_at, updated_at, lane) VALUES (?, ?, '{}', '1', 1, 'running', "
+                "1, 1, 'novelai')",
+                (user, f"busy-{index}"),
+            )
+    with pytest.raises(WorkflowFailure) as busy:
+        store.launch(user, detail.id, WorkflowOperation(
+            operation_id=uuid4(), expected_version=saved.version,
+        ), gpt_model="server-gpt", gemini_model="server-gemini")
+    assert busy.value.status == 409
+    with db.connect() as connection:
+        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 8
+        launches = connection.execute(
+            "SELECT count(*) FROM character_workflow_launches"
+        ).fetchone()[0]
+        assert launches == 0
+
+    # Free 1 slot (7 busy -> 3 free) -> all three branches succeed atomically.
+    with db.connect(write=True) as connection:
+        connection.execute("DELETE FROM style_experiment_runs WHERE id = 'busy-7'")
+    op_id = uuid4()
+    launch = store.launch(user, detail.id, WorkflowOperation(
+        operation_id=op_id, expected_version=saved.version,
+    ), gpt_model="server-gpt", gemini_model="server-gemini")
+    assert launch.gpt_run and launch.gemini_run and launch.novelai_run
+    assert launch.gpt_run.lane == "gpt" and launch.gpt_run.character.mode == "gpt"
+    assert launch.gemini_run.lane == "gemini" and launch.gemini_run.character.mode == "gemini"
+    assert launch.gemini_run.items[0].id == "gem-1"
+    assert launch.novelai_run.lane == "novelai" and launch.novelai_run.character.mode == "precise"
+    assert store.runs.name(user, launch.gpt_run.id).endswith(" · GPT")
+    assert store.runs.name(user, launch.gemini_run.id).endswith(" · Gemini")
+    assert store.runs.name(user, launch.novelai_run.id).endswith(" · NovelAI")
+    # Replay returns all three branch IDs intact.
+    replayed = store.launch(user, detail.id, WorkflowOperation(
+        operation_id=op_id, expected_version=saved.version,
+    ), gpt_model="server-gpt", gemini_model="server-gemini")
+    assert (replayed.gpt_run_id, replayed.gemini_run_id, replayed.novelai_run_id) == (
+        launch.gpt_run_id, launch.gemini_run_id, launch.novelai_run_id,
+    )
+    # Missing any provider refuses a new launch with 503.
+    manager.provider = None
+    with pytest.raises(WorkflowFailure) as no_nai:
+        store.launch(user, detail.id, WorkflowOperation(
+            operation_id=uuid4(), expected_version=saved.version,
+        ), gpt_model="server-gpt", gemini_model="server-gemini")
+    assert no_nai.value.code == "provider_unavailable"

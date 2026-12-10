@@ -13,7 +13,7 @@ import { DEFAULT_NOVELAI_NEGATIVE_PROMPT } from './generation-defaults'
 import { defaultCharacterStyles, characterStylePresets } from './style-presets'
 import { characterCategories, type CharacterMode } from './character-prompts'
 import { datasetItems, GPT_SIZES, NAI_SHAPE_SIZES, MAX_STYLE_POOL, MAX_TRAITS_LENGTH, type DatasetEntry } from './dataset-run'
-import { EXTERNAL_IMAGE, isExternalImageMode, sizeForShape, supportedSize, type ExternalImageMode } from './image-providers'
+import { EXTERNAL_IMAGE, GEMINI_SIZES, isExternalImageMode, sizeForShape, supportedSize, type ExternalImageMode } from './image-providers'
 import { appendTag, presetPrompts, MAX_AVOID_TRAITS_LENGTH, MAX_KEY_TRAITS_LENGTH } from './character-key-traits'
 import type { ComfyLora } from './comfy-api'
 import { VIEW_LABELS, workflowActive, type SimilarWorkflow, type WorkflowAdvice, type WorkflowDraft, type WorkflowProviderConfig, type WorkflowView } from './character-workflow-types'
@@ -23,20 +23,48 @@ const STEPS = ['角色视图', '角色特征', '训练集']
 const STATUS = { queued: '等待执行', claimed: '执行中', succeeded: '已完成', failed: '失败' }
 const RUN_STATUS_ORDER = { running: 0, stopping: 1, stopped: 2, completed: 2 }
 const time = (value: number) => new Date(value * 1000).toLocaleString()
-/** Content pool and execution-config slot; the slot names are historical. */
-type DatasetProvider = 'gpt' | 'novelai'
+/** Content pool and execution-config slot. */
+type DatasetSlot = 'gpt' | 'gemini' | 'novelai'
 /** Image service that actually executes a pool. */
 type ExecutionProvider = 'gpt' | 'gemini' | 'novelai'
 const PROVIDER_LABELS: Record<ExecutionProvider, string> = { gpt: 'GPT', gemini: 'Gemini', novelai: 'NovelAI' }
-const CONTENT_LABELS = { gpt: '内容库一（原 GPT）', novelai: '内容库二（原 NovelAI）' }
+const CONTENT_LABELS: Record<DatasetSlot, string> = { gpt: '内容库一（原 GPT）', gemini: '内容库三（Gemini）', novelai: '内容库二（原 NovelAI）' }
+const TRIPLE_GPT_CATEGORIES = new Set(['char-gpt-face', 'char-gpt-standing', 'char-gpt-upper'])
+const TRIPLE_GEMINI_CATEGORIES = new Set(['char-gemini-sitting', 'char-gemini-daily', 'char-gemini-ground'])
+const TRIPLE_NOVELAI_CATEGORIES = new Set(['char-precise-balance', 'char-precise-combat'])
 
-function executionProvider(draft: WorkflowDraft, branch: DatasetProvider): ExecutionProvider {
-  return !draft.dataset_mode || draft.dataset_mode === 'both' ? branch : draft.dataset_mode
+function activeContentSlots(draft: WorkflowDraft): readonly DatasetSlot[] {
+  return draft.dataset_mode === 'all' ? ['gpt', 'gemini', 'novelai'] : ['gpt', 'novelai']
 }
 
-/** Gemini shares the gpt slot's execution config (samples, concurrency), like 「全用 GPT」. */
-function configSlot(provider: ExecutionProvider): DatasetProvider {
-  return provider === 'novelai' ? 'novelai' : 'gpt'
+function executionProvider(draft: WorkflowDraft, branch: DatasetSlot): ExecutionProvider {
+  const mode = draft.dataset_mode ?? 'both'
+  if (mode === 'both' || mode === 'all') return branch
+  if (mode === 'gpt_gemini') return branch === 'gpt' ? 'gpt' : 'gemini'
+  return mode
+}
+
+/** Resolve which draft slot holds execution settings for a given active provider. */
+function configSlot(draft: WorkflowDraft, provider: ExecutionProvider): DatasetSlot {
+  if (provider === 'novelai') return 'novelai'
+  if (provider === 'gpt') return 'gpt'
+  if (draft.dataset_mode === 'all') return 'gemini'
+  if (draft.dataset_mode === 'gpt_gemini' && draft.gemini != null) return 'gemini'
+  return 'gpt'
+}
+
+function usedProviders(mode: NonNullable<WorkflowDraft['dataset_mode']>): readonly ExecutionProvider[] {
+  switch (mode) {
+    case 'both': return ['gpt', 'novelai']
+    case 'gpt_gemini': return ['gpt', 'gemini']
+    case 'all': return ['gpt', 'gemini', 'novelai']
+    default: return [mode]
+  }
+}
+
+function providerAvailable(capabilities: Capabilities | null, provider: ExecutionProvider): boolean {
+  if (provider === 'novelai') return Boolean(capabilities?.novelai_images)
+  return externalAvailable(capabilities, provider)
 }
 
 function externalAvailable(capabilities: Capabilities | null, provider: ExternalImageMode): boolean {
@@ -53,16 +81,23 @@ function preparationProvider(draft: WorkflowDraft): ExternalImageMode {
 
 function providerDefaults(mode: CharacterMode, model?: string | null): WorkflowProviderConfig {
   const styles = defaultCharacterStyles(mode)
-  const editor_entries = defaultCharacterEntries(mode)
+  const rawEntries = defaultCharacterEntries(mode)
+  // For the third Gemini pool in triple-mix mode, pre-select sitting/daily/ground to avoid duplicating GPT.
+  const editor_entries = mode === 'gemini'
+    ? rawEntries.map(entry => ({ ...entry, selected: TRIPLE_GEMINI_CATEGORIES.has(entry.category) }))
+    : rawEntries
+  const external = isExternalImageMode(mode)
   const parameters: GenerationRequest = {
     prompt_comments: true, positive_prompt: '', style_prompt: styles[0], character_prompts: [], auto_character_position: false,
-    negative_prompt: mode === 'gpt' ? '' : DEFAULT_NOVELAI_NEGATIVE_PROMPT, model: mode === 'gpt' ? model || 'gpt-image-2.6-sunburst' : PRECISE_MODELS[0],
-    width: mode === 'gpt' ? 1024 : 832, height: mode === 'gpt' ? 1536 : 1216,
-    steps: mode === 'gpt' ? 1 : 28, cfg_scale: mode === 'gpt' ? 0 : 5,
-    sampler: mode === 'gpt' ? 'gpt-image' : 'k_euler_ancestral', seed: null, sample_count: 1, quality: mode !== 'gpt',
+    negative_prompt: external ? '' : DEFAULT_NOVELAI_NEGATIVE_PROMPT,
+    model: mode === 'gpt' ? model || EXTERNAL_IMAGE.gpt.defaultModel : mode === 'gemini' ? model || EXTERNAL_IMAGE.gemini.defaultModel : PRECISE_MODELS[0],
+    width: external ? 1024 : 832, height: external ? 1536 : 1216,
+    steps: external ? 1 : 28, cfg_scale: external ? 0 : 5,
+    sampler: external ? EXTERNAL_IMAGE[mode].sampler : 'k_euler_ancestral', seed: null, sample_count: 1, quality: !external,
   }
-  return { parameters, styles, editor_entries, items: datasetItems(editor_entries, styles, '', true, mode === 'gpt' ? GPT_SIZES : NAI_SHAPE_SIZES, parameters.negative_prompt),
-    ...(mode === 'precise' ? { precise_type: 'character', precise_strength: 1, precise_fidelity: 1 } : {}) }
+  const sizes = mode === 'gpt' ? GPT_SIZES : mode === 'gemini' ? GEMINI_SIZES : NAI_SHAPE_SIZES
+  return { parameters, styles, editor_entries, items: datasetItems(editor_entries, styles, '', true, sizes, parameters.negative_prompt),
+    ...(mode === 'precise' ? { precise_type: 'character', precise_strength: 1, precise_fidelity: 0.85 } : {}) }
 }
 
 function draftDefaults(model?: string | null): WorkflowDraft {
@@ -90,8 +125,7 @@ function executionError(config: WorkflowProviderConfig | null, provider: Executi
     const p = config.parameters
     if (!Number.isInteger(p.sample_count) || p.sample_count < 1 || p.sample_count > (isExternalImageMode(provider) ? EXTERNAL_IMAGE[provider].maxSamples : 8)) throw new Error('每条张数无效。')
     if (isExternalImageMode(provider)) {
-      // The shared gpt slot keeps its GPT canvas; Gemini maps it by orientation on the server.
-      if (!supportedSize('gpt', p.width, p.height)) throw new Error('GPT 输出尺寸无效。')
+      if (!supportedSize(provider, p.width, p.height)) throw new Error(`${PROVIDER_LABELS[provider]} 输出尺寸无效。`)
       if (config.gpt_concurrency != null && (!Number.isInteger(config.gpt_concurrency) || config.gpt_concurrency < 1 || config.gpt_concurrency > concurrencyMax)) throw new Error(`同时生成条数须为 1–${concurrencyMax}。`)
     } else {
       if (!PRECISE_MODELS.includes(p.model)) throw new Error('精准参考仅支持 V4.5 模型。')
@@ -106,7 +140,7 @@ function executionError(config: WorkflowProviderConfig | null, provider: Executi
   } catch (error) { return error instanceof Error ? error.message : '分支设置无效。' }
 }
 
-function contentError(content: WorkflowProviderConfig | null, execution: WorkflowProviderConfig | null, branch: DatasetProvider, provider: ExecutionProvider, traits: string): string {
+function contentError(content: WorkflowProviderConfig | null, execution: WorkflowProviderConfig | null, branch: DatasetSlot, provider: ExecutionProvider, traits: string): string {
   if (!content) return '请先初始化此内容库。'
   try {
     datasetItems(restoredEntries(content), content.styles, traits, true, undefined, isExternalImageMode(provider) ? '' : execution?.parameters.negative_prompt ?? '')
@@ -122,12 +156,15 @@ function contentError(content: WorkflowProviderConfig | null, execution: Workflo
         if (!Object.values(GPT_SIZES).some(value => value.width === size.width && value.height === size.height)) throw new Error('条目的 GPT 输出尺寸无效。')
       }
     }
-    // Gemini never owns a pool: explicit canvases and the gpt slot canvas map by orientation.
     return ''
   } catch (error) { return error instanceof Error ? error.message : '内容库无效。' }
 }
 
-function updateProviderConfig(store: CharacterWorkflowStore, branch: DatasetProvider, change: Partial<WorkflowProviderConfig>, rebuildItems = false): void {
+function slotSizes(branch: DatasetSlot) {
+  return branch === 'gpt' ? GPT_SIZES : branch === 'gemini' ? GEMINI_SIZES : NAI_SHAPE_SIZES
+}
+
+function updateProviderConfig(store: CharacterWorkflowStore, branch: DatasetSlot, change: Partial<WorkflowProviderConfig>, rebuildItems = false): void {
   store.update(draft => {
     const current = draft[branch]
     if (!current) return draft
@@ -136,11 +173,20 @@ function updateProviderConfig(store: CharacterWorkflowStore, branch: DatasetProv
     next.parameters = { ...next.parameters, style_prompt: next.styles[0]?.trim() ? next.styles[0] : next.parameters.style_prompt }
     if (rebuildItems) {
       try {
-        next.items = datasetItems(restoredEntries(next), next.styles, '', true, branch === 'gpt' ? GPT_SIZES : NAI_SHAPE_SIZES, branch === 'gpt' ? '' : next.parameters.negative_prompt)
+        next.items = datasetItems(restoredEntries(next), next.styles, '', true, slotSizes(branch), branch === 'novelai' ? next.parameters.negative_prompt : '')
       } catch { next.items = [] }
     }
     return { ...draft, [branch]: next }
   })
+}
+
+function reselectSlot(config: WorkflowProviderConfig, branch: DatasetSlot, categories: ReadonlySet<string>): WorkflowProviderConfig {
+  const editor_entries = restoredEntries(config).map(entry => ({ ...entry, selected: categories.has(entry.category) }))
+  let items = config.items
+  try {
+    items = datasetItems(editor_entries, config.styles, '', true, slotSizes(branch), branch === 'novelai' ? config.parameters.negative_prompt : '')
+  } catch { items = [] }
+  return { ...config, editor_entries, items }
 }
 
 const SelectedViews = observer(({ app }: { app: AppStore }) => {
@@ -390,22 +436,25 @@ const PresetFromWorkflow = observer(({ app }: { app: AppStore }) => {
   </div>
 })
 
-const ExecutionSettings = observer(({ app, branch }: { app: AppStore; branch: DatasetProvider }) => {
+const ExecutionSettings = observer(({ app, slot, provider }: { app: AppStore; slot: DatasetSlot; provider: ExecutionProvider }) => {
   const store = app.characterWorkflows
   const draft = store.draft!
-  const config = draft[branch]
-  const provider = executionProvider(draft, branch)
+  const config = draft[slot] ?? null
   const external = isExternalImageMode(provider) ? provider : null
   const concurrencyMax = external ? externalConcurrencyMax(store.capabilities, external) : 16
   const title = `${PROVIDER_LABELS[provider]} 生图设置`
-  if (!config) return <section className="workflow-provider"><h3>{title}</h3><p className="prompt-hint">请先初始化{CONTENT_LABELS[branch]}，同时恢复此服务的默认生图设置。</p></section>
+  if (!config) return <section className="workflow-provider"><h3>{title}</h3><p className="prompt-hint">请先初始化{CONTENT_LABELS[slot]}，同时恢复此服务的默认生图设置。</p>
+    {slot === 'gemini' && <button type="button" className="secondary" onClick={() => store.update(current => ({ ...current, gemini: providerDefaults('gemini', store.capabilities?.gemini_image_model) }))}>初始化 Gemini 默认设置</button>}</section>
   const error = executionError(config, provider, concurrencyMax)
   const p = config.parameters
-  function update(change: Partial<WorkflowProviderConfig>) { updateProviderConfig(store, branch, change) }
+  const mode = draft.dataset_mode ?? 'both'
+  const sharedSingle = mode === 'gpt' || mode === 'gemini' || mode === 'novelai'
+  const targetLabel = mode === 'gpt_gemini' && provider === 'gemini' ? CONTENT_LABELS.novelai : CONTENT_LABELS[slot]
+  function update(change: Partial<WorkflowProviderConfig>) { updateProviderConfig(store, slot, change) }
   function parameter(change: Partial<GenerationRequest>) { update({ parameters: { ...p, ...change } }) }
   return <section className="workflow-provider" aria-label={title}>
     <h3>{title}</h3>
-    <p className="prompt-hint">{draft.dataset_mode !== undefined && draft.dataset_mode !== 'both' ? '两套内容库共用下面的生图设置，画风仍按各自的画风池轮换。' : `用于${CONTENT_LABELS[branch]}。`}</p>
+    <p className="prompt-hint">{sharedSingle ? '两套内容库共用下面的生图设置，画风仍按各自的画风池轮换。' : `用于${targetLabel}。`}</p>
     <p className="prompt-hint">{external ? `每条同时使用已确认的${store.viewLabel}。${external === 'gemini' ? 'Gemini 按构图方向选 2:3 / 1:1 / 3:2 比例，以 1K 尺寸出图（竖图约 848×1264），每张单独付费，没有质量选项。' : ''}` : '每条轮流使用一张确认参考图；仅 V4.5 模型，独立计算 Anlas。'}</p>
     <div className="experiment-range-fields">
       {external ? <>
@@ -424,25 +473,26 @@ const ExecutionSettings = observer(({ app, branch }: { app: AppStore; branch: Da
         <label className="field"><span>参考强度（0.01–1）</span><input type="number" min={.01} max={1} step=".01" value={config.precise_strength ?? 1} onChange={event => update({ precise_strength: Number(event.target.value) })} /></label>
         <label className="field"><span>保真度（0–1）</span><input type="number" min={0} max={1} step=".01" value={config.precise_fidelity ?? 1} onChange={event => update({ precise_fidelity: Number(event.target.value) })} /></label>
       </>}
-      <label className="field"><span>每条张数</span><input type="number" min={1} max={branch === 'gpt' ? 4 : 8} value={p.sample_count} onChange={event => parameter({ sample_count: Number(event.target.value) })} /></label>
+      <label className="field"><span>每条张数</span><input type="number" min={1} max={external ? EXTERNAL_IMAGE[external].maxSamples : 8} value={p.sample_count} onChange={event => parameter({ sample_count: Number(event.target.value) })} /></label>
     </div>
-    {branch === 'novelai' && <><label className="history-select"><input type="checkbox" checked={p.quality} onChange={event => parameter({ quality: event.target.checked })} /> 高质量</label><label className="field"><span>负面提示词</span><textarea rows={2} maxLength={3000} value={p.negative_prompt} onChange={event => parameter({ negative_prompt: event.target.value })} /></label></>}
+    {provider === 'novelai' && <><label className="history-select"><input type="checkbox" checked={p.quality} onChange={event => parameter({ quality: event.target.checked })} /> 高质量</label><label className="field"><span>负面提示词</span><textarea rows={2} maxLength={3000} value={p.negative_prompt} onChange={event => parameter({ negative_prompt: event.target.value })} /></label></>}
     {error && <p className="alert" role="alert">{error}</p>}
   </section>
 })
 
-const ContentEditor = observer(({ app, branch }: { app: AppStore; branch: DatasetProvider }) => {
+const ContentEditor = observer(({ app, branch }: { app: AppStore; branch: DatasetSlot }) => {
   const store = app.characterWorkflows
   const draft = store.draft!
-  const config = draft[branch]
-  const mode = branch === 'gpt' ? 'gpt' : 'precise'
+  const config = draft[branch] ?? null
+  const mode: CharacterMode = branch === 'novelai' ? 'precise' : branch
   const title = CONTENT_LABELS[branch]
-  if (!config) return <section className="workflow-provider"><h3>{title}</h3><button type="button" className="secondary" onClick={() => store.update(current => ({ ...current, [branch]: providerDefaults(mode, store.capabilities?.gpt_image_model) }))}>初始化默认内容与四画风池</button></section>
+  const defaultModel = mode === 'gemini' ? store.capabilities?.gemini_image_model : store.capabilities?.gpt_image_model
+  if (!config) return <section className="workflow-provider"><h3>{title}</h3><button type="button" className="secondary" onClick={() => store.update(current => ({ ...current, [branch]: providerDefaults(mode, defaultModel) }))}>初始化默认内容与四画风池</button></section>
   const entries = restoredEntries(config)
   const selectedCount = entries.filter(entry => entry.selected).length
   const presets = characterStylePresets(mode)
   const provider = executionProvider(draft, branch)
-  const execution = draft[configSlot(provider)]
+  const execution = draft[configSlot(draft, provider)] ?? null
   const samples = execution?.parameters.sample_count
   const error = contentError(config, execution, branch, provider, draft.traits)
   function update(change: Partial<WorkflowProviderConfig>) { updateProviderConfig(store, branch, change, true) }
@@ -488,22 +538,64 @@ const DatasetStep = observer(({ app }: { app: AppStore }) => {
   const store = app.characterWorkflows
   const draft = store.draft!
   const mode = draft.dataset_mode ?? 'both'
-  // gpt slot config runs on GPT or Gemini; the novelai slot config only on NovelAI.
-  const external: ExternalImageMode | null = mode === 'gemini' ? 'gemini' : mode === 'novelai' ? null : 'gpt'
-  const useNovelai = mode === 'both' || mode === 'novelai'
-  const gptContentProvider = executionProvider(draft, 'gpt')
-  const novelaiContentProvider = executionProvider(draft, 'novelai')
-  const invalid = contentError(draft.gpt, draft[configSlot(gptContentProvider)], 'gpt', gptContentProvider, draft.traits)
-    || contentError(draft.novelai, draft[configSlot(novelaiContentProvider)], 'novelai', novelaiContentProvider, draft.traits)
-    || (external && executionError(draft.gpt, external, externalConcurrencyMax(store.capabilities, external)))
-    || (useNovelai && executionError(draft.novelai, 'novelai', 16))
-  const missingProvider = external !== null && !externalAvailable(store.capabilities, external) || useNovelai && !store.capabilities?.novelai_images
-  const providerLabel = mode === 'both' ? 'GPT 与 NovelAI' : PROVIDER_LABELS[mode]
-  const totalImages = draft.gpt && draft.novelai
-    ? draft.gpt.items.length * (draft[configSlot(gptContentProvider)]?.parameters.sample_count ?? 0)
-      + draft.novelai.items.length * (draft[configSlot(novelaiContentProvider)]?.parameters.sample_count ?? 0)
+  const slots = activeContentSlots(draft)
+  const providers = usedProviders(mode)
+  const invalid = slots.map(slot => {
+    const provider = executionProvider(draft, slot)
+    return contentError(draft[slot] ?? null, draft[configSlot(draft, provider)] ?? null, slot, provider, draft.traits)
+  }).find(Boolean)
+    || providers.map(provider => executionError(
+      draft[configSlot(draft, provider)] ?? null, provider,
+      isExternalImageMode(provider) ? externalConcurrencyMax(store.capabilities, provider) : 16,
+    )).find(Boolean)
+    || ''
+  const missingProviders = providers.filter(provider => !providerAvailable(store.capabilities, provider))
+  const missingProvider = missingProviders.length > 0
+  const providerLabel = providers.map(provider => PROVIDER_LABELS[provider]).join('、')
+  const totalImages = slots.every(slot => Boolean(draft[slot]))
+    ? slots.reduce((sum, slot) => {
+      const provider = executionProvider(draft, slot)
+      const samples = draft[configSlot(draft, provider)]?.parameters.sample_count ?? 0
+      return sum + (draft[slot]?.items.length ?? 0) * samples
+    }, 0)
     : null
+  const geminiUnavailable = store.capabilities !== null && !store.capabilities.gemini_image
+  function selectMode(next: NonNullable<WorkflowDraft['dataset_mode']>) {
+    store.update(current => ({
+      ...current,
+      dataset_mode: next,
+      ...((next === 'gpt_gemini' || next === 'all') && current.gemini == null
+        ? { gemini: providerDefaults('gemini', store.capabilities?.gemini_image_model) }
+        : {}),
+    }))
+  }
+  function applyTripleRecommendation() {
+    store.update(current => {
+      const gpt = current.gpt ?? providerDefaults('gpt', store.capabilities?.gpt_image_model)
+      const gemini = current.gemini ?? providerDefaults('gemini', store.capabilities?.gemini_image_model)
+      const novelai = current.novelai ?? providerDefaults('precise')
+      return {
+        ...current,
+        gpt: reselectSlot(gpt, 'gpt', TRIPLE_GPT_CATEGORIES),
+        gemini: reselectSlot(gemini, 'gemini', TRIPLE_GEMINI_CATEGORIES),
+        novelai: reselectSlot(novelai, 'novelai', TRIPLE_NOVELAI_CATEGORIES),
+      }
+    })
+  }
   function review(id: string) { store.close(); void app.savedResults.openExperiment(id) }
+  const modeHint = mode === 'both'
+    ? '内容库一由 GPT 生成，内容库二由 NovelAI 生成，各自使用对应服务的设置。'
+    : mode === 'gpt_gemini'
+      ? '内容库一由 GPT 生成，内容库二由 Gemini 生成，各自使用独立生图设置与画风池。'
+      : mode === 'all'
+        ? '三引擎分工：内容库一由 GPT 生成，内容库三由 Gemini 生成，内容库二由 NovelAI 生成，各用独立生图设置与画风池。'
+        : `两套内容都由 ${providerLabel} 生成，共用该服务的生图设置；两套画风池各自保留。`
+  const branchCountText = mode === 'all' ? '三套' : '两套'
+  const launchButtonLabel = mode === 'all'
+    ? '用 GPT、Gemini 与 NovelAI 创建三套训练集（付费）'
+    : mode === 'both' || mode === 'gpt_gemini'
+      ? `分别用 ${providers.map(provider => PROVIDER_LABELS[provider]).join(' 与 ')} 创建两套训练集（付费）`
+      : `全用 ${providerLabel} 创建两套训练集（付费）`
   return <>
     <SelectedViews app={app} />
     <p className="workflow-traits"><strong>共用角色特征：</strong>{draft.traits || '尚未填写'}</p>
@@ -511,23 +603,33 @@ const DatasetStep = observer(({ app }: { app: AppStore }) => {
     {draft.avoid_traits?.trim() && <p className="workflow-traits"><strong>排除项：</strong>{draft.avoid_traits}</p>}
     {!store.traitsReviewed && <p className="alert">请在第二步检查并确认当前{store.viewLabel}的角色特征。</p>}
     <label className="field"><span>训练集生图服务</span><select value={mode}
-      onChange={event => store.update(current => ({ ...current, dataset_mode: event.target.value as WorkflowDraft['dataset_mode'] }))}>
-      <option value="gpt">全用 GPT</option><option value="novelai">全用 NovelAI</option><option value="both">分别使用 GPT 和 NovelAI</option>
-      <option value="gemini" disabled={mode !== 'gemini' && store.capabilities !== null && !store.capabilities.gemini_image}>全用 Gemini{store.capabilities && !store.capabilities.gemini_image ? '（未配置）' : ''}</option>
+      onChange={event => selectMode(event.target.value as NonNullable<WorkflowDraft['dataset_mode']>)}>
+      <option value="both">分别使用 GPT 和 NovelAI</option>
+      <option value="gpt_gemini" disabled={mode !== 'gpt_gemini' && geminiUnavailable}>分别使用 GPT 和 Gemini{geminiUnavailable ? '（Gemini 未配置）' : ''}</option>
+      <option value="all" disabled={mode !== 'all' && geminiUnavailable}>三引擎混用：GPT + Gemini + NovelAI{geminiUnavailable ? '（Gemini 未配置）' : ''}</option>
+      <option value="gpt">全用 GPT</option>
+      <option value="gemini" disabled={mode !== 'gemini' && geminiUnavailable}>全用 Gemini{geminiUnavailable ? '（未配置）' : ''}</option>
+      <option value="novelai">全用 NovelAI</option>
     </select></label>
-    <p className="prompt-hint">始终保留下面两套训练内容。{mode === 'both' ? '内容库一由 GPT 生成，内容库二由 NovelAI 生成，各自使用对应服务的设置。' : `两套内容都由 ${providerLabel} 生成，共用该服务的生图设置；两套画风池各自保留。`}</p>
-    <div className="workflow-providers">{external && <ExecutionSettings app={app} branch="gpt" />}{useNovelai && <ExecutionSettings app={app} branch="novelai" />}</div>
-    <div className="workflow-providers"><ContentEditor app={app} branch="gpt" /><ContentEditor app={app} branch="novelai" /></div>
-    {!invalid && totalImages !== null && <p className="prompt-hint">两套训练集合计 {totalImages} 张。</p>}
-    <p className="prompt-hint">{mode === 'both'
-      ? `一次操作会依据同一份${store.viewLabel}与角色特征，分别使用 GPT 与 NovelAI 创建两套训练集。`
-      : `一次操作会依据已确认的${store.viewLabel}与角色特征，使用 ${providerLabel} 创建两套训练集。`}两套内容各自继续、失败或停止。现有队列可能延后执行，之后修改本工作流不会改变已启动的训练集。</p>
+    <p className="prompt-hint">{mode === 'all' ? '三引擎混用会同时创建三套训练集（需占用 3 个队列名额）。' : '始终保留下面两套训练内容。'}{modeHint}</p>
+    {mode === 'all' && <div className="experiment-config-actions">
+      <button type="button" className="secondary" onClick={applyTripleRecommendation}>按三混推荐分工调整勾选</button>
+      <span className="prompt-hint">GPT：肖像／站姿／半身（38 条） · Gemini：坐姿／日常／地面背面（38 条） · NovelAI：平衡／战斗大动态（32 条），仅调整勾选不改动提示词。</span>
+    </div>}
+    <div className="workflow-providers">{providers.map(provider => <ExecutionSettings key={provider} app={app} slot={configSlot(draft, provider)} provider={provider} />)}</div>
+    <div className="workflow-providers">{slots.map(slot => <ContentEditor key={slot} app={app} branch={slot} />)}</div>
+    {!invalid && totalImages !== null && <p className="prompt-hint">{branchCountText}训练集合计 {totalImages} 张。</p>}
+    <p className="prompt-hint">一次操作会依据已确认的{store.viewLabel}与角色特征，使用 {providerLabel} 创建{branchCountText}训练集。各分支独立继续、失败或停止。现有队列可能延后执行，之后修改本工作流不会改变已启动的训练集。</p>
     <button className="primary" type="button" disabled={store.actionLocked || !store.traitsReviewed || !store.completeViews || Boolean(invalid) || missingProvider}
-      onClick={() => void store.launch()}><Layers size={15} aria-hidden="true" /> {mode === 'both' ? '分别用 GPT 与 NovelAI 创建两套训练集（付费）' : `全用 ${providerLabel} 创建两套训练集（付费）`}</button>
-    {store.capabilities && missingProvider && <p className="alert">{mode === 'both' ? '请同时配置 GPT 与 NovelAI 生图服务。' : `请配置 ${providerLabel} 生图服务。`}</p>}
+      onClick={() => void store.launch()}><Layers size={15} aria-hidden="true" /> {launchButtonLabel}</button>
+    {store.capabilities && missingProvider && <p className="alert">请配置 {missingProviders.map(provider => PROVIDER_LABELS[provider]).join('、')} 生图服务。</p>}
     {app.styleRuns.stopError && <p className="alert">{app.styleRuns.stopError}</p>}
     <div className="workflow-launches">{store.launches.map(launch => <article className="workflow-launch" key={launch.id}><h3>{time(launch.created_at)} · 保存版本 {launch.draft_version}</h3>
-      <div className="workflow-providers">{launch.gpt_run_id !== null && <RunBranch app={app} label={CONTENT_LABELS.gpt} run={launch.gpt_run} id={launch.gpt_run_id} onReview={review} />}{launch.novelai_run_id !== null && <RunBranch app={app} label={CONTENT_LABELS.novelai} run={launch.novelai_run} id={launch.novelai_run_id} onReview={review} />}</div>
+      <div className="workflow-providers">
+        {launch.gpt_run_id !== null && <RunBranch app={app} label={CONTENT_LABELS.gpt} run={launch.gpt_run} id={launch.gpt_run_id} onReview={review} />}
+        {launch.gemini_run_id != null && <RunBranch app={app} label={CONTENT_LABELS.gemini} run={launch.gemini_run ?? null} id={launch.gemini_run_id} onReview={review} />}
+        {launch.novelai_run_id !== null && <RunBranch app={app} label={CONTENT_LABELS.novelai} run={launch.novelai_run} id={launch.novelai_run_id} onReview={review} />}
+      </div>
     </article>)}</div>
     {store.launchesNext !== null && <button className="text-action" type="button" disabled={store.moreLoading} onClick={() => void store.loadMore('launches')}>加载更早的训练集</button>}
   </>
@@ -573,7 +675,7 @@ export const CharacterWorkflow = observer(({ app }: { app: AppStore }) => {
             {store.step === 0 ? <PreparationStep key={store.detail.id} app={app} /> : store.step === 1 ? <TraitsStep key={store.detail.id} app={app} /> : <DatasetStep key={store.detail.id} app={app} />}
           </fieldset>
           <footer className="workflow-step-footer"><button type="button" className="secondary" disabled={store.step === 0} onClick={() => { store.step -= 1 }}>上一步</button><button type="button" className="secondary" disabled={store.step === 2} onClick={() => { store.step += 1 }}>下一步</button></footer>
-        </> : !store.loading && <div className="workflow-empty"><Sparkles size={28} aria-hidden="true" /><p>创建或打开一个角色，依次准备四视图、确认特征，再选择 GPT、Gemini、NovelAI 或同时使用 GPT 与 NovelAI 来创建训练集。已有三视图工作流可继续打开使用。</p></div>}
+        </> : !store.loading && <div className="workflow-empty"><Sparkles size={28} aria-hidden="true" /><p>创建或打开一个角色，依次准备四视图、确认特征，再选择 GPT、Gemini、NovelAI 单用、双混或三引擎混用来创建训练集。已有三视图工作流可继续打开使用。</p></div>}
       </div></div>
       <footer className="snapshot-dialog-footer"><span className="prompt-hint">关闭仅离开界面，服务器继续执行。生成和建议只由明确按钮触发。</span><button className="secondary" type="button" onClick={store.close}>关闭</button></footer>
     </div>

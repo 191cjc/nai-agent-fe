@@ -69,3 +69,20 @@ test('Gemini reuses the GPT content library and style presets', () => {
   assert.deepEqual(defaultCharacterStyles('gemini'), defaultCharacterStyles('gpt'))
   assert.notDeepEqual(defaultCharacterStyles('precise'), defaultCharacterStyles('gpt'))
 })
+
+test('default character style pools use Danbooru-compatible style anchors without noise phrases', () => {
+  const gptDefaults = defaultCharacterStyles('gpt')
+  const preciseDefaults = defaultCharacterStyles('precise')
+  assert.equal(gptDefaults.length, 4)
+  assert.equal(preciseDefaults.length, 4)
+  assert.ok(gptDefaults.some(tags => tags.includes('cel shading')))
+  assert.ok(gptDefaults.some(tags => tags.includes('painterly')))
+  assert.ok(preciseDefaults.some(tags => tags.includes('painterly')))
+  for (const tags of [...gptDefaults, ...preciseDefaults]) {
+    assert.ok(!tags.includes('full color'), tags)
+    assert.ok(!tags.includes('defined color blocks'), tags)
+    assert.ok(!tags.includes('restrained brushwork'), tags)
+    assert.ok(!tags.includes('light color washes'), tags)
+    assert.ok(!tags.includes('hard edges'), tags)
+  }
+})

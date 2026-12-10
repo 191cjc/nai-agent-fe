@@ -230,6 +230,8 @@ def test_three_independent_views_retry_correction_and_old_selection(state):
         assert "standing T-pose" in prompt and "horizontally at shoulder height" in prompt
         assert "Do not copy their pose" in prompt and "orthographic" in prompt
         assert "head, feet and extended hands inside the frame" in prompt
+        assert "shadowless neutral white studio lighting" in prompt
+        assert "Do not draw cast shadows" in prompt
         assert {
             "front": "face directly toward the camera",
             "side": "Strict 90-degree side profile facing image-left",
@@ -916,12 +918,18 @@ def test_schema18_dataset_mode_migration_preserves_launches_and_rolls_back_failu
         database.migrate()
         assert database.check_ready()
         with database.connect() as connection:
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 30
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 31
             assert not connection.execute("PRAGMA foreign_key_check").fetchall()
             for table, expected in before.items():
-                assert [tuple(row) for row in connection.execute(
+                rows = [tuple(row) for row in connection.execute(
                     f"SELECT rowid,* FROM {table} ORDER BY rowid",
-                )] == expected
+                )]
+                if table == "character_workflow_launches":
+                    # Schema 31 appends nullable gemini_run_id; historical columns stay identical.
+                    assert [row[:-1] for row in rows] == expected
+                    assert all(row[-1] is None for row in rows)
+                else:
+                    assert rows == expected
             assert [tuple(row) for row in connection.execute(
                 "PRAGMA index_info(sqlite_autoindex_character_workflow_launches_1)",
             )] == constraints["pk"]

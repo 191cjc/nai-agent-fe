@@ -28,7 +28,7 @@ export interface CharacterState {
 export function useCharacterSettings(): CharacterState {
   const [settings, setSettingsState] = useState<CharacterSettings>({ traits: '', mode: 'gpt', referenceIds: [],
     gptSize: 'portrait', gptQuality: 'auto', gptSamples: '1', gptConcurrency: '',
-    geminiSize: '2:3', geminiSamples: '1', geminiConcurrency: '', preciseType: 'character', preciseStrength: '1', preciseFidelity: '1' })
+    geminiSize: '2:3', geminiSamples: '1', geminiConcurrency: '', preciseType: 'character', preciseStrength: '1', preciseFidelity: '0.85' })
   const [stylePools, setStylePools] = useState<Record<CharacterMode, string[]>>(() => ({
     gpt: defaultCharacterStyles('gpt'), gemini: defaultCharacterStyles('gemini'), precise: defaultCharacterStyles('precise'),
   }))
@@ -60,6 +60,7 @@ function gptPromptPreview(traits: string, style: string): string {
     `Character: ${traits.trim()}`,
     'Scene and pose: <第 1 条内容提示词>',
     ...(style.trim() ? [`Art style: ${style.trim()}`] : []),
+    'Keep facial features, linework and outfit edges crisp and clear, with natural lighting that fits the requested scene and art style.',
     'Draw one character in one view only. No turnaround sheet, panels, text, watermark or signature.',
   ].join('\n')
 }

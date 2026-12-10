@@ -420,6 +420,7 @@ def test_schema23_migration_keeps_template_runs_and_backs_up(
         for column in ("source_kind", "scene_json", "compiled_json", "pose_png_sha256"):
             connection.execute(f"ALTER TABLE comfy_runs DROP COLUMN {column}")
         connection.execute("ALTER TABLE comfy_images DROP COLUMN role")
+        connection.execute("ALTER TABLE character_workflow_launches DROP COLUMN gemini_run_id")
         connection.execute("PRAGMA user_version = 22")
         connection.execute("INSERT INTO users (id, label, created_at) VALUES ('u', 'u', 1)")
         connection.execute(
@@ -436,7 +437,7 @@ def test_schema23_migration_keeps_template_runs_and_backs_up(
     database.migrate()
     assert database.check_ready()
     with sqlite3.connect(database.path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 30
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 31
         assert connection.execute(
             "SELECT source_kind, scene_json, compiled_json, pose_png_sha256, template_id, "
             "revision FROM comfy_runs").fetchall() == [("template", None, None, None, "t", 2)]

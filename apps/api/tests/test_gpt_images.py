@@ -85,6 +85,8 @@ def test_prompt_template_separates_traits_item_and_style() -> None:
         "Character: 1girl, katana",
         "Scene and pose: sitting",
         "Art style: watercolor",
+        "Keep facial features, linework and outfit edges crisp and clear, with natural "
+        "lighting that fits the requested scene and art style.",
         "Draw one character in one view only. No turnaround sheet, panels, text, watermark "
         "or signature.",
     ])

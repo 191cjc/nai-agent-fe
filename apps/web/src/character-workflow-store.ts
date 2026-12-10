@@ -398,7 +398,7 @@ export class CharacterWorkflowStore {
     const sequence = ++this.readSequence
     const olderRevisions = this.revisions.filter(item => workflowActive(item.status))
     const olderAdvice = this.advice.filter(item => workflowActive(item.status))
-    const olderLaunches = this.launches.filter(item => [item.gpt_run, item.novelai_run].some(run => run && ['running', 'stopping'].includes(run.status)))
+    const olderLaunches = this.launches.filter(item => [item.gpt_run, item.gemini_run, item.novelai_run].some(run => run && ['running', 'stopping'].includes(run.status)))
     const current = () => epoch === this.epoch && this.open && !controller.signal.aborted && this.detail?.id === id
     const results = await Promise.allSettled([
       this.api.characterWorkflow(id, controller.signal), this.api.workflowRevisions(id, 0, controller.signal),
@@ -436,7 +436,7 @@ export class CharacterWorkflowStore {
     ])
     if (current() && extra.some(result => result.status === 'rejected')) runInAction(() => { this.readError = '部分较早操作的状态未能核对，请刷新。' })
     if (current() && (this.revisions.some(item => workflowActive(item.status)) || this.advice.some(item => workflowActive(item.status))
-      || this.launches.some(item => [item.gpt_run, item.novelai_run].some(run => run && ['running', 'stopping'].includes(run.status))))) {
+      || this.launches.some(item => [item.gpt_run, item.gemini_run, item.novelai_run].some(run => run && ['running', 'stopping'].includes(run.status))))) {
       this.pollTimer = setTimeout(() => { this.pollTimer = null; void this.refresh() }, 2500)
     }
   }

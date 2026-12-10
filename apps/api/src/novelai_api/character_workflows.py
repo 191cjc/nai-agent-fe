@@ -162,8 +162,12 @@ class WorkflowProviderConfig(BaseModel):
 
 class WorkflowDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    # "gemini" renders both content pools with Gemini, like "gpt" does with GPT.
-    dataset_mode: Literal["both", "gpt", "novelai", "gemini"] = Field(
+    # Execution provider routing for dataset launch:
+    # - "both": pool 1 on GPT, pool 2 on NovelAI (default, omitted for legacy canonical bytes)
+    # - "gpt_gemini": pool 1 on GPT, pool 2 on Gemini
+    # - "all": pool 1 on GPT, pool 3 on Gemini, pool 2 on NovelAI (3 atomic runs)
+    # - "gpt" / "gemini" / "novelai": both pools 1 & 2 on the chosen single provider
+    dataset_mode: Literal["both", "gpt_gemini", "all", "gpt", "novelai", "gemini"] = Field(
         default="both", exclude_if=lambda value: value == "both",
     )
     view_mode: Literal["three", "four"] = Field(
@@ -181,6 +185,9 @@ class WorkflowDraft(BaseModel):
     traits_reviewed_fingerprint: str | None = Field(default=None, max_length=64)
     preparation: PreparationSettings = Field(default_factory=PreparationSettings)
     gpt: WorkflowProviderConfig | None = None
+    gemini: WorkflowProviderConfig | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     novelai: WorkflowProviderConfig | None = None
 
     @model_validator(mode="after")
@@ -320,14 +327,16 @@ class WorkflowLaunch(BaseModel):
     workflow_id: str
     draft_version: int
     gpt_run_id: str | None
+    gemini_run_id: str | None = None
     novelai_run_id: str | None
     gpt_run: RunState | None
+    gemini_run: RunState | None = None
     novelai_run: RunState | None
     created_at: int
 
     @model_validator(mode="after")
     def requested_branch(self) -> Self:
-        if self.gpt_run_id is None and self.novelai_run_id is None:
+        if not any((self.gpt_run_id, self.gemini_run_id, self.novelai_run_id)):
             raise ValueError("A launch requires at least one dataset branch")
         return self
 
@@ -858,6 +867,7 @@ class WorkflowStore:
         )
 
     def launch_item(self, user_id, row):
+        gemini_run_id = row["gemini_run_id"] if "gemini_run_id" in row.keys() else None
         return WorkflowLaunch(
             **{
                 key: row[key]
@@ -870,7 +880,9 @@ class WorkflowStore:
                     "created_at",
                 )
             },
+            gemini_run_id=gemini_run_id,
             gpt_run=self.runs.get(user_id, row["gpt_run_id"]) if row["gpt_run_id"] else None,
+            gemini_run=self.runs.get(user_id, gemini_run_id) if gemini_run_id else None,
             novelai_run=(
                 self.runs.get(user_id, row["novelai_run_id"]) if row["novelai_run_id"] else None
             ),
@@ -925,7 +937,27 @@ class WorkflowStore:
             "gpt": self.manager.gpt_provider, "novelai": self.manager.provider,
             "gemini": self.manager.gemini_provider,
         }
-        used = ("gpt", "novelai") if draft.dataset_mode == "both" else (draft.dataset_mode,)
+        # Each entry is (launch_slot, content_slot, execution_provider, config_slot).
+        gemini_cfg = "gemini" if draft.gemini is not None else "gpt"
+        branch_plan = {
+            "both": (("gpt", "gpt", "gpt", "gpt"), ("novelai", "novelai", "novelai", "novelai")),
+            "gpt_gemini": (
+                ("gpt", "gpt", "gpt", "gpt"),
+                ("novelai", "novelai", "gemini", gemini_cfg),
+            ),
+            "all": (
+                ("gpt", "gpt", "gpt", "gpt"),
+                ("gemini", "gemini", "gemini", "gemini"),
+                ("novelai", "novelai", "novelai", "novelai"),
+            ),
+            "gpt": (("gpt", "gpt", "gpt", "gpt"), ("novelai", "novelai", "gpt", "gpt")),
+            "gemini": (("gpt", "gpt", "gemini", "gpt"), ("novelai", "novelai", "gemini", "gpt")),
+            "novelai": (
+                ("gpt", "gpt", "novelai", "novelai"),
+                ("novelai", "novelai", "novelai", "novelai"),
+            ),
+        }[draft.dataset_mode]
+        used = tuple(dict.fromkeys(provider for _, _, provider, _ in branch_plan))
         if any(providers[provider] is None for provider in used):
             fail(503, "provider_unavailable", "Selected image providers must be configured")
         if fingerprint is None:
@@ -939,14 +971,16 @@ class WorkflowStore:
         for reference in refs:
             if self.resolver.read(user_id, reference) is None:
                 fail(422, "reference_not_found", "Selected view image is unavailable")
+        distinct_providers = draft.dataset_mode in ("both", "gpt_gemini", "all")
         requests = {}
-        for branch, content in (("gpt", draft.gpt), ("novelai", draft.novelai)):
-            provider = branch if draft.dataset_mode == "both" else draft.dataset_mode
-            # "全用 Gemini" executes with the GPT slot's settings (samples, concurrency, model-
-            # neutral fields); there is no separate Gemini configuration slot.
-            config = getattr(draft, "gpt" if provider == "gemini" else provider)
+        for branch, content_slot, provider, config_slot in branch_plan:
+            content = getattr(draft, content_slot)
+            config = getattr(draft, config_slot)
             if content is None or config is None:
-                fail(422, "workflow_configuration_invalid", "Configure both dataset content pools")
+                fail(
+                    422, "workflow_configuration_invalid",
+                    "Configure all required dataset content pools",
+                )
             mode = provider if provider in ("gpt", "gemini") else "precise"
             external = mode != "precise"
             label = EXTERNAL_IMAGE_LABELS.get(mode, "NovelAI")
@@ -990,9 +1024,10 @@ class WorkflowStore:
                 negative = parameters.get("negative_prompt", "").strip().rstrip(",")
                 parameters["negative_prompt"] = f"{negative}, {avoid}" if negative else avoid
             items = content.items
-            if provider != branch:
+            if content_slot != config_slot or provider != content_slot:
                 # Content and its styles remain independent of execution settings.
                 parameters["style_prompt"] = content.styles[0]
+            if provider != content_slot:
                 canvases = WORKFLOW_CANVASES.get(provider, NOVELAI_CANVASES)
                 items = []
                 for item in content.items:
@@ -1001,16 +1036,21 @@ class WorkflowStore:
                         continue
                     width, height = canvases[orientation(item.width, item.height)]
                     items.append(item.model_copy(update={"width": width, "height": height}))
-                if mode == "gemini":
-                    # The GPT slot's run canvas and neutral fields, mapped to Gemini.
+            if mode == "gemini":
+                canvases = WORKFLOW_CANVASES["gemini"]
+                if (
+                    config_slot != "gemini"
+                    or (parameters["width"], parameters["height"])
+                    not in EXTERNAL_IMAGE_SIZES["gemini"]
+                ):
                     width, height = canvases[
                         orientation(parameters["width"], parameters["height"])
                     ]
-                    parameters.update({
-                        "width": width, "height": height,
-                        "sampler": EXTERNAL_IMAGE_SAMPLERS["gemini"], "steps": 1,
-                        "cfg_scale": 0, "quality": False, "negative_prompt": "",
-                    })
+                    parameters.update({"width": width, "height": height})
+                parameters.update({
+                    "sampler": EXTERNAL_IMAGE_SAMPLERS["gemini"], "steps": 1,
+                    "cfg_scale": 0, "quality": False, "negative_prompt": "",
+                })
             if mode == "gpt":
                 parameters["model"] = gpt_model
             if mode == "gemini":
@@ -1025,9 +1065,11 @@ class WorkflowStore:
                         "character": character,
                         "name": (
                             f"{detail.name[:64]} · {label}"
-                            if draft.dataset_mode == "both"
-                            else f"{detail.name[:64]} · 内容库{'一' if branch == 'gpt' else '二'}"
-                            f" · {label}"
+                            if distinct_providers
+                            else (
+                                f"{detail.name[:64]} · "
+                                f"内容库{'一' if content_slot == 'gpt' else '二'} · {label}"
+                            )
                         ),
                         **({"gpt_concurrency": config.gpt_concurrency} if external else {}),
                     }
@@ -1066,22 +1108,41 @@ class WorkflowStore:
                     fail(409, exc.code, "Selected runs need available queue space")
                 except ReferenceMissing:
                     fail(422, "reference_not_found", "Selected view is unavailable")
-                connection.execute(
-                    "INSERT INTO character_workflow_launches (user_id,workflow_id,id,request_json,"
-                    "snapshot_json,draft_version,gpt_run_id,novelai_run_id,created_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?)",
-                    (
-                        user_id,
-                        workflow_id,
-                        str(payload.operation_id),
-                        canonical(payload),
-                        canonical(draft),
-                        payload.expected_version,
-                        runs["gpt"].id,
-                        runs["novelai"].id,
-                        int(time.time()),
-                    ),
-                )
+                if "gemini" in runs:
+                    connection.execute(
+                        "INSERT INTO character_workflow_launches (user_id,workflow_id,id,"
+                        "request_json,snapshot_json,draft_version,gpt_run_id,gemini_run_id,"
+                        "novelai_run_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            user_id,
+                            workflow_id,
+                            str(payload.operation_id),
+                            canonical(payload),
+                            canonical(draft),
+                            payload.expected_version,
+                            runs["gpt"].id if "gpt" in runs else None,
+                            runs["gemini"].id,
+                            runs["novelai"].id if "novelai" in runs else None,
+                            int(time.time()),
+                        ),
+                    )
+                else:
+                    connection.execute(
+                        "INSERT INTO character_workflow_launches (user_id,workflow_id,id,"
+                        "request_json,snapshot_json,draft_version,gpt_run_id,novelai_run_id,"
+                        "created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                        (
+                            user_id,
+                            workflow_id,
+                            str(payload.operation_id),
+                            canonical(payload),
+                            canonical(draft),
+                            payload.expected_version,
+                            runs["gpt"].id if "gpt" in runs else None,
+                            runs["novelai"].id if "novelai" in runs else None,
+                            int(time.time()),
+                        ),
+                    )
         return self.launch_get(user_id, workflow_id, str(payload.operation_id))
 
 

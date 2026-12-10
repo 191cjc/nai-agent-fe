@@ -305,3 +305,19 @@ This replaces the shared character library and default style pool above.
 - Verification uses synthetic images, disposable SQLite and fake advice streams.
   No real reference/dataset probes or paid calls; frontend validation is source
   review, lint/TypeScript and a fresh env-free build, with no frontend tests.
+
+
+## Danbooru-compatible style pools & crispness wrapper (2026-12-10)
+
+- `gpt_prompt` (and the browser preview mirror in `CharacterDataset.tsx`) adds
+  a shared crispness and scene-appropriate lighting instruction so non-Danbooru
+  rendering phrases (`crisp edges`, `defined color blocks`, `restrained
+  brushwork`, `light color washes`) do not need to live in style pools or enter
+  training captions.
+- `style-presets.ts` updates the four default GPT/Gemini presets to Danbooru-
+  recognized style anchors with broader visual spread (`flat color / anime
+  coloring / clean lineart`, `anime screencap / cel shading`, `game cg /
+  painterly`, `colored lineart / soft shading`) and updates Precise defaults to
+  replace `1990s (style)` (kept opt-in) with `2000s (style)` and `digital
+  painting, hard edges` with `painterly`, dropping redundant `full color` tags.
+  Opt-in lighting presets (`warm lighting`, `rim lighting`) are also offered.

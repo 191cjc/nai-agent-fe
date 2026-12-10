@@ -226,6 +226,11 @@ def test_four_view_correction_keeps_original_front_and_same_view_base_order(stat
     assert "last attached image is the selected base version to correct" in prompt
     assert "Refine the square badge outline" in prompt
     assert "Corrections must also preserve" in prompt
+    assert "shadowless neutral white studio lighting" in prompt
+    assert "Do not draw cast shadows" in prompt
+    assert "ground shadow" in prompt
+    assert "flat shadowless lighting" in prompt
+    assert "dramatic lighting, cast shadows" in prompt
 
 
 def test_four_view_advice_and_paired_runs_keep_four_frozen_references(state):
@@ -350,7 +355,7 @@ def test_schema16_upgrade_preserves_legacy_rows_rowids_dependencies_and_retries(
     database.migrate()
     assert database.check_ready()
     with database.connect() as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 30
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 31
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
         for table, expected in before.items():
             observed = [tuple(row) for row in connection.execute(f"SELECT rowid,* FROM {table}")]

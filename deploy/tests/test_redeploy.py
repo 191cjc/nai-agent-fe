@@ -230,6 +230,14 @@ class PrivacyAndFilesystemTests(SyntheticTest):
         self.assertEqual(redeploy.active_counts(path)["comfy_training_sets"], 1)
         with contextlib.closing(sqlite3.connect(path)) as connection:
             connection.execute("PRAGMA user_version=30")
+        # Schema 30 only extends style_experiment_runs lane check (no new busy-status table).
+        self.assertEqual(redeploy.active_counts(path)["comfy_training_sets"], 1)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA user_version=31")
+        # Schema 31 only adds nullable gemini_run_id on launches (no new busy-status table).
+        self.assertEqual(redeploy.active_counts(path)["comfy_training_sets"], 1)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA user_version=32")
         with self.assertRaisesRegex(redeploy.DeployError, "Unsupported live schema"):
             redeploy.active_counts(path)
 

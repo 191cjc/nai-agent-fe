@@ -412,9 +412,9 @@ def test_schema27_upgrade_preserves_rows_and_readiness_probes_new_tables(
     upgraded.migrate()
     upgraded.migrate()
     assert upgraded.check_ready()
-    assert SCHEMA_VERSION == 30
+    assert SCHEMA_VERSION == 31
     with upgraded.connect() as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 30
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 31
         assert [tuple(row) for row in connection.execute(
             "SELECT rowid, * FROM generation_jobs")] == before
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
@@ -674,7 +674,7 @@ def test_schema28_upgrade_backfills_applied_tags_and_keeps_rows(tmp_path: Path) 
     upgraded.migrate()
     assert upgraded.check_ready()
     with sqlite3.connect(upgraded.path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 30
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 31
         rows = connection.execute(
             "SELECT * FROM dataset_review_items ORDER BY item_no").fetchall()
         assert [row[:-1] for row in rows] == before

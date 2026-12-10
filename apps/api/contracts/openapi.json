@@ -10349,6 +10349,8 @@
             "default": "both",
             "enum": [
               "both",
+              "gpt_gemini",
+              "all",
               "gpt",
               "novelai",
               "gemini"
@@ -10361,6 +10363,16 @@
             "maxLength": 4000,
             "title": "Design Notes",
             "type": "string"
+          },
+          "gemini": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowProviderConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "gpt": {
             "anyOf": [
@@ -10572,6 +10584,27 @@
           "draft_version": {
             "title": "Draft Version",
             "type": "integer"
+          },
+          "gemini_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gemini_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gemini Run Id"
           },
           "gpt_run": {
             "anyOf": [

@@ -521,7 +521,7 @@ function checkedWorkflowDetail(value: WorkflowDetail, id?: string): WorkflowDeta
       return (draft.selected_views[view] == null || workflowUuid(draft.selected_views[view]))
         && (draft.corrections[view] === undefined || typeof draft.corrections[view] === 'string')
     }) || draft.view_mode !== undefined && !['three', 'four'].includes(draft.view_mode)
-    || draft.dataset_mode !== undefined && !['both', 'gpt', 'gemini', 'novelai'].includes(draft.dataset_mode)
+    || draft.dataset_mode !== undefined && !['both', 'gpt_gemini', 'all', 'gpt', 'gemini', 'novelai'].includes(draft.dataset_mode)
     || draft.preparation?.provider !== undefined && !['gpt', 'gemini'].includes(draft.preparation.provider)
     || draft.design_notes !== undefined && (typeof draft.design_notes !== 'string' || draft.design_notes.length > 4000)
     || typeof draft.traits !== 'string' || !Array.isArray(draft.translations) || !draft.preparation
@@ -550,12 +550,16 @@ function checkedWorkflowOperation<T extends WorkflowAdvice | WorkflowRevision | 
 
 function checkedWorkflowLaunch(value: WorkflowLaunch, workflowId: string, operationId?: string): WorkflowLaunch {
   checkedWorkflowOperation(value, workflowId, operationId)
+  const geminiId = value.gemini_run_id ?? null
+  const geminiRun = value.gemini_run ?? null
   if (!(value.gpt_run_id === null || workflowUuid(value.gpt_run_id))
+    || !(geminiId === null || workflowUuid(geminiId))
     || !(value.novelai_run_id === null || workflowUuid(value.novelai_run_id))
-    || value.gpt_run_id === null && value.novelai_run_id === null) {
+    || value.gpt_run_id === null && geminiId === null && value.novelai_run_id === null) {
     throw new ApiFailure(0, 'invalid_response', '训练集编号无效。')
   }
   if (value.gpt_run !== null && checkedRun(value.gpt_run).id !== value.gpt_run_id
+    || geminiRun !== null && checkedRun(geminiRun).id !== geminiId
     || value.novelai_run !== null && checkedRun(value.novelai_run).id !== value.novelai_run_id) {
     throw new ApiFailure(0, 'invalid_response', '训练集编号不匹配。')
   }

@@ -386,3 +386,27 @@ nonnull id means deleted, and original operation replay never creates replacemen
 Wrong: replay every claimed preparation/advice record after restart.
 Correct: resume only unclaimed pending work and preserve uncertain outcomes
 for explicit user-directed retry with a new identity.
+
+
+### Shadowless preparation lighting & dual/triple provider mixing (2026-12-10)
+
+- Preparation prompts (`gpt_images.preparation_prompt`) explicitly strip scene
+  lighting, cast shadows, rim light, glow effects and colored ambient tint from
+  source images while preserving linework, facial proportions, material
+  distinctions and true base (local) colours under flat, soft, shadowless
+  neutral white studio lighting with no ground shadow beneath the feet.
+  Corrections inherit the same flat shadowless lighting constraint.
+- `WorkflowDraft.dataset_mode` adds `gpt_gemini` (pool 1 on GPT, pool 2 on
+  Gemini, using `draft.gemini` when set else `draft.gpt` execution settings) and
+  `all` (triple mix: pool 1 on GPT, pool 3 `draft.gemini` on Gemini, pool 2 on
+  NovelAI, inserting three runs atomically in one transaction and requiring
+  three free queue slots). `draft.gemini` is omitted when null to preserve
+  legacy canonical bytes.
+- Migration 31 (`0031_workflow_gemini_branch.sql`) adds nullable
+  `gemini_run_id TEXT` to `character_workflow_launches`; `WorkflowLaunch`
+  exposes `gemini_run_id` / `gemini_run` (default null) and requires at least
+  one nonnull branch id across `gpt_run_id`, `gemini_run_id` and
+  `novelai_run_id`.
+- New NovelAI Precise workflow/standalone defaults set `precise_fidelity = 0.85`
+  so style pools are not over-locked to reference rendering; saved drafts stay
+  authoritative.

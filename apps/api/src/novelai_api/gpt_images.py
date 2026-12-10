@@ -72,6 +72,10 @@ def gpt_prompt(parameters: GenerationRequest) -> str:
     if style:
         lines.append(f"Art style: {style}")
     lines.append(
+        "Keep facial features, linework and outfit edges crisp and clear, with natural "
+        "lighting that fits the requested scene and art style."
+    )
+    lines.append(
         "Draw one character in one view only. No turnaround sheet, panels, text, watermark "
         "or signature."
     )
@@ -96,10 +100,12 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
     }[purpose.view]
     lines = [
         "Preserve the original art style and character design of the attached source images.",
-        "Keep the same facial features, hair, eyes, outfit, accessories, props and colours; "
-        "preserve the original rendering, linework and colouring technique.",
+        "Keep the same facial features, hair, eyes, outfit, accessories, props and true base "
+        "(local) colours; preserve the original linework, facial proportions and material "
+        "distinctions, while stripping away the source images' scene lighting and heavy shading.",
         "Use the references for character identity, design and art style only. "
-        "Do not copy their pose, gesture, expression, gaze, camera angle or composition.",
+        "Do not copy their pose, gesture, expression, gaze, camera angle, composition, "
+        "dramatic lighting, cast shadows, rim light, glow effects or colored ambient tint.",
         "Left and right always mean the character's anatomical left and right, not the "
         "viewer's. Keep each asymmetric feature attached to the same anatomical side and "
         "body part when rotating the view. Never mirror, swap sides, duplicate or relocate "
@@ -122,8 +128,15 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
         "Use an eye-level orthographic camera, with no three-quarter view, perspective "
         "distortion, body twist or action pose.",
         "Keep the character centred with consistent anatomical proportions. Fit the entire "
-        "head, feet and extended hands inside the frame with clear margins; do not crop them. "
-        "Use a simple plain background and even lighting.",
+        "head, feet and extended hands inside the frame with clear margins; do not crop them.",
+        "Use flat, soft, shadowless neutral white studio lighting (character-sheet lighting) "
+        "so every base colour and outfit detail reads cleanly with no dark shaded patches. "
+        "Do not draw cast shadows on the face, hair, skin or clothing, and do not draw harsh "
+        "shading, high-contrast chiaroscuro, rim light, colored lighting or a ground shadow "
+        "beneath the feet. Keep shading extremely subtle and low-contrast — only the minimum "
+        "needed to read form and material — so shadows cannot be mistaken for markings, "
+        "patterns or extra colours. Use a uniform solid plain neutral background (pure white "
+        "or very light neutral gray) with no gradients or vignette.",
         "Keep worn accessories. If a handheld prop would change the T-pose or hide the body, "
         "place it beside the character instead of reproducing the reference action.",
         "No turnaround sheet, multiple panels, text, watermark, signature or extra characters.",
@@ -147,13 +160,15 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
                      "the preceding images are the original character/style references "
                      "and the confirmed front view when provided above. "
                      "Correct any pose or view errors in the base to match the required "
-                     "standing T-pose and exact view above.")
+                     "standing T-pose and exact view above, and remove any strong shadows, "
+                     "cast shadows, colored lighting or ground shadow present in the base.")
     if purpose.instruction.strip():
         lines.append(f"Requested correction: {purpose.instruction.strip()}")
         lines.append("Apply requested appearance corrections while preserving the required "
                      "standing T-pose, exact view and full-body framing above.")
         lines.append("Corrections must also preserve the shared anatomical attachment sides, "
-                     "occlusion rules and confirmed garment construction above.")
+                     "occlusion rules, confirmed garment construction and flat shadowless "
+                     "lighting above.")
     return "\n".join(lines)
 
 
