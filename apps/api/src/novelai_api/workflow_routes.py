@@ -21,6 +21,8 @@ from .character_workflows import (
     WorkflowPage,
     WorkflowPreparation,
     WorkflowRevision,
+    WorkflowRevisionImport,
+    WorkflowRevisionTransform,
     WorkflowSave,
     WorkflowService,
     WorkflowStore,
@@ -119,6 +121,19 @@ def register_workflow_routes(
     ):
         return store.revisions(user.id, str(workflow_id), limit=limit, offset=offset, view=view)
 
+    @app.post(
+        "/api/character-workflows/{workflow_id}/revisions/import-reference",
+        status_code=201,
+        response_model=WorkflowRevision,
+        responses=write_errors,
+    )
+    def workflow_revision_import(
+        workflow_id: UUID,
+        payload: WorkflowRevisionImport,
+        user: Annotated[object, Depends(require_user)],
+    ):
+        return store.import_reference_revision(user.id, str(workflow_id), payload)
+
     @app.get(
         "/api/character-workflows/{workflow_id}/revisions/{revision_id}",
         response_model=WorkflowRevision,
@@ -128,6 +143,20 @@ def register_workflow_routes(
         workflow_id: UUID, revision_id: UUID, user: Annotated[object, Depends(require_user)]
     ):
         return store.revision_get(user.id, str(workflow_id), str(revision_id))
+
+    @app.post(
+        "/api/character-workflows/{workflow_id}/revisions/{revision_id}/transform",
+        status_code=201,
+        response_model=WorkflowRevision,
+        responses=write_errors,
+    )
+    def workflow_revision_transform(
+        workflow_id: UUID,
+        revision_id: UUID,
+        payload: WorkflowRevisionTransform,
+        user: Annotated[object, Depends(require_user)],
+    ):
+        return store.transform_revision(user.id, str(workflow_id), str(revision_id), payload)
 
     @app.post(
         "/api/character-workflows/{workflow_id}/advice",

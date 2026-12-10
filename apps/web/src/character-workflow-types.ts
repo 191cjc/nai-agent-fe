@@ -82,6 +82,8 @@ export interface WorkflowPreparation extends WorkflowOperation {
   views: WorkflowView[]; base_revision_id?: string | null; instruction?: string
 }
 export interface WorkflowPreparationResult { operation_id: string; revisions: WorkflowRevision[] }
+export interface WorkflowRevisionTransform { operation_id: string; action: 'mirror' | 'copy'; target_view?: WorkflowView | null }
+export interface WorkflowRevisionImport { operation_id: string; view: WorkflowView; reference_id: string }
 export function workflowActive(status: WorkflowStatus): boolean { return status === 'queued' || status === 'claimed' }
 
 export function workflowViews(draft: Pick<WorkflowDraft, 'view_mode'>): readonly WorkflowView[] {

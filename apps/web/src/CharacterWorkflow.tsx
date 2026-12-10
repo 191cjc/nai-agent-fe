@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
-import { Check, Layers, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react'
-import { MAX_EXPERIMENT_NAME, type Capabilities, type ExperimentRunState, type GenerationRequest } from './api'
+import { BookmarkPlus, Check, Copy, Download, FlipHorizontal2, ImagePlus, Layers, LayoutGrid, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react'
+import { MAX_EXPERIMENT_NAME, type Capabilities, type ExperimentRunState, type GenerationRequest, type ReferenceImage } from './api'
 import type { AppStore } from './store'
 import { PRECISE_MODELS } from './store'
 import { ReferencePicker } from './CharacterDataset'
@@ -189,33 +189,166 @@ function reselectSlot(config: WorkflowProviderConfig, branch: DatasetSlot, categ
   return { ...config, editor_entries, items }
 }
 
+const ViewsCompareDialog = observer(({ app, entries, onClose }: {
+  app: AppStore; entries: { view: WorkflowView; id: string }[]; onClose: () => void
+}) => {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const closeRef = useRef(onClose)
+  const [urls, setUrls] = useState<Record<string, string>>({})
+  const [error, setError] = useState('')
+  const entriesKey = entries.map(entry => `${entry.view}:${entry.id}`).join(',')
+  useEffect(() => { closeRef.current = onClose }, [onClose])
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const dialog = dialogRef.current
+    dialog?.showModal()
+    return () => { dialog?.close(); if (opener?.isConnected) opener.focus({ preventScroll: true }) }
+  }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    const created: string[] = []
+    setError('')
+    void Promise.all(entries.map(async entry => {
+      const blob = await app.api.referenceImage(entry.id, controller.signal, 'workflow')
+      if (controller.signal.aborted) return null
+      const url = URL.createObjectURL(blob)
+      created.push(url)
+      return [entry.id, url] as const
+    })).then(results => {
+      if (controller.signal.aborted) return
+      const next: Record<string, string> = {}
+      for (const pair of results) { if (pair) next[pair[0]] = pair[1] }
+      setUrls(next)
+    }).catch(() => { if (!controller.signal.aborted) setError('部分原图加载失败，请稍后重试。') })
+    return () => { controller.abort(); created.forEach(url => URL.revokeObjectURL(url)) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [app.api, entriesKey])
+  return createPortal(<dialog ref={dialogRef} className="snapshot-dialog workflow-compare-dialog" aria-label="多视图并排对照"
+    onCancel={event => { if (event.target === event.currentTarget) { event.preventDefault(); closeRef.current() } }}
+    onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
+    onClick={event => { if (event.target === event.currentTarget) closeRef.current() }}>
+    <div className="snapshot-dialog-content">
+      <header className="snapshot-dialog-header"><h2>已确认视图并排对照</h2>
+        <button className="icon-button" type="button" aria-label="关闭对照" onClick={onClose}><X size={18} aria-hidden="true" /></button></header>
+      <div className="workflow-compare-body">
+        {error && <p className="alert" role="alert">{error}</p>}
+        <div className="workflow-compare-grid">{entries.map(entry => <figure key={entry.view}>
+          <figcaption>{VIEW_LABELS[entry.view]}</figcaption>
+          {urls[entry.id] ? <img src={urls[entry.id]} alt={`已确认${VIEW_LABELS[entry.view]}`} /> : <span className="subtle">正在加载原图…</span>}
+        </figure>)}</div>
+      </div>
+    </div>
+  </dialog>, document.body)
+})
+
 const SelectedViews = observer(({ app }: { app: AppStore }) => {
   const store = app.characterWorkflows
-  return <div className="workflow-selected" aria-label={`已确认的${store.viewLabel}`}>
-    {store.views.map(view => {
-      const id = store.draft?.selected_views[view]
-      const issue = id ? store.viewIssue(view) : ''
-      return <div key={view}><strong>{VIEW_LABELS[view]}</strong>{id
-        ? <ReferenceThumb key={id} api={app.api} id={id} origin="workflow" label={`已确认${VIEW_LABELS[view]}`} />
-        : <span className="subtle">尚未确认</span>}{issue && <p className="alert">{issue}</p>}</div>
-    })}
+  const [comparing, setComparing] = useState(false)
+  const confirmed = store.views.flatMap(view => {
+    const id = store.draft?.selected_views[view]
+    return id ? [{ view, id }] : []
+  })
+  return <div className="workflow-selected-wrap">
+    <div className="workflow-selected" aria-label={`已确认的${store.viewLabel}`}>
+      {store.views.map(view => {
+        const id = store.draft?.selected_views[view]
+        const issue = id ? store.viewIssue(view) : ''
+        return <div key={view}><strong>{VIEW_LABELS[view]}</strong>{id
+          ? <ReferenceThumb key={id} api={app.api} id={id} origin="workflow" label={`已确认${VIEW_LABELS[view]}`} />
+          : <span className="subtle">尚未确认</span>}{issue && <p className="alert">{issue}</p>}</div>
+      })}
+    </div>
+    {confirmed.length >= 2 && <button className="text-action" type="button" onClick={() => setComparing(true)}>
+      <LayoutGrid size={14} aria-hidden="true" /> 并排大图对照已确认视图（{confirmed.length} 张）</button>}
+    {comparing && confirmed.length >= 2 && <ViewsCompareDialog app={app} entries={confirmed} onClose={() => setComparing(false)} />}
   </div>
+})
+
+const ImportReferencePicker = observer(({ app, view }: { app: AppStore; view: WorkflowView }) => {
+  const store = app.characterWorkflows
+  const [open, setOpen] = useState(false)
+  const [items, setItems] = useState<ReferenceImage[] | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [notice, setNotice] = useState('')
+  function load() {
+    setLoading(true); setNotice('')
+    void app.api.referenceImages().then(page => setItems(page.items)).catch(() => setNotice('无法读取参考图库。')).finally(() => setLoading(false))
+  }
+  useEffect(() => { if (open && items === null && !loading) load() }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
+  async function pick(referenceId: string) {
+    setNotice('')
+    const created = await store.importReference(view, referenceId)
+    if (created) setNotice('已导入为新版本，请在下方版本记录中确认使用。')
+  }
+  return <details className="workflow-versions" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><ImagePlus size={13} aria-hidden="true" /> 从参考图库导入此视图（免费）</summary>
+    {loading && <p className="subtle">正在读取参考图库…</p>}
+    {notice && <p className="experiment-note">{notice}</p>}
+    {items && !items.length && <p className="subtle">参考图库暂无图片，可先在上方上传。</p>}
+    {items && items.length > 0 && <>
+      <div className="workflow-import-grid">{items.map(ref => <div key={ref.id} className="workflow-import-item">
+        <ReferenceThumb api={app.api} id={ref.id} label={`参考图 ${ref.width}×${ref.height}`} />
+        <button type="button" className="text-action" disabled={store.actionLocked} onClick={() => void pick(ref.id)}>导入</button>
+      </div>)}</div>
+      <button type="button" className="text-action" disabled={loading} onClick={load}><RefreshCw size={12} aria-hidden="true" /> 刷新参考图库</button>
+    </>}
+  </details>
 })
 
 const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; view: WorkflowView; historical?: boolean }) => {
   const store = app.characterWorkflows
   const draft = store.draft!
   const selected = draft.selected_views[view]
+  const [notice, setNotice] = useState('')
   const revisions = [...store.revisions, ...(store.detail?.selected_revisions ?? []), ...(store.detail?.active_revisions ?? [])]
     .filter((item, index, all) => item.view === view && all.findIndex(other => other.id === item.id) === index)
     .sort((a, b) => b.created_at - a.created_at || b.id.localeCompare(a.id))
   const active = revisions.some(item => workflowActive(item.status))
   const preparationIssue = historical ? '' : store.preparationIssue([view])
   const selectedIssue = selected ? store.viewIssue(view) : ''
+  const oppositeView: WorkflowView | null = !historical && draft.view_mode === 'four'
+    ? (view === 'left' ? 'right' : view === 'right' ? 'left' : null)
+    : null
+  async function mirrorOrCopy(revisionId: string, action: 'mirror' | 'copy', target?: WorkflowView) {
+    setNotice('')
+    const created = await store.transformRevision(revisionId, action, target)
+    if (created) {
+      setNotice(target && target !== view
+        ? `已${action === 'mirror' ? '左右镜像并' : '直接'}生成到「${VIEW_LABELS[target]}」版本记录。`
+        : '已生成左右镜像版本，请检查后点「确认使用此版本」。')
+    }
+  }
+  async function downloadPng(revisionId: string) {
+    setNotice('')
+    try {
+      const blob = await app.api.referenceImage(revisionId, undefined, 'workflow')
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${(store.detail?.name || 'character').replace(/[^\w\u4e00-\u9fa5-]+/g, '_')}-${view}-${revisionId.slice(0, 8)}.png`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch { setNotice('下载原图失败，请重试。') }
+  }
+  async function saveToLibrary(jobId: string) {
+    setNotice('')
+    try {
+      await app.api.referenceFromResult(jobId, 0)
+      setNotice('已存入通用参考图库。')
+    } catch { setNotice('存入参考图库失败（可能已存在或尺寸超出参考库上限）。') }
+  }
   return <section className="workflow-view-card" aria-label={`${VIEW_LABELS[view]}版本`}>
     <header><h3>{VIEW_LABELS[view]}</h3><span>{selected ? '已确认一个版本' : '尚未确认'}</span></header>
-    {selected && <ReferenceThumb key={selected} api={app.api} id={selected} origin="workflow" label={`已确认${VIEW_LABELS[view]}`} />}
+    {selected && <>
+      <ReferenceThumb key={selected} api={app.api} id={selected} origin="workflow" label={`已确认${VIEW_LABELS[view]}`} />
+      {!historical && <div className="workflow-rev-actions">
+        <button type="button" className="text-action" disabled={store.actionLocked} onClick={() => void mirrorOrCopy(selected, 'mirror')}><FlipHorizontal2 size={13} aria-hidden="true" /> 左右镜像</button>
+        {oppositeView && <button type="button" className="text-action" disabled={store.actionLocked} onClick={() => void mirrorOrCopy(selected, 'mirror', oppositeView)}><FlipHorizontal2 size={13} aria-hidden="true" /> 镜像到{VIEW_LABELS[oppositeView]}</button>}
+        <button type="button" className="text-action" onClick={() => void downloadPng(selected)}><Download size={13} aria-hidden="true" /> 下载</button>
+      </div>}
+    </>}
     {selectedIssue && <p className="alert">{selectedIssue}</p>}
+    {notice && <p className="experiment-note" role="status">{notice}</p>}
     {historical ? <p className="prompt-hint">升级前的侧面版本仍保存在这里，不参与当前四视图。</p> : <>
     <label className="field"><span>调整说明（只影响此视图）</span><textarea value={draft.corrections[view] ?? ''} rows={3} maxLength={2000}
       placeholder="例如：去掉武器，调整发型、配色或衣服细节"
@@ -227,19 +360,32 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
         onClick={() => { if (selected) void store.prepare([view], selected) }}>基于确认版本回改（付费）</button>
     </div>
     {preparationIssue && <p className="prompt-hint">{preparationIssue}</p>}
+    <ImportReferencePicker app={app} view={view} />
     </>}
     {active && <p className="subtle" role="status">此视图正在排队或执行，可继续编辑其他步骤。</p>}
     <details className="workflow-versions" open={!selected}><summary>版本记录（{revisions.length}）</summary>
-      {!revisions.length && <p className="subtle">生成结果会保存在这里，请手动确认一个版本。</p>}
+      {!revisions.length && <p className="subtle">生成或导入的结果会保存在这里，请手动确认一个版本。</p>}
       {revisions.map(item => <article key={item.id} className={selected === item.id ? 'workflow-revision selected' : 'workflow-revision'}>
         {item.status === 'succeeded' && <ReferenceThumb api={app.api} id={item.id} origin="workflow" label={`${VIEW_LABELS[view]}候选 ${time(item.created_at)}`} />}
-        <div><span className="subtle">{time(item.created_at)} · {STATUS[item.status]}{item.parent_revision_id ? ' · 回改' : ''}</span>
+        <div><span className="subtle">{time(item.created_at)} · {STATUS[item.status]}{item.parent_revision_id ? ' · 派生' : ''}</span>
           {item.instruction && <p>{item.instruction}</p>}
           {item.status === 'succeeded' && store.viewIssue(view, item) && <p className="prompt-hint">{store.viewIssue(view, item)}</p>}
           {item.error_code && <p className="alert">{item.error_code === 'outcome_unknown' ? '上次执行结果未知；需要新的明确操作才会重试。' : '本次未生成成功，可明确重新生成。'}</p>}
-          {!historical && item.status === 'succeeded' && <button type="button" className="text-action" disabled={store.acting || selected === item.id || Boolean(store.viewIssue(view, item))}
-            onClick={() => store.update(current => ({ ...current, selected_views: { ...current.selected_views, [view]: item.id } }))}>
-            <Check size={14} aria-hidden="true" /> {selected === item.id ? '已确认使用' : '确认使用此版本'}</button>}</div>
+          {item.status === 'succeeded' && <div className="workflow-rev-actions">
+            {!historical && <button type="button" className="text-action" disabled={store.acting || selected === item.id || Boolean(store.viewIssue(view, item))}
+              onClick={() => store.update(current => ({ ...current, selected_views: { ...current.selected_views, [view]: item.id } }))}>
+              <Check size={13} aria-hidden="true" /> {selected === item.id ? '已确认使用' : '确认使用此版本'}</button>}
+            {!historical && <button type="button" className="text-action" disabled={store.actionLocked} onClick={() => void mirrorOrCopy(item.id, 'mirror')}>
+              <FlipHorizontal2 size={13} aria-hidden="true" /> 左右镜像</button>}
+            {oppositeView && <button type="button" className="text-action" disabled={store.actionLocked} onClick={() => void mirrorOrCopy(item.id, 'mirror', oppositeView)}>
+              <FlipHorizontal2 size={13} aria-hidden="true" /> 镜像到{VIEW_LABELS[oppositeView]}</button>}
+            {oppositeView && <button type="button" className="text-action" disabled={store.actionLocked} onClick={() => void mirrorOrCopy(item.id, 'copy', oppositeView)}>
+              <Copy size={13} aria-hidden="true" /> 复制到{VIEW_LABELS[oppositeView]}</button>}
+            <button type="button" className="text-action" onClick={() => void downloadPng(item.id)}>
+              <Download size={13} aria-hidden="true" /> 下载</button>
+            {item.job_id && <button type="button" className="text-action" onClick={() => void saveToLibrary(item.job_id!)}>
+              <BookmarkPlus size={13} aria-hidden="true" /> 存入参考库</button>}
+          </div>}</div>
       </article>)}
     </details>
   </section>
@@ -299,6 +445,7 @@ const PreparationStep = observer(({ app }: { app: AppStore }) => {
     </> : <button className="primary" type="button" disabled={disabled}
       onClick={() => void store.prepare([...store.views])}><Sparkles size={15} aria-hidden="true" /> 生成三张独立视图（3 次付费请求）</button>}
     {store.capabilities && !available && <p className="alert">{EXTERNAL_IMAGE[provider].label} 生图尚未配置。</p>}
+    <SelectedViews app={app} />
     <div className="workflow-views">{store.views.map(view => <ViewCard key={view} app={app} view={view} />)}</div>
     {four && <details className="workflow-versions"><summary>升级前的侧面历史</summary><ViewCard app={app} view="side" historical /></details>}
     {store.revisionsNext !== null && <button className="text-action" type="button" disabled={store.moreLoading} onClick={() => void store.loadMore('revisions')}>加载更早的视图版本</button>}

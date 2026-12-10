@@ -2,12 +2,14 @@
 
 import asyncio
 import hashlib
+import io
 import json
 import re
 import time
 from typing import Literal, Self
 from uuid import UUID, uuid4
 
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .advice import (
@@ -24,8 +26,10 @@ from .generations import (
     EXTERNAL_IMAGE_LABELS,
     EXTERNAL_IMAGE_SAMPLERS,
     EXTERNAL_IMAGE_SIZES,
+    MAX_IMAGE_BYTES,
     DatasetDraw,
     DatasetItem,
+    GeneratedImage,
     GenerationManager,
     GenerationNotConfigured,
     GenerationRequest,
@@ -44,6 +48,10 @@ OperationStatus = Literal["queued", "claimed", "succeeded", "failed"]
 VIEWS = ("front", "left", "back", "right", "side")
 LEGACY_VIEWS = ("front", "side", "back")
 FOUR_VIEWS = ("front", "left", "back", "right")
+VIEW_LABELS_ZH = {
+    "front": "正面", "left": "角色左侧", "back": "背面", "right": "角色右侧", "side": "原侧面",
+}
+LOCAL_IMAGE_MAX_SIDE = 4096
 
 
 def canonical(value) -> str:
@@ -239,6 +247,44 @@ class WorkflowPreparation(WorkflowOperation):
         if len(self.views) != 1 and (self.base_revision_id or self.instruction):
             raise ValueError("Corrections require one view")
         return self
+
+
+class WorkflowRevisionTransform(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation_id: UUID
+    action: Literal["mirror", "copy"]
+    target_view: View | None = None
+
+
+class WorkflowRevisionImport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation_id: UUID
+    view: View
+    reference_id: UUID
+
+
+def _render_local_png(data: bytes, *, mirror: bool = False) -> tuple[bytes, int, int]:
+    """Decode image bytes, apply EXIF orientation and optional horizontal flip, re-encode PNG."""
+    try:
+        with Image.open(io.BytesIO(data)) as source:
+            if max(source.size) > LOCAL_IMAGE_MAX_SIDE:
+                fail(422, "invalid_image", "Image dimensions exceed supported bounds")
+            image = ImageOps.exif_transpose(source)
+            if mirror:
+                image = ImageOps.mirror(image)
+            if image.mode not in ("RGB", "RGBA"):
+                image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+            width, height = image.size
+            output = io.BytesIO()
+            image.save(output, format="PNG", optimize=False, compress_level=6)
+    except WorkflowFailure:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        fail(422, "invalid_image", "Image could not be decoded")
+    encoded = output.getvalue()
+    if len(encoded) > MAX_IMAGE_BYTES:
+        fail(422, "invalid_image", "Transformed image exceeds size limit")
+    return encoded, width, height
 
 
 class WorkflowRevision(BaseModel):
@@ -771,6 +817,225 @@ class WorkflowStore:
                     )
                 )
             return PreparationAccepted(operation_id=str(payload.operation_id), revisions=revisions)
+
+    def _resolve_four_mode_anchor(
+        self, connection, user_id: str, workflow_id: str, draft: WorkflowDraft,
+        target_view: str, fallback_front: ReferenceImageUse | None, fallback_notes: str,
+    ) -> tuple[ReferenceImageUse | None, str]:
+        if draft.view_mode != "four" or target_view == "front":
+            return None, draft.design_notes or fallback_notes
+        if draft.selected_views.front is not None:
+            front_row = connection.execute(
+                "SELECT id,sha256 FROM character_workflow_revisions WHERE user_id = ? "
+                "AND workflow_id = ? AND id = ? AND view = 'front' AND status = 'succeeded'",
+                (user_id, workflow_id, str(draft.selected_views.front)),
+            ).fetchone()
+            if front_row is not None:
+                front = ReferenceImageUse(**dict(front_row), origin="workflow")
+                if self.resolver.read(user_id, front) is not None:
+                    return front, draft.design_notes
+        return fallback_front, fallback_notes
+
+    def _create_local_revision(
+        self, user_id: str, workflow_id: str, *, operation_id: UUID, request_payload,
+        target_view: View, png_bytes: bytes, width: int, height: int,
+        sources: list[ReferenceImageUse], front: ReferenceImageUse | None,
+        design_notes: str, parent_revision_id: str | None, instruction: str,
+        local_model: str,
+    ) -> WorkflowRevision:
+        revision_id = str(uuid4())
+        digest = hashlib.sha256(png_bytes).hexdigest()
+        canvas_w, canvas_h = WORKFLOW_CANVASES["gpt"][orientation(width, height)]
+        purpose = {
+            "workflow_id": workflow_id,
+            "revision_id": revision_id,
+            "view": target_view,
+            "source_references": [r.model_dump(mode="json") for r in sources],
+            "base_reference": None,
+            "instruction": instruction,
+            "quality": "high",
+            **({"front_reference": front.model_dump(mode="json")} if front else {}),
+            **({"design_notes": design_notes} if design_notes else {}),
+        }
+        parameters = GenerationRequest(
+            positive_prompt=f"Character reference {local_model}",
+            model=local_model,
+            width=canvas_w,
+            height=canvas_h,
+            steps=1,
+            cfg_scale=0,
+            sampler=EXTERNAL_IMAGE_SAMPLERS["gpt"],
+            seed=1,
+            sample_count=1,
+            quality=False,
+            preparation=purpose,
+        )
+        now = int(time.time())
+        stored_job_id: str | None = None
+        try:
+            with self.database.connect(write=True) as connection:
+                self.own(connection, user_id, workflow_id)
+                existing = connection.execute(
+                    "SELECT * FROM character_workflow_revisions WHERE user_id = ? "
+                    "AND workflow_id = ? AND operation_id = ? AND view = ?",
+                    (user_id, workflow_id, str(operation_id), target_view),
+                ).fetchone()
+                if existing:
+                    if existing["request_json"] != canonical(request_payload):
+                        fail(409, "workflow_operation_conflict", "Operation identity already used")
+                    return self.revision(existing)
+                job_id = JobStore.create_in_transaction(connection, user_id, parameters)
+                if not self.manager.cache.put(
+                    job_id, user_id, [GeneratedImage(data=png_bytes, mime_type="image/png")],
+                ):
+                    fail(503, "result_storage_unavailable", "Image storage is unavailable")
+                stored_job_id = job_id
+                connection.execute(
+                    "UPDATE generation_jobs SET status = 'succeeded', image_count = 1, "
+                    "updated_at = ? WHERE id = ?",
+                    (now, job_id),
+                )
+                self._dependencies(
+                    connection, user_id, workflow_id,
+                    sources + ([front] if front else []),
+                )
+                connection.execute(
+                    "INSERT INTO character_workflow_revisions (user_id,workflow_id,id,"
+                    "operation_id,request_json,input_json,view,parent_revision_id,status,"
+                    "job_id,sha256,error_code,created_at,updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,'succeeded',?,?,NULL,?,?)",
+                    (
+                        user_id,
+                        workflow_id,
+                        revision_id,
+                        str(operation_id),
+                        canonical(request_payload),
+                        canonical({**purpose, "parameters": parameters.model_dump(mode="json")}),
+                        target_view,
+                        parent_revision_id,
+                        job_id,
+                        digest,
+                        now,
+                        now,
+                    ),
+                )
+                row = connection.execute(
+                    "SELECT * FROM character_workflow_revisions WHERE user_id = ? AND id = ?",
+                    (user_id, revision_id),
+                ).fetchone()
+                return self.revision(row)
+        except BaseException:
+            if stored_job_id is not None:
+                self.manager.cache.discard(stored_job_id)
+            raise
+
+    def transform_revision(
+        self, user_id: str, workflow_id: str, revision_id: str,
+        payload: WorkflowRevisionTransform,
+    ) -> WorkflowRevision:
+        with self.database.connect() as connection:
+            wf_row = self.own(connection, user_id, workflow_id)
+            draft = WorkflowDraft.model_validate_json(wf_row["draft_json"])
+            source_row = connection.execute(
+                "SELECT * FROM character_workflow_revisions WHERE user_id = ? "
+                "AND workflow_id = ? AND id = ?",
+                (user_id, workflow_id, revision_id),
+            ).fetchone()
+            if source_row is None:
+                fail(404, "not_found", "Revision not found")
+            source_view: View = source_row["view"]
+            target_view: View = payload.target_view or source_view
+            existing = connection.execute(
+                "SELECT * FROM character_workflow_revisions WHERE user_id = ? "
+                "AND workflow_id = ? AND operation_id = ? AND view = ?",
+                (user_id, workflow_id, str(payload.operation_id), target_view),
+            ).fetchone()
+            if existing:
+                if existing["request_json"] != canonical(payload):
+                    fail(409, "workflow_operation_conflict", "Operation identity already used")
+                return self.revision(existing)
+            if target_view not in draft.required_views:
+                fail(422, "workflow_view_invalid", "Target view does not belong to this mode")
+            if payload.action == "copy" and target_view == source_view:
+                fail(422, "workflow_view_invalid", "Copy requires a different target view")
+            if source_row["status"] != "succeeded" or not source_row["sha256"]:
+                fail(422, "workflow_view_invalid", "Only succeeded revisions can be transformed")
+            source_info = self.revision(source_row)
+            front, notes = self._resolve_four_mode_anchor(
+                connection, user_id, workflow_id, draft, target_view,
+                source_info.front_reference, source_info.design_notes,
+            )
+        raw = self.resolver.read(
+            user_id,
+            ReferenceImageUse(id=revision_id, sha256=source_row["sha256"], origin="workflow"),
+        )
+        if raw is None:
+            fail(422, "reference_not_found", "Source revision image is unavailable")
+        png_bytes, width, height = _render_local_png(raw, mirror=(payload.action == "mirror"))
+        if payload.action == "mirror":
+            instruction = (
+                "本地左右镜像"
+                if target_view == source_view
+                else f"由{VIEW_LABELS_ZH[source_view]}左右镜像生成"
+            )
+        else:
+            instruction = f"由{VIEW_LABELS_ZH[source_view]}直接复制"
+        return self._create_local_revision(
+            user_id, workflow_id,
+            operation_id=payload.operation_id,
+            request_payload=payload,
+            target_view=target_view,
+            png_bytes=png_bytes,
+            width=width,
+            height=height,
+            sources=source_info.source_references,
+            front=front,
+            design_notes=notes,
+            parent_revision_id=revision_id,
+            instruction=instruction,
+            local_model=f"local-{payload.action}",
+        )
+
+    def import_reference_revision(
+        self, user_id: str, workflow_id: str, payload: WorkflowRevisionImport,
+    ) -> WorkflowRevision:
+        with self.database.connect() as connection:
+            wf_row = self.own(connection, user_id, workflow_id)
+            draft = WorkflowDraft.model_validate_json(wf_row["draft_json"])
+            existing = connection.execute(
+                "SELECT * FROM character_workflow_revisions WHERE user_id = ? "
+                "AND workflow_id = ? AND operation_id = ? AND view = ?",
+                (user_id, workflow_id, str(payload.operation_id), payload.view),
+            ).fetchone()
+            if existing:
+                if existing["request_json"] != canonical(payload):
+                    fail(409, "workflow_operation_conflict", "Operation identity already used")
+                return self.revision(existing)
+            if payload.view not in draft.required_views:
+                fail(422, "workflow_view_invalid", "View does not belong to this workflow mode")
+            front, notes = self._resolve_four_mode_anchor(
+                connection, user_id, workflow_id, draft, payload.view, None, draft.design_notes,
+            )
+        loaded = self.resolver.library.read(user_id, str(payload.reference_id))
+        if loaded is None:
+            fail(404, "reference_not_found", "Reference image not found")
+        ref_meta, raw = loaded
+        png_bytes, width, height = _render_local_png(raw, mirror=False)
+        return self._create_local_revision(
+            user_id, workflow_id,
+            operation_id=payload.operation_id,
+            request_payload=payload,
+            target_view=payload.view,
+            png_bytes=png_bytes,
+            width=width,
+            height=height,
+            sources=[ReferenceImageUse(id=ref_meta.id, sha256=ref_meta.sha256)],
+            front=front,
+            design_notes=notes,
+            parent_revision_id=None,
+            instruction="从参考图库导入",
+            local_model="local-import",
+        )
 
     @staticmethod
     def advice_item(row):

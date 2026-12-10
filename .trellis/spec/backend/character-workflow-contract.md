@@ -412,3 +412,20 @@ for explicit user-directed retry with a new identity.
   authoritative.
 - Gemini view preparation (`gemini_images.gemini_preparation_parts`) uses interleaved role-labeled image parts, front-loads and recency-checks the user's revision instruction and confirmed design notes (explicitly overriding conflicting reference details), and sets `thinkingConfig.thinkingLevel = HIGH` with `responseModalities = [TEXT, IMAGE]` on `gemini-3.1-flash-image*`.
 - View preparation no longer asks GPT or Gemini to preserve the source images' rendering/art style: both `gpt_images.preparation_prompt` and `gemini_images.gemini_preparation_parts` standardize views to a clean, flat-color, completely unshaded anime character design sheet on a solid pure-white background (zero shading/shadows/ambient occlusion), taking only character identity, proportions, outfit/hair design and true base local colours from references.
+
+### Local view transform, reference import and side-by-side compare (2026-12-10)
+
+- `POST /api/character-workflows/{id}/revisions/{revision_id}/transform`
+  (`{operation_id, action: 'mirror'|'copy', target_view?}`) creates a zero-cost
+  local immutable `WorkflowRevision` (HTTP 201) without any paid provider call:
+  `mirror` horizontally flips the PNG (`ImageOps.mirror`), `copy` copies bytes
+  to a different target view (`left` ↔ `right`). Non-front targets in four-view
+  mode bind to the current confirmed front and `design_notes` so the result can
+  be selected immediately. Never auto-selects; idempotent per `operation_id`.
+- `POST /api/character-workflows/{id}/revisions/import-reference`
+  (`{operation_id, view, reference_id}`) imports an owner reference-library
+  image as a local PNG `WorkflowRevision` (HTTP 201), enabling manual external
+  retouching or existing clean sheets without paid regeneration.
+- Browser UI adds one-click horizontal mirror, left↔right mirror/copy, PNG
+  download, save-to-reference-library, import-from-reference-library and a
+  side-by-side full-image comparison dialog for confirmed views.

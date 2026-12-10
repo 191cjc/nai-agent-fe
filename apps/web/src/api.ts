@@ -2,7 +2,7 @@ import { xhrUpload } from './upload-xhr'
 import { isRecipeSnapshotList } from './recipe-snapshots'
 import { isSnapshot, isSnapshotPage, validRequestSections, type PromptSections, type PromptSnapshot, type PromptSnapshotCreate, type PromptSnapshotPage } from './prompt-sections'
 import type { DatasetDraw, DatasetRecipeSnapshot, RecipeReference, Recipe, RecipeSummary, SampleResult, StoredRecipe, StyleEdits } from './recipe'
-import { workflowDraftPayload, type WorkflowAdvice, type WorkflowDetail, type WorkflowDraft, type WorkflowLaunch, type WorkflowOperation, type WorkflowPage, type WorkflowPreparation, type WorkflowPreparationResult, type WorkflowRevision, type WorkflowSave, type WorkflowSummary, type WorkflowView, type SimilarWorkflow } from './character-workflow-types'
+import { workflowDraftPayload, type WorkflowAdvice, type WorkflowDetail, type WorkflowDraft, type WorkflowLaunch, type WorkflowOperation, type WorkflowPage, type WorkflowPreparation, type WorkflowPreparationResult, type WorkflowRevision, type WorkflowRevisionImport, type WorkflowRevisionTransform, type WorkflowSave, type WorkflowSummary, type WorkflowView, type SimilarWorkflow } from './character-workflow-types'
 export type { PromptSections, PromptSnapshot, PromptSnapshotCreate, PromptSnapshotEntry, PromptSnapshotSummary, PromptSnapshotPage } from './prompt-sections'
 
 export interface UserInfo {
@@ -1077,6 +1077,20 @@ export class WorkspaceApi {
 
   async workflowRevision(id: string, revisionId: string, signal?: AbortSignal): Promise<WorkflowRevision> {
     return checkedWorkflowOperation(await this.request<WorkflowRevision>(`/api/character-workflows/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revisionId)}`, { signal }), id, revisionId)
+  }
+
+  async transformWorkflowRevision(id: string, revisionId: string, value: WorkflowRevisionTransform, signal?: AbortSignal): Promise<WorkflowRevision> {
+    return checkedWorkflowOperation(await this.request<WorkflowRevision>(
+      `/api/character-workflows/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revisionId)}/transform`,
+      { method: 'POST', body: JSON.stringify(value), signal },
+    ), id)
+  }
+
+  async importWorkflowReference(id: string, value: WorkflowRevisionImport, signal?: AbortSignal): Promise<WorkflowRevision> {
+    return checkedWorkflowOperation(await this.request<WorkflowRevision>(
+      `/api/character-workflows/${encodeURIComponent(id)}/revisions/import-reference`,
+      { method: 'POST', body: JSON.stringify(value), signal },
+    ), id)
   }
 
   async prepareWorkflow(id: string, value: WorkflowPreparation, signal?: AbortSignal): Promise<WorkflowPreparationResult> {

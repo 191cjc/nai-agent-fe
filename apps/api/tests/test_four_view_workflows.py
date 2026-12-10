@@ -22,6 +22,8 @@ from novelai_api.character_workflows import (
     WorkflowFailure,
     WorkflowOperation,
     WorkflowPreparation,
+    WorkflowRevisionImport,
+    WorkflowRevisionTransform,
     WorkflowSave,
     WorkflowService,
     WorkflowStore,
@@ -370,3 +372,148 @@ def test_schema16_upgrade_preserves_legacy_rows_rowids_dependencies_and_retries(
                                                     model="changed-synthetic").revisions] == [
         revision.id for revision in accepted.revisions]
     assert store.get(user, detail.id).draft.view_mode == "three"
+
+
+def _asymmetric_png() -> bytes:
+    import io
+
+    from PIL import Image
+
+    image = Image.new("RGB", (64, 64))
+    for x in range(64):
+        for y in range(64):
+            image.putpixel((x, y), (220, 30, 30) if x < 32 else (30, 60, 220))
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_local_mirror_and_cross_view_copy_preserve_history_and_flip_pixels(state):
+    import io
+
+    from PIL import Image
+
+    _db, user, manager, store, _service, _initial, _fake = state
+    ready, front, _revisions = four_ready(state, configs=True)
+    left_id = str(ready.draft.selected_views.left)
+    # Replace stored left image with an asymmetric red-left / blue-right PNG to verify exact flip.
+    asym = _asymmetric_png()
+    asym_sha = hashlib.sha256(asym).hexdigest()
+    left_rev = store.revision_get(user, ready.id, left_id)
+    assert manager.cache.put(
+        left_rev.job_id, user,
+        [__import__("novelai_api.generations", fromlist=["GeneratedImage"]).GeneratedImage(
+            data=asym, mime_type="image/png",
+        )],
+    )
+    with store.database.connect(write=True) as connection:
+        connection.execute(
+            "UPDATE character_workflow_revisions SET sha256 = ? WHERE user_id = ? AND id = ?",
+            (asym_sha, user, left_id),
+        )
+
+    # 1. In-place horizontal mirror on left view.
+    op_mirror = uuid4()
+    mirrored = store.transform_revision(
+        user, ready.id, left_id,
+        WorkflowRevisionTransform(operation_id=op_mirror, action="mirror"),
+    )
+    assert mirrored.view == "left" and mirrored.status == "succeeded"
+    assert mirrored.parent_revision_id == left_id and mirrored.id != left_id
+    assert mirrored.front_reference is not None and mirrored.front_reference.id == front.id
+    assert mirrored.design_notes == NOTES
+    # Never auto-selects itself.
+    assert str(store.get(user, ready.id).draft.selected_views.left) == left_id
+    mirrored_bytes = store.resolver.read(
+        user, ReferenceImageUse(id=mirrored.id, sha256=mirrored.sha256, origin="workflow"),
+    )
+    assert mirrored_bytes is not None
+    with Image.open(io.BytesIO(mirrored_bytes)) as img:
+        # Left side is now blue, right side is now red.
+        assert img.getpixel((4, 4)) == (30, 60, 220)
+        assert img.getpixel((60, 4)) == (220, 30, 30)
+    # Idempotent replay returns exact same revision; changed payload conflicts.
+    assert store.transform_revision(
+        user, ready.id, left_id,
+        WorkflowRevisionTransform(operation_id=op_mirror, action="mirror"),
+    ).id == mirrored.id
+    with pytest.raises(WorkflowFailure) as conflict:
+        store.transform_revision(
+            user, ready.id, left_id,
+            WorkflowRevisionTransform(operation_id=op_mirror, action="mirror", target_view="left"),
+        )
+    assert conflict.value.status == 409
+
+    # 2. Cross-view mirror left -> right and direct copy left -> right.
+    mirrored_right = store.transform_revision(
+        user, ready.id, left_id,
+        WorkflowRevisionTransform(operation_id=uuid4(), action="mirror", target_view="right"),
+    )
+    assert mirrored_right.view == "right" and mirrored_right.front_reference.id == front.id
+    copied_right = store.transform_revision(
+        user, ready.id, left_id,
+        WorkflowRevisionTransform(operation_id=uuid4(), action="copy", target_view="right"),
+    )
+    assert copied_right.view == "right" and copied_right.sha256 != mirrored_right.sha256
+    copied_bytes = store.resolver.read(
+        user,
+        ReferenceImageUse(id=copied_right.id, sha256=copied_right.sha256, origin="workflow"),
+    )
+    with Image.open(io.BytesIO(copied_bytes)) as img:
+        assert img.getpixel((4, 4)) == (220, 30, 30)
+        assert img.getpixel((60, 4)) == (30, 60, 220)
+    # In-place copy is rejected.
+    with pytest.raises(WorkflowFailure) as bad_copy:
+        store.transform_revision(
+            user, ready.id, left_id,
+            WorkflowRevisionTransform(operation_id=uuid4(), action="copy", target_view="left"),
+        )
+    assert bad_copy.value.status == 422
+
+    # Selecting the mirrored right revision keeps four-view selection fingerprint valid.
+    draft = store.get(user, ready.id).draft.model_copy(deep=True)
+    draft.selected_views.right = UUID(mirrored_right.id)
+    updated = save(store, user, store.get(user, ready.id), draft)
+    assert updated.selection_fingerprint is not None
+
+
+def test_import_reference_as_workflow_revision_converts_and_binds_front(state):
+    import io
+
+    from PIL import Image
+
+    db, user, _manager, store, _service, _initial, _fake = state
+    ready, front, _revisions = four_ready(state, configs=True)
+    # Upload a JPEG into the owner's reference library.
+    buf = io.BytesIO()
+    Image.new("RGB", (96, 128), (40, 180, 90)).save(buf, format="JPEG", quality=92)
+    ref = ReferenceImageStore(db).add(user, buf.getvalue(), source="upload")
+
+    op_import = uuid4()
+    imported = store.import_reference_revision(
+        user, ready.id,
+        WorkflowRevisionImport(operation_id=op_import, view="back", reference_id=UUID(ref.id)),
+    )
+    assert imported.view == "back" and imported.status == "succeeded"
+    assert imported.front_reference is not None and imported.front_reference.id == front.id
+    assert imported.design_notes == NOTES
+    data = store.resolver.read(
+        user, ReferenceImageUse(id=imported.id, sha256=imported.sha256, origin="workflow"),
+    )
+    assert data is not None and data.startswith(b"\x89PNG\r\n\x1a\n")
+    # Replay is idempotent.
+    assert store.import_reference_revision(
+        user, ready.id,
+        WorkflowRevisionImport(operation_id=op_import, view="back", reference_id=UUID(ref.id)),
+    ).id == imported.id
+    # Foreign owner's reference is rejected with 404.
+    other = owner(db)
+    other_ref = ReferenceImageStore(db).add(other, png(), source="upload")
+    with pytest.raises(WorkflowFailure) as foreign:
+        store.import_reference_revision(
+            user, ready.id,
+            WorkflowRevisionImport(
+                operation_id=uuid4(), view="front", reference_id=UUID(other_ref.id),
+            ),
+        )
+    assert foreign.value.status == 404

@@ -298,6 +298,52 @@ export class CharacterWorkflowStore {
   async requestAdvice(): Promise<void> { await this.begin('advice', value => value) }
   async launch(): Promise<void> { await this.begin('launch', value => value) }
 
+  async transformRevision(revisionId: string, action: 'mirror' | 'copy', targetView?: WorkflowView): Promise<WorkflowRevision | null> {
+    if (this.actionLocked || !this.detail) return null
+    const epoch = this.epoch
+    this.acting = true; this.error = ''
+    const controller = new AbortController(); this.writeController = controller
+    try {
+      if (!await this.flush() || epoch !== this.epoch || !this.detail) return null
+      const result = await this.api.transformWorkflowRevision(
+        this.detail.id, revisionId,
+        { operation_id: crypto.randomUUID(), action, ...(targetView ? { target_view: targetView } : {}) },
+        controller.signal,
+      )
+      if (epoch !== this.epoch) return null
+      runInAction(() => { this.revisions = this.mergeRead('revisions', this.revisions, [result], ++this.readSequence) })
+      return result
+    } catch (error) {
+      if (epoch === this.epoch && !controller.signal.aborted) runInAction(() => { this.error = message(error) })
+      return null
+    } finally {
+      if (this.writeController === controller) runInAction(() => { this.acting = false; this.writeController = null })
+    }
+  }
+
+  async importReference(view: WorkflowView, referenceId: string): Promise<WorkflowRevision | null> {
+    if (this.actionLocked || !this.detail) return null
+    const epoch = this.epoch
+    this.acting = true; this.error = ''
+    const controller = new AbortController(); this.writeController = controller
+    try {
+      if (!await this.flush() || epoch !== this.epoch || !this.detail) return null
+      const result = await this.api.importWorkflowReference(
+        this.detail.id,
+        { operation_id: crypto.randomUUID(), view, reference_id: referenceId },
+        controller.signal,
+      )
+      if (epoch !== this.epoch) return null
+      runInAction(() => { this.revisions = this.mergeRead('revisions', this.revisions, [result], ++this.readSequence) })
+      return result
+    } catch (error) {
+      if (epoch === this.epoch && !controller.signal.aborted) runInAction(() => { this.error = message(error) })
+      return null
+    } finally {
+      if (this.writeController === controller) runInAction(() => { this.acting = false; this.writeController = null })
+    }
+  }
+
   private async begin(kind: 'preparation' | 'advice' | 'launch', build: (base: WorkflowOperation) => WorkflowPreparation | WorkflowOperation): Promise<void> {
     if (this.actionLocked || !this.detail) return
     const epoch = this.epoch
