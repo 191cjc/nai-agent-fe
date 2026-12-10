@@ -31,7 +31,7 @@ from .generations import (
     ProviderFailure,
     VibeTokens,
 )
-from .gpt_images import gpt_prompt, preparation_prompt
+from .gpt_images import gpt_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +75,163 @@ def _png(data: bytes) -> bytes:
     return encoded
 
 
+
+_GEMINI_VIEW_DIRECTIONS = {
+    "front": (
+        "Strict front view: head, torso, pelvis and feet face directly toward the camera."
+    ),
+    "left": (
+        "Strict 90-degree left profile showing the character's anatomical LEFT side, "
+        "face pointing image-left, head aligned with the torso."
+    ),
+    "right": (
+        "Strict 90-degree right profile showing the character's anatomical RIGHT side, "
+        "face pointing image-right, head aligned with the torso."
+    ),
+    "side": (
+        "Strict 90-degree side profile facing image-left, head aligned with the torso."
+    ),
+    "back": (
+        "Strict 180-degree back view: head and body face directly away from the camera, "
+        "no looking over the shoulder."
+    ),
+}
+
+
+def _image_part(data: bytes) -> dict[str, Any]:
+    return {
+        "inlineData": {
+            "mimeType": "image/png" if data.startswith(PNG_SIGNATURE) else "image/jpeg",
+            "data": base64.b64encode(data).decode("ascii"),
+        }
+    }
+
+
+def gemini_preparation_parts(
+    parameters: GenerationRequest, references: Sequence[bytes],
+) -> tuple[list[dict[str, Any]], str]:
+    """Gemini-native interleaved parts for character view preparation.
+
+    Front-loads the task and user instructions/design notes (explicitly overriding
+    conflicting reference details), labels each attached image inline, keeps core rules
+    concise and positive, and repeats user requirements at the end for recency focus.
+    """
+    purpose = parameters.preparation
+    if purpose is None:
+        raise ValueError("Preparation metadata is required")
+    instruction = purpose.instruction.strip()
+    notes = purpose.design_notes.strip()
+    source_count = len(purpose.source_references)
+    has_front = purpose.front_reference is not None
+    has_base = purpose.base_reference is not None
+
+    lead_lines = [
+        (
+            f"TASK: Edit the BASE VERSION image below into one clean full-body orthographic "
+            f"{purpose.view} character reference sheet in a standing T-pose on a solid plain "
+            "light background."
+            if has_base
+            else (
+                f"TASK: Create one brand-new full-body orthographic {purpose.view} character "
+                "reference sheet in a standing T-pose on a solid plain light background. "
+                "Completely replace the original pose, camera angle, expression, background "
+                "and lighting of the reference images."
+            )
+        ),
+    ]
+    if instruction:
+        lead_lines.append(
+            "HIGHEST PRIORITY USER REVISION INSTRUCTION (MUST FOLLOW — if this instruction "
+            "changes, adds, or removes any clothing, hair, weapon, accessory, color or "
+            "structural detail compared to the reference or base images, OBEY THIS "
+            f"INSTRUCTION and override the images): {instruction}"
+        )
+    if notes:
+        lead_lines.append(
+            "CONFIRMED CHARACTER DESIGN NOTES (MUST FOLLOW — use these exact structural "
+            "details and anatomical left/right placements, overriding any ambiguity or "
+            f"conflict in the reference images): {notes}"
+        )
+
+    parts: list[dict[str, Any]] = [{"text": "\n\n".join(lead_lines)}]
+    text_log = ["\n\n".join(lead_lines)]
+
+    index = 0
+    for source_idx in range(1, source_count + 1):
+        label = (
+            f"Source reference {source_idx} (character identity, art style and unedited "
+            "design details only — ignore its pose, camera angle, background and shadows):"
+        )
+        parts.append({"text": label})
+        parts.append(_image_part(references[index]))
+        text_log.append(label)
+        index += 1
+
+    if has_front:
+        label = (
+            "Confirmed FRONT view anchor (keep identical proportions, anatomical left/right "
+            f"attachment sides and garment construction; rotate to {purpose.view} view):"
+        )
+        parts.append({"text": label})
+        parts.append(_image_part(references[index]))
+        text_log.append(label)
+        index += 1
+
+    if has_base:
+        label = (
+            "BASE VERSION TO REVISE (apply the HIGHEST PRIORITY USER REVISION INSTRUCTION "
+            "above directly to this image while ensuring the exact view, standing T-pose "
+            "and flat shadowless lighting):"
+        )
+        parts.append({"text": label})
+        parts.append(_image_part(references[index]))
+        text_log.append(label)
+        index += 1
+
+    tail_lines = [
+        f"VIEW ANGLE: {_GEMINI_VIEW_DIRECTIONS[purpose.view]}",
+        "POSE & FRAMING: Neutral standing T-pose — head and torso upright, both arms "
+        "straight and extended horizontally at shoulder height, straight legs, planted "
+        "feet, neutral expression, eye-level orthographic camera, centered full body with "
+        "entire head, hands and feet inside clear margins. Single character, single view "
+        "only, no turnaround grid, text or watermark.",
+        "ANATOMY & GARMENTS: Left and right always mean the character's anatomical left "
+        "and right. Keep asymmetric features on their true anatomical side with natural "
+        "occlusion; preserve consistent front/back garment hems, openings and layers. "
+        "Keep worn accessories and keep hands empty in T-pose unless the user instruction "
+        "explicitly specifies otherwise.",
+        "LIGHTING & BACKGROUND: Flat, soft, shadowless neutral white studio lighting "
+        "(character-sheet lighting) showing true local base colors cleanly on a uniform "
+        "solid pure-white or very-light-neutral-gray background. Keep shading extremely "
+        "subtle and low-contrast with clean shadow-free skin, hair, clothing and floor.",
+    ]
+    if purpose.view in ("left", "right", "side"):
+        tail_lines.append(
+            "SIDE PROFILE ARMS: In a pure 90-degree side profile, the T-pose arms project "
+            "into and out of the image plane and naturally overlap; keep the torso strictly "
+            "sideways without twisting the chest toward the camera."
+        )
+    if instruction or notes:
+        checks = [
+            "FINAL MANDATORY CHECK: Before rendering, verify every requirement from the "
+            "user's instructions above is visibly applied in the output:"
+        ]
+        if instruction:
+            checks.append(f"- Revision instruction: {instruction}")
+        if notes:
+            checks.append(f"- Confirmed design notes: {notes}")
+        tail_lines.append("\n".join(checks))
+
+    tail = "\n".join(tail_lines)
+    parts.append({"text": tail})
+    text_log.append(tail)
+    return parts, "\n\n".join(text_log)
+
+
+def _supports_thinking_level(model: str) -> bool:
+    return model.startswith("gemini-3.1-flash-image")
+
+
 class GeminiImageProvider:
     """One generateContent call per image (Gemini allows one candidate); never retried.
 
@@ -111,27 +268,36 @@ class GeminiImageProvider:
         aspect = GEMINI_IMAGE_SIZES.get((parameters.width, parameters.height))
         if aspect is None:
             raise ProviderFailure("invalid_request")
-        prompt = preparation_prompt(parameters) if preparation else gpt_prompt(parameters)
         image_size = IMAGE_SIZE
-        parts: list[dict[str, Any]] = [
-            {"inlineData": {
-                "mimeType": "image/png" if data.startswith(PNG_SIGNATURE) else "image/jpeg",
-                "data": base64.b64encode(data).decode("ascii"),
-            }}
-            for data in references
-        ]
-        parts.append({"text": prompt})
-        body = {
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {
+        thinking_level: str | None = None
+        if preparation is not None:
+            parts, prompt = gemini_preparation_parts(parameters, references)
+            generation_config: dict[str, Any] = {
+                "responseModalities": ["TEXT", "IMAGE"]
+                if _supports_thinking_level(self.model)
+                else ["IMAGE"],
+                "imageConfig": {"aspectRatio": aspect, "imageSize": image_size},
+            }
+            if _supports_thinking_level(self.model):
+                thinking_level = "HIGH"
+                generation_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
+        else:
+            prompt = gpt_prompt(parameters)
+            parts = [_image_part(data) for data in references]
+            parts.append({"text": prompt})
+            generation_config = {
                 "responseModalities": ["IMAGE"],
                 "imageConfig": {"aspectRatio": aspect, "imageSize": image_size},
-            },
+            }
+        body = {
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": generation_config,
         }
         # Recorded before the first paid call; images only as digests, never the token.
         record_request({
             "provider": "gemini-image", "model": self.model, "prompt": prompt,
             "aspect_ratio": aspect, "image_size": image_size,
+            **({"thinking_level": thinking_level} if thinking_level else {}),
             "n": parameters.sample_count,
             "images": [
                 {"sha256": image.sha256, "byte_size": len(data)}

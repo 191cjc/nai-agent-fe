@@ -169,6 +169,12 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
         lines.append("Corrections must also preserve the shared anatomical attachment sides, "
                      "occlusion rules, confirmed garment construction and flat shadowless "
                      "lighting above.")
+    if purpose.design_notes or purpose.instruction.strip():
+        lines.append(
+            "Where the confirmed design notes or requested correction explicitly modify, add "
+            "or remove details compared to the source or base images, follow the user's "
+            "explicit instruction over the reference images."
+        )
     return "\n".join(lines)
 
 

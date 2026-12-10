@@ -743,3 +743,71 @@ def test_triple_mix_all_launch_is_atomic_and_requires_three_queue_slots(gstate):
             operation_id=uuid4(), expected_version=saved.version,
         ), gpt_model="server-gpt", gemini_model="server-gemini")
     assert no_nai.value.code == "provider_unavailable"
+
+
+def test_gemini_preparation_interleaves_labels_prioritizes_instructions_and_thinking() -> None:
+    transport, calls = relay()
+    recorded: list[dict] = []
+    source_id, front_id, base_id = uuid4(), uuid4(), uuid4()
+    request = GenerationRequest.model_validate({
+        **GEMINI_INPUT,
+        "positive_prompt": "Character reference preparation",
+        "style_prompt": "",
+        "preparation": {
+            "workflow_id": str(uuid4()),
+            "revision_id": str(uuid4()),
+            "view": "left",
+            "provider": "gemini",
+            "source_references": [{"id": str(source_id), "sha256": "1" * 64}],
+            "front_reference": {"id": str(front_id), "sha256": "2" * 64, "origin": "workflow"},
+            "base_reference": {"id": str(base_id), "sha256": "3" * 64, "origin": "workflow"},
+            "design_notes": "Gold brooch on anatomical left lapel; no sword.",
+            "instruction": "Remove the cape completely and shorten the boots.",
+        },
+    })
+    flash = GeminiImageProvider(
+        "https://relay.example/gemini", "relay-token-secret", "gemini-3.1-flash-image",
+        transport=transport,
+    )
+    images = flash.generate_with_request(
+        request, recorded.append, references=[real_png(), real_jpeg(), real_png()],
+    )
+    assert len(images) == 1
+    body = json.loads(calls[0].content)
+    assert body["generationConfig"] == {
+        "responseModalities": ["TEXT", "IMAGE"],
+        "thinkingConfig": {"thinkingLevel": "HIGH"},
+        "imageConfig": {"aspectRatio": "2:3", "imageSize": "1K"},
+    }
+    parts = body["contents"][0]["parts"]
+    # Part 0 front-loads task + priority user instruction + confirmed design notes before any image.
+    assert "text" in parts[0]
+    assert "HIGHEST PRIORITY USER REVISION INSTRUCTION" in parts[0]["text"]
+    assert "Remove the cape completely and shorten the boots." in parts[0]["text"]
+    assert "Gold brooch on anatomical left lapel; no sword." in parts[0]["text"]
+    # Images are interleaved with explicit role labels: source, confirmed front, base to revise.
+    assert "Source reference 1" in parts[1]["text"] and "inlineData" in parts[2]
+    assert "Confirmed FRONT view anchor" in parts[3]["text"] and "inlineData" in parts[4]
+    assert "BASE VERSION TO REVISE" in parts[5]["text"] and "inlineData" in parts[6]
+    # Final part repeats user instruction & design notes for recency focus.
+    assert "FINAL MANDATORY CHECK" in parts[7]["text"]
+    assert "Remove the cape completely and shorten the boots." in parts[7]["text"]
+    assert "Gold brooch on anatomical left lapel; no sword." in parts[7]["text"]
+    assert recorded[0]["thinking_level"] == "HIGH"
+    assert "Remove the cape completely" in recorded[0]["prompt"]
+
+    # Non-3.1-flash models (e.g. pro or 2.5-flash) omit thinkingConfig while keeping labeled parts.
+    pro_calls: list[httpx.Request] = []
+    pro_transport, pro_calls = relay()
+    pro = GeminiImageProvider(
+        "https://relay.example/gemini", "relay-token-secret", "gemini-3-pro-image",
+        transport=pro_transport,
+    )
+    pro_recorded: list[dict] = []
+    pro.generate_with_request(
+        request, pro_recorded.append, references=[real_png(), real_jpeg(), real_png()],
+    )
+    pro_body = json.loads(pro_calls[0].content)
+    assert "thinkingConfig" not in pro_body["generationConfig"]
+    assert pro_body["generationConfig"]["responseModalities"] == ["IMAGE"]
+    assert "thinking_level" not in pro_recorded[0]

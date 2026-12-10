@@ -410,3 +410,4 @@ for explicit user-directed retry with a new identity.
 - New NovelAI Precise workflow/standalone defaults set `precise_fidelity = 0.85`
   so style pools are not over-locked to reference rendering; saved drafts stay
   authoritative.
+- Gemini view preparation (`gemini_images.gemini_preparation_parts`) uses interleaved role-labeled image parts, front-loads and recency-checks the user's revision instruction and confirmed design notes (explicitly overriding conflicting reference details), and sets `thinkingConfig.thinkingLevel = HIGH` with `responseModalities = [TEXT, IMAGE]` on `gemini-3.1-flash-image*`.

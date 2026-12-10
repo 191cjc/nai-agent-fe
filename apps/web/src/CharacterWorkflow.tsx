@@ -294,6 +294,7 @@ const PreparationStep = observer(({ app }: { app: AppStore }) => {
       <p className="prompt-hint">此说明会完整保存，并用于后续各方向及回改。更换确认正面或修改说明后，旧视图仍保留，但需重新生成或回改至一致才能进入角色特征和训练集。</p>
       <button className="primary" type="button" disabled={disabled || Boolean(remainingIssue)}
         onClick={() => void store.prepare(remaining)}><Sparkles size={15} aria-hidden="true" /> 生成左侧、背面、右侧（3 次付费请求）</button>
+      {remaining.some(view => Boolean(draft.corrections[view]?.trim())) && <p className="prompt-hint">提示：批量生成三方向只使用「统一设计说明」；单个视图卡片里的「调整说明」需点击该卡片内的生成或回改按钮才会生效。</p>}
       {remainingIssue && <p className="prompt-hint">{remainingIssue}</p>}
     </> : <button className="primary" type="button" disabled={disabled}
       onClick={() => void store.prepare([...store.views])}><Sparkles size={15} aria-hidden="true" /> 生成三张独立视图（3 次付费请求）</button>}
