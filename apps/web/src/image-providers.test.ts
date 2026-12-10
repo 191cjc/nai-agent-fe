@@ -86,3 +86,13 @@ test('default character style pools use Danbooru-compatible style anchors withou
     assert.ok(!tags.includes('hard edges'), tags)
   }
 })
+
+test('triple-mix recommended category ids exist in GPT, Gemini and Precise libraries', () => {
+  const gptCats = new Set(characterCategories('gpt').map(category => category.id))
+  const geminiCats = new Set(characterCategories('gemini').map(category => category.id))
+  const preciseCats = new Set(characterCategories('precise').map(category => category.id))
+  for (const id of ['char-gpt-face', 'char-gpt-standing', 'char-gpt-upper']) assert.ok(gptCats.has(id), id)
+  for (const id of ['char-gpt-sitting', 'char-gpt-daily', 'char-gpt-ground']) assert.ok(geminiCats.has(id), id)
+  for (const id of ['char-precise-balance', 'char-precise-combat']) assert.ok(preciseCats.has(id), id)
+  assert.ok(characterPrompts('gemini').some(item => item.category === 'char-gpt-sitting'))
+})

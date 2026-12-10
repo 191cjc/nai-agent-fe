@@ -30,7 +30,7 @@ type ExecutionProvider = 'gpt' | 'gemini' | 'novelai'
 const PROVIDER_LABELS: Record<ExecutionProvider, string> = { gpt: 'GPT', gemini: 'Gemini', novelai: 'NovelAI' }
 const CONTENT_LABELS: Record<DatasetSlot, string> = { gpt: '内容库一（原 GPT）', gemini: '内容库三（Gemini）', novelai: '内容库二（原 NovelAI）' }
 const TRIPLE_GPT_CATEGORIES = new Set(['char-gpt-face', 'char-gpt-standing', 'char-gpt-upper'])
-const TRIPLE_GEMINI_CATEGORIES = new Set(['char-gemini-sitting', 'char-gemini-daily', 'char-gemini-ground'])
+const TRIPLE_GEMINI_CATEGORIES = new Set(['char-gpt-sitting', 'char-gpt-daily', 'char-gpt-ground'])
 const TRIPLE_NOVELAI_CATEGORIES = new Set(['char-precise-balance', 'char-precise-combat'])
 
 function activeContentSlots(draft: WorkflowDraft): readonly DatasetSlot[] {
@@ -83,9 +83,10 @@ function providerDefaults(mode: CharacterMode, model?: string | null): WorkflowP
   const styles = defaultCharacterStyles(mode)
   const rawEntries = defaultCharacterEntries(mode)
   // For the third Gemini pool in triple-mix mode, pre-select sitting/daily/ground to avoid duplicating GPT.
-  const editor_entries = mode === 'gemini'
+  const preferred = mode === 'gemini'
     ? rawEntries.map(entry => ({ ...entry, selected: TRIPLE_GEMINI_CATEGORIES.has(entry.category) }))
     : rawEntries
+  const editor_entries = preferred.some(entry => entry.selected) ? preferred : rawEntries
   const external = isExternalImageMode(mode)
   const parameters: GenerationRequest = {
     prompt_comments: true, positive_prompt: '', style_prompt: styles[0], character_prompts: [], auto_character_position: false,
