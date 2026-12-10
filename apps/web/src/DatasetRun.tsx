@@ -451,16 +451,17 @@ export function DatasetExportPanel({ api, source, fileName, onClose }: { api: Wo
     <label className="field"><span>触发词（可选，加在每个 caption 开头）</span>
       <input type="text" value={trigger} maxLength={100} spellCheck={false} disabled={running} placeholder="例如 mystyle"
         onChange={event => setTrigger(event.target.value)} /></label>
-    <label className="field"><span>质量词前缀（可选，加在触发词之后、内容标签之前；生成时也写同样的词）</span>
-      <input type="text" value={prefix} maxLength={300} spellCheck={false} disabled={running} placeholder="例如 masterpiece, best quality, newest, absurdres, highres"
+    <label className="field"><span>质量词前缀（可选，仅 SDXL 对应底模使用；Anima 训练请留空）</span>
+      <input type="text" value={prefix} maxLength={300} spellCheck={false} disabled={running} placeholder="Anima 请留空；SDXL 例如 masterpiece, best quality, newest, absurdres, highres"
         onChange={event => setPrefix(event.target.value)} /></label>
     <label className="history-select"><input type="checkbox" checked={characterStyle} disabled={running}
       onChange={event => setCharacterStyle(event.target.checked)} /> 角色训练集：caption 写入每张图使用的画风（推荐，默认开启；画风训练集不受影响）</label>
     <div className="experiment-config-actions">
-      <button className="text-action" type="button" disabled={running} onClick={() => setPrefix(NOOBAI_QUALITY_PREFIX)}>NoobAI-XL 预设</button>
-      <button className="text-action" type="button" disabled={running} onClick={() => setPrefix(ANIMAGINE_QUALITY_PREFIX)}>Animagine XL 4.0 预设</button>
+      <button className="text-action" type="button" disabled={running} title="仅用于 NoobAI-XL (SDXL) 底模训练；Anima 训练请留空" onClick={() => setPrefix(NOOBAI_QUALITY_PREFIX)}>NoobAI-XL 预设（仅 SDXL）</button>
+      <button className="text-action" type="button" disabled={running} title="仅用于 Animagine XL 4.0 (SDXL) 底模训练；Anima 训练请留空" onClick={() => setPrefix(ANIMAGINE_QUALITY_PREFIX)}>Animagine XL 4.0 预设（仅 SDXL）</button>
       {prefix && <button className="text-action" type="button" disabled={running} onClick={() => setPrefix('')}>清空前缀</button>}
     </div>
+    <p className="prompt-hint">质量词预设仅对应 SDXL 底模使用（加在触发词后、内容标签前，生成时需写同样的词）；Anima 角色/画风 LoRA 训练（含 Gemini / GPT 训练集）请保持前缀留空，避免误点。</p>
     <p className="prompt-hint">caption 示例：{[trigger.trim(), prefix.trim(), '1girl, solo, portrait, smile…'].filter(Boolean).join(', ')}。只放质量词：皮肤光泽、眼睛细节等希望成为画风的一部分的质感，不要写进 caption。</p>
     <p className="prompt-hint">zip 内为 0001.png + 0001.txt 成对文件。图片去除元数据与隐写信息；画风训练集的 caption 不含画风；角色训练集默认写入每张图的画风（去掉画师和负权重标签），始终不含角色特征。已弃置的图片不会导出。导出只读取已保存图片，不会生成。</p>
     {source.kind === 'experiment' && (jobs === null

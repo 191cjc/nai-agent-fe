@@ -12,11 +12,11 @@ export function styleCaptionTags(style: string): string[] {
   return captionTags(compilePromptComments(style)).filter(tag => !/^artist:/i.test(tag))
 }
 
-/** Animagine XL 4.0 quality tags; captioned so the base model's quality prompt recalls the style. */
+/** Animagine XL 4.0 (SDXL) quality tags; leave prefix empty for Anima trainings. */
 export const ANIMAGINE_QUALITY_PREFIX = 'masterpiece, high score, great score, absurdres'
 
 /**
- * NoobAI-XL quality tags (also what the ComfyUI workflows prompt with). Year, rating and
+ * NoobAI-XL (SDXL) quality tags; leave prefix empty for Anima trainings. Year, rating and
  * aesthetic tags are left out on purpose: they would bind to the style.
  */
 export const NOOBAI_QUALITY_PREFIX = 'masterpiece, best quality, newest, absurdres, highres'
