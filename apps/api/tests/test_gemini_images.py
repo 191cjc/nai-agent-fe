@@ -786,7 +786,10 @@ def test_gemini_preparation_interleaves_labels_prioritizes_instructions_and_thin
     assert "Remove the cape completely and shorten the boots." in parts[0]["text"]
     assert "Gold brooch on anatomical left lapel; no sword." in parts[0]["text"]
     # Images are interleaved with explicit role labels: source, confirmed front, base to revise.
+    assert "completely unshaded anime character design sheet" in parts[0]["text"]
     assert "Source reference 1" in parts[1]["text"] and "inlineData" in parts[2]
+    assert "ignore its rendering/art style" in parts[1]["text"]
+    assert "pure flat local base colors" in parts[7]["text"]
     assert "Confirmed FRONT view anchor" in parts[3]["text"] and "inlineData" in parts[4]
     assert "BASE VERSION TO REVISE" in parts[5]["text"] and "inlineData" in parts[6]
     # Final part repeats user instruction & design notes for recency focus.

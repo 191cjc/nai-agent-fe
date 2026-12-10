@@ -127,15 +127,19 @@ def gemini_preparation_parts(
 
     lead_lines = [
         (
-            f"TASK: Edit the BASE VERSION image below into one clean full-body orthographic "
-            f"{purpose.view} character reference sheet in a standing T-pose on a solid plain "
-            "light background."
+            f"TASK: Edit the BASE VERSION image below into one clean, flat-color, completely "
+            f"unshaded anime character design sheet showing a full-body orthographic "
+            f"{purpose.view} view in a standing T-pose on a solid pure-white background. "
+            "Replace any shading, shadows, gradients or painterly rendering with crisp uniform "
+            "lineart and pure flat local base colors."
             if has_base
             else (
-                f"TASK: Create one brand-new full-body orthographic {purpose.view} character "
-                "reference sheet in a standing T-pose on a solid plain light background. "
-                "Completely replace the original pose, camera angle, expression, background "
-                "and lighting of the reference images."
+                f"TASK: Create one brand-new, clean, flat-color, completely unshaded anime "
+                f"character design sheet showing a full-body orthographic {purpose.view} view "
+                "in a standing T-pose on a solid pure-white background. Take only the "
+                "character's design, proportions and true local base colors from the "
+                "references; completely discard the references' art/rendering style, brushwork, "
+                "shading, shadows, lighting, pose, camera angle, expression and background."
             )
         ),
     ]
@@ -159,8 +163,9 @@ def gemini_preparation_parts(
     index = 0
     for source_idx in range(1, source_count + 1):
         label = (
-            f"Source reference {source_idx} (character identity, art style and unedited "
-            "design details only — ignore its pose, camera angle, background and shadows):"
+            f"Source reference {source_idx} (character identity, proportions, outfit/hair "
+            "design and true base colors ONLY — ignore its rendering/art style, brushwork, "
+            "shading, shadows, pose, camera angle and background):"
         )
         parts.append({"text": label})
         parts.append(_image_part(references[index]))
@@ -180,8 +185,8 @@ def gemini_preparation_parts(
     if has_base:
         label = (
             "BASE VERSION TO REVISE (apply the HIGHEST PRIORITY USER REVISION INSTRUCTION "
-            "above directly to this image while ensuring the exact view, standing T-pose "
-            "and flat shadowless lighting):"
+            "above directly to this image while ensuring the exact view, standing T-pose, "
+            "crisp uniform lineart and flat completely unshaded coloring on pure white):"
         )
         parts.append({"text": label})
         parts.append(_image_part(references[index]))
@@ -200,10 +205,11 @@ def gemini_preparation_parts(
         "occlusion; preserve consistent front/back garment hems, openings and layers. "
         "Keep worn accessories and keep hands empty in T-pose unless the user instruction "
         "explicitly specifies otherwise.",
-        "LIGHTING & BACKGROUND: Flat, soft, shadowless neutral white studio lighting "
-        "(character-sheet lighting) showing true local base colors cleanly on a uniform "
-        "solid pure-white or very-light-neutral-gray background. Keep shading extremely "
-        "subtle and low-contrast with clean shadow-free skin, hair, clothing and floor.",
+        "STYLE, LIGHTING & BACKGROUND: Clean anime production character-sheet style with "
+        "crisp uniform thin lineart and pure flat local base colors (albedo-style flat fill, "
+        "completely unshaded). Zero shadows, zero shading, zero directional highlights, zero "
+        "ambient occlusion, and zero floor shadow — clean shadow-free skin, hair, clothing "
+        "and a solid pure-white background.",
     ]
     if purpose.view in ("left", "right", "side"):
         tail_lines.append(

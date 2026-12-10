@@ -218,7 +218,7 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
     {selectedIssue && <p className="alert">{selectedIssue}</p>}
     {historical ? <p className="prompt-hint">升级前的侧面版本仍保存在这里，不参与当前四视图。</p> : <>
     <label className="field"><span>调整说明（只影响此视图）</span><textarea value={draft.corrections[view] ?? ''} rows={3} maxLength={2000}
-      placeholder="例如：保留原画风，调整发型或衣服细节"
+      placeholder="例如：去掉武器，调整发型、配色或衣服细节"
       onChange={event => store.update(current => ({ ...current, corrections: { ...current.corrections, [view]: event.target.value } }))} /></label>
     <div className="experiment-config-actions">
       <button className="secondary" type="button" disabled={store.actionLocked || active || Boolean(preparationIssue) || !draft.source_reference_ids.length || !externalAvailable(store.capabilities, preparationProvider(draft))}
@@ -259,7 +259,7 @@ const PreparationStep = observer(({ app }: { app: AppStore }) => {
     <p className="prompt-hint">{four
       ? '准备正面、角色左侧、背面、角色右侧四张独立全身图。先生成并确认正面，再填写统一设计说明，最后生成另外三个方向。左右均以角色自身为准；远侧配饰可被遮挡，不应换侧或复制。'
       : '此工作流保留原来的正面、侧面、背面三视图。可继续使用，也可升级为先确认正面、再生成左右及背面的四视图。'}</p>
-    <p className="prompt-hint">生成与回改均保留原画风，使用直立、双臂水平展开的标准 T-pose。每次操作保留记录，新结果需要手动确认。</p>
+    <p className="prompt-hint">生成与回改统一转为无阴影平涂角色设定稿（仅提取角色设计与固有色，不保留原图渲染画风与光影），使用直立、双臂水平展开的标准 T-pose。每次操作保留记录，新结果需要手动确认。</p>
     {!four && <div className="experiment-config-actions"><button type="button" className="secondary" disabled={store.actionLocked || Boolean(hasActive)}
       onClick={() => store.update(current => ({ ...current, view_mode: 'four' }))}>升级为四视图</button><span className="prompt-hint">保留原正面、背面和侧面历史；升级后需补齐左右侧面，并让背面依据当前正面和设计说明重新生成或回改。</span></div>}
     <ReferencePicker api={app.api} selected={draft.source_reference_ids} pruneMissing={false} onChange={update => store.update(current => ({ ...current, source_reference_ids: update(current.source_reference_ids) }))} />

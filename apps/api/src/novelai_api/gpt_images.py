@@ -99,13 +99,15 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
                 "Do not turn the head or look over the shoulder.",
     }[purpose.view]
     lines = [
-        "Preserve the original art style and character design of the attached source images.",
-        "Keep the same facial features, hair, eyes, outfit, accessories, props and true base "
-        "(local) colours; preserve the original linework, facial proportions and material "
-        "distinctions, while stripping away the source images' scene lighting and heavy shading.",
-        "Use the references for character identity, design and art style only. "
-        "Do not copy their pose, gesture, expression, gaze, camera angle, composition, "
-        "dramatic lighting, cast shadows, rim light, glow effects or colored ambient tint.",
+        "Render this character as a clean, unshaded, flat-color anime character design sheet "
+        "with crisp uniform lineart and pure flat local base colours.",
+        "Preserve only the character's identity, facial features, proportions, hair, eyes, "
+        "outfit construction, accessories, patterns and exact base (local) colours from the "
+        "attached source images.",
+        "Use the references for character identity and design only. Do NOT replicate the source "
+        "images' rendering style, painterly brushwork, gradients, shading, lighting, cast "
+        "shadows, ambient occlusion, rim light, glow effects or colored ambient tint, and do "
+        "not copy their pose, gesture, expression, gaze, camera angle or composition.",
         "Left and right always mean the character's anatomical left and right, not the "
         "viewer's. Keep each asymmetric feature attached to the same anatomical side and "
         "body part when rotating the view. Never mirror, swap sides, duplicate or relocate "
@@ -129,14 +131,12 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
         "distortion, body twist or action pose.",
         "Keep the character centred with consistent anatomical proportions. Fit the entire "
         "head, feet and extended hands inside the frame with clear margins; do not crop them.",
-        "Use flat, soft, shadowless neutral white studio lighting (character-sheet lighting) "
-        "so every base colour and outfit detail reads cleanly with no dark shaded patches. "
-        "Do not draw cast shadows on the face, hair, skin or clothing, and do not draw harsh "
-        "shading, high-contrast chiaroscuro, rim light, colored lighting or a ground shadow "
-        "beneath the feet. Keep shading extremely subtle and low-contrast — only the minimum "
-        "needed to read form and material — so shadows cannot be mistaken for markings, "
-        "patterns or extra colours. Use a uniform solid plain neutral background (pure white "
-        "or very light neutral gray) with no gradients or vignette.",
+        "Use completely flat, unshaded albedo-style colouring (zero shading, zero shadows, "
+        "zero directional highlights, zero ambient occlusion) under uniform neutral white light "
+        "so every base colour, pattern and outfit seam reads cleanly without any dark patches. "
+        "Do not draw cast shadows, shading, gradients or ground shadow on the face, hair, skin, "
+        "clothing or floor so shadows can never be mistaken for markings, patterns or extra "
+        "colours. Use a solid pure-white plain background with no gradients or vignette.",
         "Keep worn accessories. If a handheld prop would change the T-pose or hide the body, "
         "place it beside the character instead of reproducing the reference action.",
         "No turnaround sheet, multiple panels, text, watermark, signature or extra characters.",
@@ -157,18 +157,19 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
         lines.append(f"Confirmed shared design notes: {purpose.design_notes}")
     if purpose.base_reference is not None:
         lines.append("The last attached image is the selected base version to correct; "
-                     "the preceding images are the original character/style references "
+                     "the preceding images are the original character design references "
                      "and the confirmed front view when provided above. "
                      "Correct any pose or view errors in the base to match the required "
-                     "standing T-pose and exact view above, and remove any strong shadows, "
-                     "cast shadows, colored lighting or ground shadow present in the base.")
+                     "standing T-pose and exact view above, and flatten away any shadows, "
+                     "shading, gradients, painterly rendering, colored lighting or ground "
+                     "shadow present in the base.")
     if purpose.instruction.strip():
         lines.append(f"Requested correction: {purpose.instruction.strip()}")
         lines.append("Apply requested appearance corrections while preserving the required "
                      "standing T-pose, exact view and full-body framing above.")
         lines.append("Corrections must also preserve the shared anatomical attachment sides, "
-                     "occlusion rules, confirmed garment construction and flat shadowless "
-                     "lighting above.")
+                     "occlusion rules, confirmed garment construction and flat unshaded "
+                     "character-sheet colouring above.")
     if purpose.design_notes or purpose.instruction.strip():
         lines.append(
             "Where the confirmed design notes or requested correction explicitly modify, add "

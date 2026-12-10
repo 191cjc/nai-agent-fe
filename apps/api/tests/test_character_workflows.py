@@ -225,12 +225,13 @@ def test_three_independent_views_retry_correction_and_old_selection(state):
     assert {p.preparation.view for p, _ in fake.calls} == {"front", "side", "back"}
     for parameters, images in fake.calls:
         prompt = preparation_prompt(parameters)
-        assert "original art style" in prompt and "full-body" in prompt
+        assert "flat-color anime character design sheet" in prompt and "full-body" in prompt
+        assert "original art style" not in prompt
         assert f"{parameters.preparation.view} view" in prompt
         assert "standing T-pose" in prompt and "horizontally at shoulder height" in prompt
-        assert "Do not copy their pose" in prompt and "orthographic" in prompt
+        assert "do not copy their pose" in prompt and "orthographic" in prompt
         assert "head, feet and extended hands inside the frame" in prompt
-        assert "shadowless neutral white studio lighting" in prompt
+        assert "zero shading, zero shadows" in prompt
         assert "Do not draw cast shadows" in prompt
         assert {
             "front": "face directly toward the camera",
@@ -1242,7 +1243,7 @@ def test_gpt_preparation_transport_accepts_four_sources_and_one_base(quality):
     def transport(request):
         body = request.read()
         assert body.count(b'name="image[]"') == 5
-        assert b"original art style" in body and b"back view" in body
+        assert b"flat-color anime character design sheet" in body and b"back view" in body
         assert b"Adjust sleeves" in body
         assert b"standing T-pose" in body
         assert f'name="quality"\r\n\r\n{quality}\r\n'.encode() in body
