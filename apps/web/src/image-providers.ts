@@ -3,7 +3,7 @@
  * GPT and Gemini share one shape: natural-language instructions, all references per call,
  * no seed, no NovelAI tuning. Pure module: only type imports, so node tests can load it.
  */
-import type { GenerationRequest } from './api'
+import type { Capabilities, GenerationRequest } from './api'
 
 export type ImageShape = 'portrait' | 'square' | 'landscape'
 export interface ImageSize { label: string; width: number; height: number }
@@ -69,6 +69,35 @@ export function supportedSize(mode: ExternalImageMode, width: number, height: nu
 }
 
 /** Neutral group parameters: the external service ignores NovelAI model, sampler, steps, CFG and negatives. */
+/** Hard upper bound enforced by the API for external image concurrency. */
+export const MAX_EXTERNAL_CONCURRENCY = 16
+
+/** Reported server concurrency cap for an external image lane, or null when unknown/disabled. */
+export function laneConcurrencyMax(capabilities: Capabilities | null | undefined, lane: ExternalImageMode): number | null {
+  const value = lane === 'gemini' ? capabilities?.gemini_concurrency_max : capabilities?.gpt_concurrency_max
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_EXTERNAL_CONCURRENCY ? value : null
+}
+
+/** Format the run queue's active concurrency label, including the live server cap when known. */
+export function parallelismLabel(current: number | null, max: number | null): string {
+  if (current === null) return max !== null ? `同时生成：服务器上限（${max} 条）` : '同时生成：服务器上限 条'
+  return max !== null ? `同时生成：${current} 条（上限 ${max}）` : `同时生成：${current} 条`
+}
+
+/** Validate a queued run's parallelism input against the lane's live server cap. */
+export function parseParallelismInput(text: string, max: number | null): { value: number | null; error: string } {
+  const limit = max ?? MAX_EXTERNAL_CONCURRENCY
+  const trimmed = text.trim()
+  const value = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN
+  if (!Number.isInteger(value) || value < 1 || value > limit) {
+    return {
+      value: null,
+      error: limit === 1 ? '当前服务器上限为 1 条。' : `请输入 1–${limit} 的整数。`,
+    }
+  }
+  return { value, error: '' }
+}
+
 export function externalImageParameters(mode: ExternalImageMode, options: {
   model?: string | null; style: string; width: number; height: number; samples: number
 }): GenerationRequest {

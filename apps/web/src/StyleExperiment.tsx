@@ -11,6 +11,7 @@ import { characterSnapshotSummary } from './character-summary'
 import type { SavedResultsStore } from './saved-results'
 import type { StyleRunStore } from './style-run-store'
 import { sharedPrompt } from './prompt-sections'
+import { MAX_EXTERNAL_CONCURRENCY, parallelismLabel, parseParallelismInput } from './image-providers'
 
 interface Configuration {
   source: string
@@ -154,24 +155,25 @@ function runStatus(run: ExperimentRunState): string {
 const LANES = { novelai: 'NovelAI', gpt: 'GPT', gemini: 'Gemini' } as const
 
 /** Items a GPT or Gemini run generates at once; lowering it lets in-flight items finish first. */
-function ParallelismControl({ runs, run }: { runs: StyleRunStore; run: ExperimentRunState }) {
+function ParallelismControl({ runs, run, max }: { runs: StyleRunStore; run: ExperimentRunState; max: number | null }) {
   const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const current = run.parallelism ?? null
+  const limit = max ?? MAX_EXTERNAL_CONCURRENCY
   async function apply() {
-    const value = Number(draft.trim())
-    if (!Number.isInteger(value) || value < 1 || value > 16) { setMessage('请输入 1–16 的整数。'); return }
+    const parsed = parseParallelismInput(draft, max)
+    if (parsed.value === null) { setMessage(parsed.error); return }
     setSaving(true)
     setMessage('')
-    const failure = await runs.setParallelism(run.id, value)
+    const failure = await runs.setParallelism(run.id, parsed.value)
     setSaving(false)
     setMessage(failure)
     if (!failure) setDraft('')
   }
   return <form className="run-parallelism" onSubmit={event => { event.preventDefault(); void apply() }}>
-    <span>同时生成：{current ?? '服务器上限'} 条</span>
-    <input type="text" inputMode="numeric" aria-label="新的同时生成条数" placeholder="1–16" value={draft} disabled={saving}
+    <span>{parallelismLabel(current, max)}</span>
+    <input type="text" inputMode="numeric" aria-label="新的同时生成条数" placeholder={limit === 1 ? '1' : `1–${limit}`} value={draft} disabled={saving}
       onChange={event => setDraft(event.target.value)} />
     <button className="secondary" type="submit" disabled={saving || !draft.trim()}>{saving ? '保存中...' : '调整'}</button>
     {message && <span className="alert" role="alert">{message}</span>}
@@ -228,7 +230,7 @@ const RunRow = observer(({ runs, run, saved }: { runs: StyleRunStore; run: Exper
           onClick={() => runs.dismissFinished(run.id)}><X size={14} aria-hidden="true" /></button>
       </>}
     </div>
-    {unfinished && (run.lane === 'gpt' || run.lane === 'gemini') && <ParallelismControl runs={runs} run={run} />}
+    {unfinished && (run.lane === 'gpt' || run.lane === 'gemini') && <ParallelismControl runs={runs} run={run} max={runs.laneConcurrencyMax(run.lane)} />}
     {run.error_code && <p className="experiment-note">最近一{unit}诊断：{errorText(new ApiFailure(0, run.error_code, `本${unit}处理失败。`))}
       {run.status === 'running' && ` 服务器会继续处理后续${unit}，不会重试这一${unit}。`}</p>}
     {rerun ? <details className="result-parameters server-run-snapshot"><summary>重跑批次信息</summary>
@@ -269,7 +271,7 @@ export const StyleExperimentProgress = observer(({ generation, saved }: { genera
     </div>
     <div className="server-run-actions">
       <button className="secondary" type="button" disabled={runs.creating || runs.checking}
-        onClick={() => void runs.refresh()}><RefreshCw size={14} aria-hidden="true" />{runs.checking ? '正在连接...' : runs.connected ? '刷新进度' : '重新连接'}</button>
+        onClick={() => void runs.refresh({ capabilities: true })}><RefreshCw size={14} aria-hidden="true" />{runs.checking ? '正在连接...' : runs.connected ? '刷新进度' : '重新连接'}</button>
       {runs.finished.length > 0 && <button className="secondary" type="button" onClick={() => runs.dismissFinished()}>清除已结束</button>}
     </div>
     {runs.error && <p className="alert" role="alert">{runs.error}</p>}

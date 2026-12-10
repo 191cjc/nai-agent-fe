@@ -1,7 +1,8 @@
 import { makeAutoObservable, runInAction } from 'mobx'
 import { clone, type DatasetRecipeSnapshot } from './recipe'
 import { copyPromptMetadata } from './prompt-sections'
-import { ApiFailure, errorText, type CharacterRunRequest, type DatasetItem, type ExperimentRunDefinition, type ExperimentRunRange, type ExperimentRunState, type GenerationRequest, WorkspaceApi } from './api'
+import { ApiFailure, errorText, type Capabilities, type CharacterRunRequest, type DatasetItem, type ExperimentRunDefinition, type ExperimentRunRange, type ExperimentRunState, type GenerationRequest, WorkspaceApi } from './api'
+import { laneConcurrencyMax, type ExternalImageMode } from './image-providers'
 
 /** Runs that left the queue this session, shown until dismissed. */
 const MAX_FINISHED = 5
@@ -29,10 +30,12 @@ export class StyleRunStore {
   createError = ''
   stopError = ''
   stoppingIds: string[] = []
+  capabilities: Capabilities | null = null
   private observing = false
   private epoch = 0
   private requestVersion = 0
   private controller: AbortController | null = null
+  private capController: AbortController | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
 
   constructor(private readonly api: WorkspaceApi, private readonly onProgress: () => void) {
@@ -62,10 +65,30 @@ export class StyleRunStore {
     return this.definition
   }
 
+  laneConcurrencyMax(lane: ExternalImageMode): number | null {
+    return laneConcurrencyMax(this.capabilities, lane)
+  }
+
+  private loadCapabilities(): void {
+    if (!this.observing) return
+    const epoch = this.epoch
+    this.capController?.abort()
+    const controller = new AbortController()
+    this.capController = controller
+    void this.api.capabilities(controller.signal).then(value => {
+      if (this.observing && epoch === this.epoch && this.capController === controller) {
+        this.capController = null
+        runInAction(() => { this.capabilities = value })
+      }
+    }).catch(() => {
+      if (this.capController === controller) this.capController = null
+    })
+  }
+
   enterWorkspace(): void {
     if (this.observing) return
     this.observing = true
-    void this.refresh()
+    void this.refresh({ capabilities: true })
   }
 
   private beginRequest(): { epoch: number; version: number; controller: AbortController } {
@@ -206,8 +229,10 @@ export class StyleRunStore {
   }
 
   /** Read the queue, confirm an unknown create, and settle runs that left the queue. */
-  async refresh(): Promise<void> {
+  async refresh(options: { capabilities?: boolean } = {}): Promise<void> {
     if (!this.observing || this.creating) return
+    if (options.capabilities) this.loadCapabilities()
+    const wasConnected = this.connected
     const { epoch, version, controller } = this.beginRequest()
     this.checking = true
     const pendingId = this.pendingId
@@ -218,6 +243,7 @@ export class StyleRunStore {
         this.error = ''
         return this.acceptQueue(runs)
       })
+      if (!wasConnected && this.connected && !options.capabilities) this.loadCapabilities()
       const lookups = [...left, ...(pendingId && !runs.some(run => run.id === pendingId) ? [pendingId] : [])]
       for (const id of lookups) {
         let run: ExperimentRunState | null = null
@@ -313,6 +339,7 @@ export class StyleRunStore {
       if (epoch === this.epoch && this.observing) runInAction(() => { this.acceptRun(run) })
       return ''
     } catch (error) {
+      if (error instanceof ApiFailure && error.code === 'gpt_concurrency_too_high') this.loadCapabilities()
       return errorText(error)
     }
   }
@@ -337,6 +364,8 @@ export class StyleRunStore {
     this.observing = false
     this.controller?.abort()
     this.controller = null
+    this.capController?.abort()
+    this.capController = null
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     this.initialized = false
@@ -353,6 +382,7 @@ export class StyleRunStore {
     this.definition = null
     this.pendingId = null
     this.missing = false
+    this.capabilities = null
     this.error = ''
     this.createError = ''
     this.stopError = ''

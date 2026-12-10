@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { EXTERNAL_IMAGE, GEMINI_SIZES, GPT_SIZES, externalImageParameters, isExternalImageMode, sizeForShape, supportedSize } from './image-providers.ts'
+import { EXTERNAL_IMAGE, GEMINI_SIZES, GPT_SIZES, externalImageParameters, isExternalImageMode, laneConcurrencyMax, parallelismLabel, parseParallelismInput, sizeForShape, supportedSize } from './image-providers.ts'
 import { characterCategories, characterPrompts } from './character-prompts.ts'
 import { characterStylePresets, defaultCharacterStyles } from './style-presets.ts'
 
@@ -95,4 +95,31 @@ test('triple-mix recommended category ids exist in GPT, Gemini and Precise libra
   for (const id of ['char-gpt-sitting', 'char-gpt-daily', 'char-gpt-ground']) assert.ok(geminiCats.has(id), id)
   for (const id of ['char-precise-balance', 'char-precise-combat']) assert.ok(preciseCats.has(id), id)
   assert.ok(characterPrompts('gemini').some(item => item.category === 'char-gpt-sitting'))
+})
+
+test('lane concurrency helpers read per-lane server limits and validate inputs against them', () => {
+  const caps = {
+    gpt_image: true, gpt_image_model: 'gpt-x', gpt_concurrency_max: 15,
+    gemini_image: true, gemini_image_model: 'gemini-x', gemini_concurrency_max: 4,
+    novelai_images: true, trait_advice: true,
+  }
+  assert.equal(laneConcurrencyMax(caps, 'gpt'), 15)
+  assert.equal(laneConcurrencyMax(caps, 'gemini'), 4)
+  assert.equal(laneConcurrencyMax(null, 'gemini'), null)
+  assert.equal(laneConcurrencyMax({ ...caps, gemini_concurrency_max: 0 }, 'gemini'), null)
+  assert.equal(laneConcurrencyMax({ ...caps, gemini_concurrency_max: 17 }, 'gemini'), null)
+
+  assert.equal(parallelismLabel(null, 4), '同时生成：服务器上限（4 条）')
+  assert.equal(parallelismLabel(2, 4), '同时生成：2 条（上限 4）')
+  assert.equal(parallelismLabel(null, null), '同时生成：服务器上限 条')
+  assert.equal(parallelismLabel(3, null), '同时生成：3 条')
+
+  assert.deepEqual(parseParallelismInput('4', 4), { value: 4, error: '' })
+  assert.deepEqual(parseParallelismInput(' 12 ', 12), { value: 12, error: '' })
+  assert.deepEqual(parseParallelismInput('15', 4), { value: null, error: '请输入 1–4 的整数。' })
+  assert.deepEqual(parseParallelismInput('15', 15), { value: 15, error: '' })
+  assert.deepEqual(parseParallelismInput('16', null), { value: 16, error: '' })
+  assert.deepEqual(parseParallelismInput('17', null), { value: null, error: '请输入 1–16 的整数。' })
+  assert.deepEqual(parseParallelismInput('2', 1), { value: null, error: '当前服务器上限为 1 条。' })
+  assert.deepEqual(parseParallelismInput('1e1', 15), { value: null, error: '请输入 1–15 的整数。' })
 })

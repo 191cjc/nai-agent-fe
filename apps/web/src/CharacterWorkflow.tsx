@@ -13,7 +13,7 @@ import { DEFAULT_NOVELAI_NEGATIVE_PROMPT } from './generation-defaults'
 import { defaultCharacterStyles, characterStylePresets } from './style-presets'
 import { characterCategories, type CharacterMode } from './character-prompts'
 import { datasetItems, GPT_SIZES, NAI_SHAPE_SIZES, MAX_STYLE_POOL, MAX_TRAITS_LENGTH, type DatasetEntry } from './dataset-run'
-import { EXTERNAL_IMAGE, GEMINI_SIZES, isExternalImageMode, sizeForShape, supportedSize, type ExternalImageMode } from './image-providers'
+import { EXTERNAL_IMAGE, GEMINI_SIZES, MAX_EXTERNAL_CONCURRENCY, isExternalImageMode, laneConcurrencyMax, sizeForShape, supportedSize, type ExternalImageMode } from './image-providers'
 import { appendTag, presetPrompts, MAX_AVOID_TRAITS_LENGTH, MAX_KEY_TRAITS_LENGTH } from './character-key-traits'
 import type { ComfyLora } from './comfy-api'
 import { VIEW_LABELS, workflowActive, type SimilarWorkflow, type WorkflowAdvice, type WorkflowDraft, type WorkflowProviderConfig, type WorkflowView } from './character-workflow-types'
@@ -72,7 +72,7 @@ function externalAvailable(capabilities: Capabilities | null, provider: External
 }
 
 function externalConcurrencyMax(capabilities: Capabilities | null, provider: ExternalImageMode): number {
-  return (provider === 'gemini' ? capabilities?.gemini_concurrency_max : capabilities?.gpt_concurrency_max) ?? 16
+  return laneConcurrencyMax(capabilities, provider) ?? MAX_EXTERNAL_CONCURRENCY
 }
 
 function preparationProvider(draft: WorkflowDraft): ExternalImageMode {
@@ -610,7 +610,7 @@ const ExecutionSettings = observer(({ app, slot, provider }: { app: AppStore; sl
         <label className="field"><span>服务器配置的 {PROVIDER_LABELS[external]} 模型</span><input value={(external === 'gemini' ? store.capabilities?.gemini_image_model ?? EXTERNAL_IMAGE.gemini.defaultModel : store.capabilities?.gpt_image_model) ?? p.model} readOnly /></label>
         {external === 'gpt' && <label className="field"><span>质量</span><select value={config.gpt_quality ?? 'auto'} onChange={event => update({ gpt_quality: event.target.value === 'auto' ? null : event.target.value as WorkflowProviderConfig['gpt_quality'] })}>
           <option value="auto">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>}
-        <label className="field"><span>同时生成条数（留空为最大）</span><input type="number" min={1} max={concurrencyMax} value={config.gpt_concurrency ?? ''} onChange={event => update({ gpt_concurrency: event.target.value === '' ? null : Number(event.target.value) })} /></label>
+        <label className="field"><span>同时生成条数（1–{concurrencyMax}，留空为最大）</span><input type="number" min={1} max={concurrencyMax} placeholder={String(concurrencyMax)} value={config.gpt_concurrency ?? ''} onChange={event => update({ gpt_concurrency: event.target.value === '' ? null : Number(event.target.value) })} /></label>
       </> : <>
         <label className="field"><span>NovelAI 模型</span><select value={p.model} onChange={event => parameter({ model: event.target.value })}>{PRECISE_MODELS.map(model => <option key={model} value={model}>{model}</option>)}</select></label>
         <label className="field"><span>采样器</span><input value={p.sampler} maxLength={100} onChange={event => parameter({ sampler: event.target.value })} /></label>
