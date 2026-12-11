@@ -1252,7 +1252,10 @@ img.image-mirrored { transform: scaleX(-1); }
 .comfy-tile-first { border-style: dashed; opacity: .9; }
 .field input[aria-invalid='true'] { border-color: #d37a83; }
 @media (max-width: 1250px) {
-  .scene-builder { grid-template-columns: 260px minmax(0, 1fr); }
+  /* Tablets (iPad): the settings column wraps to a second row, so the builder is taller than
+     the scrolling dialog body. Keep its full height; when it shrank, row 1 collapsed and the
+     expanded figure panel (LoRA selects, more options) slid under the settings column. */
+  .scene-builder { grid-template-columns: 260px minmax(0, 1fr); flex-shrink: 0; }
   .scene-right { grid-column: 1 / -1; height: auto; max-height: none; overflow: visible; }
   .scene-right-body { overflow: visible; }
 }
