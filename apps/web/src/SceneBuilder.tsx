@@ -223,7 +223,7 @@ const FiguresPanel = observer(({ scene }: { scene: SceneStore }) => <section cla
         <span className="scene-dot" style={{ background: figureColor(index) }} aria-hidden="true" />
         <strong>人物 {index + 1}</strong>
         <span>{preset ? preset.name : figure.character_preset ? '（已删预设）' : '无 LoRA'}</span>
-        {missingAnima && <small className="scene-fig-tag warn" title="该预设尚未绑定 Anima LoRA">无Anima</small>}
+        {missingAnima && <small className="scene-fig-tag warn">预设未绑定 Anima</small>}
         {!missingAnima && lora.name && <small className="scene-fig-tag ok" title={lora.name}>{vKind === 'combobody' ? '切片' : vKind === 'nostyleleak' ? '×0.2' : 'LoRA'}</small>}
         {scene.draft.base?.inpaint && figure.repaint === false && <small className="scene-fig-tag">原样</small>}
       </button>
@@ -287,13 +287,22 @@ const FigurePanel = observer(({ store, scene, figure, index, onCharacters }: {
         <option value="">无 LoRA</option>
         {scene.characters.map(item => {
           const hasLora = scene.isAnima ? Boolean(item.anima_lora_name) : Boolean(item.lora_name)
-          return <option key={item.id} value={item.id}>{item.name}{hasLora ? '' : (scene.isAnima ? '（无 Anima LoRA）' : '（无 LoRA）')}</option>
+          return <option key={item.id} value={item.id}>{item.name}{hasLora ? '' : (scene.isAnima ? '（预设未绑定 Anima）' : '（无 LoRA）')}</option>
         })}
         {figure.character_preset && !preset && <option value={figure.character_preset}>（已删除的预设）</option>}
       </select></label>
       {activeLora.name && <NumberField label={`强度（默认 ${activeLora.strength}）`} value={figure.lora_strength} min={-4} max={4} step={0.05} allowEmpty
         placeholder={String(activeLora.strength)} onChange={value => scene.updateFigure(figure.id, item => { item.lora_strength = value }, 'strength')} />}
     </div>
+    {scene.isAnima && preset && <label className="field"><span>此人物的 Anima LoRA</span>
+      <select value={figure.lora_name ?? ''} onChange={event => {
+        const name = event.target.value || null
+        scene.updateFigure(figure.id, item => { item.lora_name = name })
+      }}>
+        <option value="">{preset.anima_lora_name ? `使用预设 · ${preset.anima_lora_name}` : '仅使用角色特征词'}</option>
+        {figure.lora_name && !otherAnimaLoras.some(item => item.file_name === figure.lora_name) && <option>{figure.lora_name}</option>}
+        {otherAnimaLoras.map(item => <option key={item.sha256} value={item.file_name}>{loraLabel(item)}</option>)}
+      </select></label>}
     {scene.isAnima && activeLora.name && (variants.length > 1 || (fullVariant && !hasCombo)) && <div className="lora-variant-bar">
       <div className="scene-sec-head">
         <span className="scene-mini-label">角色权重版本</span>
@@ -630,6 +639,9 @@ const StyleAndSamplerPanel = observer(({ store, scene }: { store: ComfyStore; sc
   const isAnima = scene.isAnima
   const matchingLoras = store.loras.filter(item => isAnima ? item.arch === 'anima' : item.arch !== 'anima')
   const loraOptions = matchingLoras.length ? matchingLoras : store.loras
+  const styleOptions = matchingLoras.filter(item => item.kind !== 'character')
+  const styleTrigger = (name: string | null) => /^aoqistyle(?:[_.-]|$)/i.test(name ?? '') ? 'aoqistyle' : ''
+  const suggestedTrigger = styleTrigger(d.style.lora)
   return <section className="scene-section" data-step="style" aria-label="画风与提示词">
     <StylePresetBar<ComfyStyleSettings> client={store.client} target="comfy" model={d.sampler.checkpoint}
       capture={() => ({
@@ -647,12 +659,19 @@ const StyleAndSamplerPanel = observer(({ store, scene }: { store: ComfyStore; sc
         draft.sampler.name = draft.base ? settings.sampler.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' : settings.sampler
       })} />
     <div className="scene-grid2">
-      <label className="field"><span>画风 LoRA</span><input list="scene-style-loras" value={d.style.lora ?? ''} maxLength={160} placeholder="无"
-        onChange={event => { const value = event.target.value.trim() || null; set(draft => { draft.style.lora = value }, 'style-lora') }} /></label>
+      <label className="field"><span>画风 LoRA</span><select value={d.style.lora ?? ''} onChange={event => {
+        const name = event.target.value || null
+        set(draft => { draft.style.lora = name; draft.style.trigger = styleTrigger(name) }, 'style-lora')
+      }}>
+        <option value="">无</option>
+        {d.style.lora && !styleOptions.some(item => item.file_name === d.style.lora) && <option value={d.style.lora}>{d.style.lora}</option>}
+        {styleOptions.map(item => <option key={item.sha256} value={item.file_name}>{loraLabel(item)}</option>)}
+      </select></label>
       <NumberField label="画风强度" value={d.style.strength} min={-4} max={4} step={0.05} onChange={value => set(draft => { draft.style.strength = value ?? 1 }, 'style-strength')} />
     </div>
     <datalist id="scene-style-loras">{loraOptions.map(item => <option key={item.sha256} value={item.file_name} label={loraLabel(item)} />)}</datalist>
     <label className="field"><span>画风触发词</span><input value={d.style.trigger} maxLength={200} onChange={event => { const value = event.target.value; set(draft => { draft.style.trigger = value }, 'trigger') }} /></label>
+    {d.style.lora && <small className="subtle" aria-live="polite">{suggestedTrigger ? `推荐触发词：${suggestedTrigger}（可修改）` : '触发词未登记，可按模型说明填写。'}</small>}
     {isAnima && <div className="scene-grid2">
       <label className="field"><span>全局默认去画风负权（可选，角色未单独设时生效）</span>
         <input list="scene-style-loras" value={d.style.negative_lora ?? ''} maxLength={160} placeholder="如 gpt_style（留空＝不用）"
