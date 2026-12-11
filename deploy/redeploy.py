@@ -293,7 +293,7 @@ def active_counts(database: Path) -> dict[str, int]:
         ):
             connection.execute("PRAGMA query_only = ON")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if not 3 <= version <= 31:
+            if not 3 <= version <= 32:
                 raise DeployError(
                     "Unsupported live schema; use a reviewed manual upgrade"
                 )
