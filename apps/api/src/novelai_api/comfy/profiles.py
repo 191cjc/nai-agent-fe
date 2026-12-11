@@ -18,7 +18,8 @@ DEFAULT_TORCH_INDEX = "https://download.pytorch.org/whl/cu128"
 DEFAULT_HF_ENDPOINT = "https://hf-mirror.com"
 MODEL_FOLDERS = (
     "checkpoints", "loras", "vae", "embeddings", "upscale_models", "controlnet", "clip",
-    "clip_vision", "unet", "diffusion_models", "text_encoders", "ultralytics/bbox",
+    "clip_vision", "unet", "diffusion_models", "text_encoders", "model_patches",
+    "ultralytics/bbox",
 )
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
@@ -286,6 +287,48 @@ ANIME_SHARP = ComfyModelFile(
     sha256="7fc60054d291579acac4fb537efd91c80611cbd281ef8b90f434048cc1313b39",
     size=33467822,
 )
+ANIMA_UNET = ComfyModelFile(
+    folder="diffusion_models", file_name="anima-base-v1.0.safetensors",
+    source="hf:circlestone-labs/Anima/split_files/diffusion_models/anima-base-v1.0.safetensors",
+    size=4182218328,
+)
+ANIMA_CLIP = ComfyModelFile(
+    folder="text_encoders", file_name="qwen_3_06b_base.safetensors",
+    source="hf:circlestone-labs/Anima/split_files/text_encoders/qwen_3_06b_base.safetensors",
+    size=1192135096,
+)
+ANIMA_VAE = ComfyModelFile(
+    folder="vae", file_name="qwen_image_vae.safetensors",
+    source="hf:circlestone-labs/Anima/split_files/vae/qwen_image_vae.safetensors",
+    size=253806246,
+)
+ANIMA_LLLITE_ANY = ComfyModelFile(
+    folder="model_patches", file_name="anima-lllite-any-test-like-v2.safetensors",
+    source="hf:Comfy-Org/Anima-LLLite/model_patches/anima-lllite-any-test-like-v2.safetensors",
+)
+ANIMA_LLLITE_INPAINT = ComfyModelFile(
+    folder="model_patches", file_name="anima-lllite-inpainting-v2.safetensors",
+    source="hf:Comfy-Org/Anima-LLLite/model_patches/anima-lllite-inpainting-v2.safetensors",
+)
+ANIMA_LLLITE_NODE = ComfyCustomNode(
+    name="ComfyUI-Anima-LLLite",
+    git_url="https://github.com/kohya-ss/ComfyUI-Anima-LLLite",
+)
+ANIMA_MODELS = [
+    ANIMA_UNET, ANIMA_CLIP, ANIMA_VAE, ANIMA_LLLITE_ANY, ANIMA_LLLITE_INPAINT,
+    FACE_YOLO, HAND_YOLO, ANIME_SHARP,
+]
+ANIMA_NODES = [IMPACT_NODE, IMPACT_SUBPACK_NODE, ANIMA_LLLITE_NODE]
+ANIMA_IMAGE = ComfyProfileDefinition(
+    hf_endpoint="https://huggingface.co",
+    models=ANIMA_MODELS,
+    custom_nodes=ANIMA_NODES,
+)
+ANIMA_CN_IMAGE = ComfyProfileDefinition(
+    hf_endpoint=DEFAULT_HF_ENDPOINT,
+    models=ANIMA_MODELS,
+    custom_nodes=ANIMA_NODES,
+)
 CUSTOM_IMAGE_DIR = "/root/comfyui-nai"
 # The operator's rental image (ComfyUI under /root/comfyui-nai): every step only
 # verifies what is already there and fills in anything missing.
@@ -294,6 +337,21 @@ CUSTOM_IMAGE = ComfyProfileDefinition(models=[NOOBAI_EPS, NOOB_OPENPOSE, NOOB_CA
                                       custom_nodes=[PPM_NODE, IMPACT_NODE,
                                                     IMPACT_SUBPACK_NODE])
 PRESETS = (
+    ComfyProfilePreset(
+        key="anima-colab", name="Anima v1.0（主力 / Colab 直连）",
+        description=(
+            "主力方案：Anima v1.0 底模 + Qwen3 文本编码器 + Qwen VAE + LLLite 轻线稿/局部重绘补丁 +"
+            " Impact Pack/Subpack + 4x-AnimeSharp（直连 huggingface.co，适合 Colab / 海外卡）"
+        ),
+        definition=ANIMA_IMAGE,
+    ),
+    ComfyProfilePreset(
+        key="anima-mirror", name="Anima v1.0（国内镜像）",
+        description=(
+            "同 Anima v1.0 主力配置，模型默认走 hf-mirror.com，适合国内租赁卡"
+        ),
+        definition=ANIMA_CN_IMAGE,
+    ),
     ComfyProfilePreset(
         key="noobai-eps-1.1", name="NoobAI-XL eps v1.1",
         description="默认：与已训练 LoRA 相同的底模（约 7.1 GB，远端从 hf-mirror 下载）",

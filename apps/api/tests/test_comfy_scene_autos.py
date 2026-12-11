@@ -127,3 +127,99 @@ def test_full_auto_scene_reports_a_novelai_failure(
         assert comfy.submitted == []
         login(client, database, "bob")
         assert client.get("/api/comfy/scene-autos").json()["items"] == []
+
+
+def test_full_auto_scene_with_anima_regional_and_seq_inpaint(
+    database: Database, private_key: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    monkeypatch.setattr(auto_base, "POLL_SECONDS", 0.01)
+    anima_classes = IMPACT | {
+        "UNETLoader", "CLIPLoader", "VAELoader", "LoraLoaderModelOnly",
+        "ModelPatchLoader", "AnimaLLLiteApply", "Canny", "ImageInvert",
+        "UpscaleModelLoader", "ImageUpscaleWithModel", "ImageScaleBy",
+        "SolidMask", "MaskComposite", "FeatherMask", "SetLatentNoiseMask",
+        "ImageCompositeMasked", "GetImageSize", "MaskToImage", "ImageScale", "ImageToMask",
+    }
+    class AnimaSceneComfy(SceneComfy):
+        def __init__(self):
+            super().__init__()
+            self.classes |= anima_classes
+            self.models["loras"] += [
+                "aoqistyle_anima_1208.safetensors",
+                "hl_anima_combobody.safetensors",
+                "bl_anima_combobody.safetensors",
+            ]
+            self.models["diffusion_models"] = ["anima-base-v1.0.safetensors"]
+            self.models["text_encoders"] = ["qwen_3_06b_base.safetensors"]
+            self.models["vae"] = ["qwen_image_vae.safetensors"]
+            self.models["model_patches"] = [
+                "anima-lllite-any-test-like-v2.safetensors",
+                "anima-lllite-inpainting-v2.safetensors",
+            ]
+
+        def object_info(self, class_type):
+            info = super().object_info(class_type)
+            extra = {
+                "UNETLoader": ("unet_name", "diffusion_models"),
+                "CLIPLoader": ("clip_name", "text_encoders"),
+                "VAELoader": ("vae_name", "vae"),
+                "ModelPatchLoader": ("name", "model_patches"),
+            }
+            if class_type in extra and info:
+                name, folder = extra[class_type]
+                info[class_type]["input"]["required"][name] = [list(self.models[folder])]
+            return info
+
+    comfy = AnimaSceneComfy()
+    connector = SceneConnector(comfy)
+    provider = FakeProvider([GeneratedImage(png("blue", (1216, 832)), "image/png")])
+    with client_with(database, connector, provider) as client:
+        login(client, database, "alice")
+        server_id = ready_server(client, database, connector, private_key)
+        presets = {p["name"]: p for p in client.get("/api/comfy/character-presets").json()[
+            "items"]}
+        # Bind Anima LoRAs to the two starter presets (same shared feature tags).
+        for pname, anima_file in (("Heilong", "hl_anima_combobody.safetensors"),
+                                  ("Bailong", "bl_anima_combobody.safetensors")):
+            p = presets[pname]
+            upd = client.put(f"/api/comfy/character-presets/{p['id']}", headers=ORIGIN, json={
+                "name": p["name"], "lora_name": p["lora_name"], "strength": p["strength"],
+                "anima_lora_name": anima_file, "anima_strength": 1.0,
+                "trigger": p["trigger"], "positive": p["positive"], "negative": p["negative"],
+            })
+            assert upd.status_code == 200, upd.text
+
+        for mode in ("regional", "seq_inpaint"):
+            scene = duo_scene(
+                presets,
+                canvas={"w": 1216, "h": 832},
+                sampler={"checkpoint": "anima-base-v1.0.safetensors", "steps": 32,
+                         "cfg": 4.5, "name": "er_sde", "scheduler": "simple"},
+                style={"lora": "aoqistyle_anima_1208.safetensors", "strength": 1.0,
+                       "trigger": "aoqistyle"},
+                structure={"enabled": True, "passes": "both",
+                           "model": "anima-lllite-any-test-like-v2.safetensors",
+                           "strength": 0.28, "end": 0.45,
+                           "upscale_strength": 0.45, "upscale_end": 0.65,
+                           "low": 0.17, "high": 0.45},
+                novelai={"model": "nai-diffusion-5-full", "sample_count": 1,
+                         "denoise": 0.50, "upscale": 1.5, "upscale_denoise": 0.35,
+                         "repaint_mode": mode},
+            )
+            body = {"id": str(uuid.uuid4()), "server_id": server_id,
+                    "name": f"anima-{mode}", "scene": scene}
+            created = client.post("/api/comfy/scene-autos", headers=ORIGIN, json=body)
+            assert created.status_code == 202, created.text
+            chain = wait_auto(client, body["id"])
+            assert chain["status"] == "completed", chain
+            run = wait_run(client, chain["run_ids"][0])
+            assert run["status"] == "completed", run
+            assert run["scene"]["base"]["repaint_mode"] == mode
+            graph = comfy.submitted[-1][1]
+            classes = {node["class_type"] for node in graph.values()}
+            assert {"UNETLoader", "CLIPLoader", "VAELoader", "AnimaLLLiteApply"} <= classes
+            assert not (classes & {"LatentToMaskBB", "AttentionCouplePPM", "CLIPNegPip"})
+            if mode == "seq_inpaint":
+                assert {"SetLatentNoiseMask", "ImageCompositeMasked"} <= classes
+            else:
+                assert "RegionalSampler" in classes

@@ -2,13 +2,14 @@ import { makeAutoObservable, runInAction } from 'mobx'
 import type { GenerationView, WorkspaceApi } from './api'
 import {
   ComfyApi, comfyErrorText,
-  TRAINING_ACTIVE, type ComfyKey, type ComfyLora, type ComfyLoraLabels, type ComfyPreset, type ComfyTraining, type ComfyProfile, type ComfyProfileDefinition,
+  TRAINING_ACTIVE, type ComfyConnectProfile, type ComfyKey, type ComfyLora, type ComfyLoraArch, type ComfyLoraKind, type ComfyLoraLabels, type ComfyLoraSliceRecipe, type ComfyPreset, type ComfyTraining, type ComfyProfile, type ComfyProfileDefinition,
   type ComfyImage, type ComfyProvisionJob, type ComfyRun, type ComfyTrainingSet, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
 } from './comfy-api'
+import { ANIMA_STYLE_LORA, DEFAULT_STYLE_LORA, isAnimaCheckpoint } from './scene-geometry.ts'
 import { SceneStore, type DraftStorage } from './scene-store'
 import { isSavedCommand, localServerStorage, rememberedServerId, saveServerId, sshCommand, type ServerStorage } from './comfy-server-memory.ts'
 
-export type ComfyTab = 'scene' | 'gallery' | 'training' | 'servers' | 'profiles'
+export type ComfyTab = 'scene' | 'gallery' | 'loras' | 'training' | 'servers' | 'profiles'
 const POLL_MS = 2000
 const MAX_CACHED_IMAGES = 200
 const unfinished = (run: { status: string }) => run.status === 'running' || run.status === 'stopping'
@@ -39,6 +40,7 @@ export class ComfyStore {
   serverId = ''
   // One-line connect
   connectCommand = ''
+  connectProfile: ComfyConnectProfile = 'anima'
   connectConfirm: { fingerprint: string; server: ComfyServer } | null = null
   connectServerId = ''
   readonly scene: SceneStore
@@ -60,6 +62,11 @@ export class ComfyStore {
 
   get api(): ComfyApi { return this.client }
   get readyServers(): ComfyServer[] { return this.servers.filter(server => server.status === 'ready') }
+  get activeServer(): ComfyServer | null { return this.servers.find(server => server.id === this.serverId) ?? null }
+  get activeProvisionJob(): ComfyProvisionJob | null {
+    const id = this.connectServerId || this.serverId
+    return id ? this.provisionJobs[id] ?? null : null
+  }
   get activeRuns(): ComfyRun[] { return this.runs.filter(unfinished) }
   get activeTrainings(): ComfyTraining[] { return this.trainings.filter(item => TRAINING_ACTIVE.includes(item.status)) }
 
@@ -207,13 +214,29 @@ export class ComfyStore {
 
   // One-line connect -----------------------------------------------------------------
   setConnectCommand(value: string): void { this.connectCommand = value; this.connectConfirm = null }
+  setConnectProfile(value: ComfyConnectProfile): void { this.connectProfile = value }
 
   /** Paste-an-ssh-command connect; a new host key comes back for confirmation first. */
   async connect(confirm = false): Promise<void> {
     const command = this.connectCommand.trim()
     if (!command) return
     const fingerprint = confirm ? this.connectConfirm?.fingerprint ?? null : null
-    const result = await this.guarded(() => this.client.connect(command, fingerprint))
+    const profile = this.connectProfile
+    const draft = this.scene.draft
+    const draftAnima = isAnimaCheckpoint(draft.sampler.checkpoint)
+    const styleLora = profile === 'sdxl'
+      ? (draftAnima ? DEFAULT_STYLE_LORA : draft.style.lora)
+      : (draftAnima ? draft.style.lora : ANIMA_STYLE_LORA)
+    const negativeLora = profile !== 'sdxl' && draftAnima ? (draft.style.negative_lora ?? null) : null
+    const extraLoras = profile === 'sdxl' ? [] : Array.from(new Set(
+      draft.figures.flatMap(figure => [
+        ...(figure.lora_name ? [figure.lora_name] : []),
+        ...(figure.negative_lora ? [figure.negative_lora] : []),
+      ]),
+    ))
+    const result = await this.guarded(() => this.client.connect(command, fingerprint, {
+      profile, style_lora: styleLora, negative_lora: negativeLora, extra_loras: extraLoras,
+    }))
     if (!result) return
     runInAction(() => {
       this.replaceServer(result.server)
@@ -359,6 +382,30 @@ export class ComfyStore {
     const saved = await this.guarded(() => this.client.labelLora(sha, labels), 'LoRA 备注已保存。')
     if (saved) runInAction(() => { this.loras = this.loras.map(item => item.sha256 === sha ? saved : item) })
     return saved
+  }
+
+  async sliceLora(sha: string, recipe: ComfyLoraSliceRecipe = 'combobody'): Promise<ComfyLora | undefined> {
+    const created = await this.guarded(() => this.client.sliceLora(sha, recipe))
+    if (created) runInAction(() => {
+      this.loras = [...this.loras.filter(item => item.sha256 !== created.sha256), created]
+        .sort((a, b) => a.file_name.localeCompare(b.file_name))
+      this.notice = `已生成切片 ${created.file_name} 并加入本机 LoRA 库。`
+    })
+    return created
+  }
+
+  async uploadLora(
+    file: Blob,
+    options: { name: string; arch?: ComfyLoraArch; kind?: ComfyLoraKind; display_name?: string; note?: string },
+    callbacks: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal } = {},
+  ): Promise<ComfyLora | undefined> {
+    const created = await this.guarded(() => this.client.uploadLora(file, options, callbacks))
+    if (created) runInAction(() => {
+      this.loras = [...this.loras.filter(item => item.sha256 !== created.sha256), created]
+        .sort((a, b) => a.file_name.localeCompare(b.file_name))
+      this.notice = `已上传 ${created.file_name} 到本机 LoRA 库。`
+    })
+    return created
   }
 
   setServer(id: string): void {

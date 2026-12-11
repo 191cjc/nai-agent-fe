@@ -562,7 +562,17 @@ const PresetFromWorkflow = observer(({ app }: { app: AppStore }) => {
     try {
       const existing = await app.comfy.api.characterPresets()
       if (existing.some(preset => preset.name === name)) { setMessage(`已有名为「${name}」的预设，请换一个名称。`); return }
-      await app.comfy.api.createCharacterPreset({ name, lora_name: form.lora, trigger: form.trigger.trim(), strength, ...prompts })
+      const picked = (loras ?? []).find(item => item.file_name === form.lora)
+      const isAnimaLora = picked ? picked.arch === 'anima' : form.lora.toLowerCase().includes('anima')
+      await app.comfy.api.createCharacterPreset({
+        name,
+        lora_name: isAnimaLora ? null : form.lora,
+        anima_lora_name: isAnimaLora ? form.lora : null,
+        trigger: form.trigger.trim(),
+        strength: isAnimaLora ? 0.7 : strength,
+        anima_strength: isAnimaLora ? strength : 1,
+        ...prompts,
+      })
       setMessage(`已创建角色预设「${name}」，场景作图中可直接选用。`)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '创建预设失败。')
@@ -574,7 +584,7 @@ const PresetFromWorkflow = observer(({ app }: { app: AppStore }) => {
     <label className="field"><span>名称</span><input value={form.name} placeholder={store.detail?.name} maxLength={200} onChange={event => setForm({ ...form, name: event.target.value })} /></label>
     <label className="field"><span>LoRA</span><select value={form.lora} onChange={event => setForm({ ...form, lora: event.target.value })}>
       <option value="">{loras === null ? '读取中…' : '选择 LoRA 库中的文件'}</option>
-      {(loras ?? []).map(lora => <option key={lora.sha256} value={lora.file_name}>{lora.file_name}</option>)}
+      {(loras ?? []).map(lora => <option key={lora.sha256} value={lora.file_name}>[{lora.arch === 'anima' ? 'Anima' : lora.arch === 'sdxl' ? 'SDXL' : '其他'}] {lora.file_name}</option>)}
     </select></label>
     <label className="field"><span>触发词</span><input value={form.trigger} maxLength={200} spellCheck={false} placeholder="例如 aoqinuoya" onChange={event => setForm({ ...form, trigger: event.target.value })} /></label>
     <label className="field"><span>强度</span><input type="number" step="0.05" min={-4} max={4} value={form.strength} onChange={event => setForm({ ...form, strength: event.target.value })} /></label>

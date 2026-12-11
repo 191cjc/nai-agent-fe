@@ -1,10 +1,10 @@
 import { makeAutoObservable, reaction, runInAction } from 'mobx'
 import type {
-  ComfyApi, ComfyCharacterPreset, ComfyCharacterPresetInput, ComfyPosePreset, ComfyPosePresetInput, ComfyRunDetail,
+  ComfyApi, ComfyCharacterPreset, ComfyCharacterPresetInput, ComfyPosePreset, ComfyPosePresetInput, ComfyRequirementResult, ComfyRunDetail,
   ComfyBaseUpload, ComfySceneAuto, ComfySceneCompileResult, ComfySceneDraft,
 } from './comfy-api'
 import {
-  MAX_FIGURES, applyPosePreset, dragJointPose, splitActionTags, type JointDragMode, autoRegion, defaultDraft, featurePrompt, dragRegion, freeSlot, mirrorFigure, newFigure,
+  MAX_FIGURES, applyPosePreset, dragJointPose, isAnimaCheckpoint, splitActionTags, switchArchitecture, type JointDragMode, type SceneArchitecture, autoRegion, defaultDraft, featurePrompt, dragRegion, freeSlot, mirrorFigure, newFigure,
   normalizeDraft, refitFigure, restoreJoint, rotateFigure, scaleFigure, stripRegions, toScene, translateFigure, withBase, withComfyBase,
   type DraftFigure, type Point, type Scene, type SceneDraft,
 } from './scene-geometry.ts'
@@ -14,7 +14,7 @@ import type { GenerationView } from './api'
 
 export type SceneClient = Pick<ComfyApi, 'characterPresets' | 'createCharacterPreset' | 'updateCharacterPreset' | 'deleteCharacterPreset'
   | 'posePresets' | 'createPosePreset' | 'updatePosePreset' | 'deletePosePreset' | 'compileScene' | 'poseImage' | 'createSceneRun'
-  | 'sceneDraft' | 'saveSceneDraft'> & Partial<Pick<ComfyApi, 'createSceneAuto' | 'sceneAutos' | 'run' | 'baseUploads' | 'uploadBase' | 'deleteBaseUpload'>>
+  | 'sceneDraft' | 'saveSceneDraft'> & Partial<Pick<ComfyApi, 'createSceneAuto' | 'sceneAutos' | 'run' | 'baseUploads' | 'uploadBase' | 'deleteBaseUpload' | 'checkScene'>>
 export type DraftStorage = Pick<Storage, 'getItem' | 'removeItem'>
 export type DraftSyncStatus = 'loading' | 'load_error' | 'conflict' | 'saving' | 'error' | 'unsaved' | 'saved'
 export type RegionHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w'
@@ -73,6 +73,7 @@ export class SceneStore {
   error = ''
   notice = ''
   compiled: ComfySceneCompileResult | null = null
+  serverCheck: ComfyRequirementResult | null = null
   /** Recently uploaded repaint bases (newest first); loaded on demand. */
   baseUploads: ComfyBaseUpload[] = []
   past: string[] = []
@@ -103,7 +104,7 @@ export class SceneStore {
     makeAutoObservable<SceneStore, 'options' | 'lastKey' | 'lastAt' | 'gesture' | 'persistence' | 'epoch' | 'saveAgain' | 'autoTimer' | 'announced'>(this,
       { options: false, lastKey: false, lastAt: false, gesture: false, persistence: false, epoch: false, saveAgain: false,
         autoTimer: false, announced: false,
-        character: false, isPromptAuto: false, poseInput: false },
+        character: false, characterLora: false, figureLora: false, figureNegativeLora: false, isPromptAuto: false, poseInput: false },
       { autoBind: true })
     const stop = reaction(() => this.payload, () => { void this.save() }, { delay: SAVE_DELAY_MS })
     // A reload or tab switch right after an edit must not lose it: save when the page is hidden.
@@ -126,18 +127,77 @@ export class SceneStore {
   get canUndo(): boolean { return this.past.length > 0 }
   get canRedo(): boolean { return this.future.length > 0 }
 
+  get isAnima(): boolean { return isAnimaCheckpoint(this.draft.sampler.checkpoint) }
+
   character(id: string | null): ComfyCharacterPreset | undefined {
     return id ? this.characters.find(item => item.id === id) : undefined
   }
 
-  /** Figures that load a character LoRA (each one adds a model patch; > 2 is untested). */
+  /** Active-architecture LoRA slot and default strength for a character preset. */
+  characterLora(preset: ComfyCharacterPreset | null | undefined): { name: string | null; strength: number } {
+    if (!preset) return { name: null, strength: this.isAnima ? 1 : 0.7 }
+    return this.isAnima
+      ? { name: preset.anima_lora_name ?? null, strength: preset.anima_strength ?? 1 }
+      : { name: preset.lora_name ?? null, strength: preset.strength }
+  }
+
+  /** Effective LoRA for a figure (figure override wins over character preset). */
+  figureLora(figure: DraftFigure): { name: string | null; strength: number; presetName: string | null; isOverride: boolean } {
+    const preset = this.character(figure.character_preset)
+    const base = this.characterLora(preset)
+    const override = figure.lora_name?.trim() || null
+    const name = override ?? base.name
+    return { name, strength: base.strength, presetName: base.name, isOverride: Boolean(override && override !== base.name) }
+  }
+
+  /** Effective Anima negative style-strip LoRA for a figure (mirrors backend precedence). */
+  figureNegativeLora(figure: DraftFigure): {
+    lora: string | null; strength: number; source: 'off' | 'figure' | 'preset' | 'scene' | 'none'
+    inheritedLora: string | null; inheritedStrength: number; inheritedSource: 'preset' | 'scene' | 'none'
+  } {
+    const preset = this.character(figure.character_preset)
+    const presetNeg = preset?.anima_negative_lora?.trim() || null
+    const presetStr = preset?.anima_negative_strength ?? -1
+    const sceneNeg = this.draft.style.negative_lora?.trim() || null
+    const sceneStr = this.draft.style.negative_strength ?? 0
+    const inheritedLora = presetNeg ?? (sceneNeg && Math.abs(sceneStr) > 1e-6 ? sceneNeg : null)
+    const inheritedStrength = presetNeg ? presetStr : (sceneNeg ? sceneStr : -1)
+    const inheritedSource: 'preset' | 'scene' | 'none' = presetNeg ? 'preset' : (inheritedLora ? 'scene' : 'none')
+    if (figure.negative_lora === '') {
+      return { lora: null, strength: 0, source: 'off', inheritedLora, inheritedStrength, inheritedSource }
+    }
+    if (figure.negative_lora) {
+      return {
+        lora: figure.negative_lora, strength: figure.negative_strength ?? -1, source: 'figure',
+        inheritedLora, inheritedStrength, inheritedSource,
+      }
+    }
+    if (presetNeg) {
+      return {
+        lora: presetNeg, strength: figure.negative_strength ?? presetStr, source: 'preset',
+        inheritedLora, inheritedStrength, inheritedSource,
+      }
+    }
+    if (sceneNeg && Math.abs(figure.negative_strength ?? sceneStr) > 1e-6) {
+      return {
+        lora: sceneNeg, strength: figure.negative_strength ?? sceneStr, source: 'scene',
+        inheritedLora, inheritedStrength, inheritedSource,
+      }
+    }
+    return { lora: null, strength: 0, source: 'none', inheritedLora, inheritedStrength, inheritedSource }
+  }
+
+  /** Figures that load a character LoRA for the active model architecture. */
   get characterLoraCount(): number {
-    return this.draft.figures.filter(figure => Boolean(this.character(figure.character_preset)?.lora_name)).length
+    return this.draft.figures.filter(figure => Boolean(this.figureLora(figure).name)).length
   }
 
   /** Client-side problems shown before a run (the server validates again). */
   get problems(): string[] {
     const problems: string[] = []
+    if (this.isAnima && this.draft.figures.length > 1 && !this.draft.base && !this.draft.novelai) {
+      problems.push('Anima 多人场景需要先上传底图或开启「NovelAI 自动底图」（无底图模式仅支持单人直出）。')
+    }
     if (this.draft.figures.length > 1 && this.draft.figures.some(figure => !figure.region && !autoRegion(figure.joints))) {
       problems.push('多人场景中每个人物都需要区域框或至少一个可见关节。')
     }
@@ -149,8 +209,27 @@ export class SceneStore {
 
   get warnings(): string[] {
     const warnings: string[] = []
-    if (this.characterLoraCount > 2) warnings.push(`使用了 ${this.characterLoraCount} 个角色 LoRA；超过 2 个尚未实测，效果可能不稳定。`)
+    if (!this.isAnima && this.characterLoraCount > 2) {
+      warnings.push(`使用了 ${this.characterLoraCount} 个角色 LoRA；超过 2 个尚未实测，效果可能不稳定。`)
+    }
+    if (this.isAnima) {
+      const missingAnima = this.draft.figures
+        .map((figure, idx) => {
+          const preset = this.character(figure.character_preset)
+          return preset && !this.figureLora(figure).name && preset.lora_name ? `人物 ${idx + 1}（${preset.name}）` : null
+        })
+        .filter((text): text is string => Boolean(text))
+      if (missingAnima.length) warnings.push(`${missingAnima.join('、')} 尚未配置 Anima LoRA，将仅使用特征词。`)
+    }
     return warnings
+  }
+
+  /** Switch the draft between Anima v1.0 and legacy NoobAI-XL (undoable). */
+  setArchitecture(arch: SceneArchitecture): void {
+    const next = switchArchitecture(this.draft, arch)
+    if (next === this.draft) return
+    this.checkpoint()
+    this.replace(next)
   }
 
   /** Default run name: the assigned character names, else the server default. */
@@ -331,7 +410,7 @@ export class SceneStore {
 
   private replace(draft: SceneDraft): void {
     this.draft = draft
-    this.lastKey = ''; this.gesture = null; this.compiled = null
+    this.lastKey = ''; this.gesture = null; this.compiled = null; this.serverCheck = null
     if (!draft.figures.some(figure => figure.id === this.selectedId)) this.selectedId = draft.figures[0]?.id ?? null
     this.selectedJoint = null
   }
@@ -340,7 +419,7 @@ export class SceneStore {
   update(recipe: (draft: SceneDraft) => void, key = ''): void {
     this.checkpoint(key)
     recipe(this.draft)
-    this.compiled = null
+    this.compiled = null; this.serverCheck = null
   }
 
   updateFigure(id: string, recipe: (figure: DraftFigure) => void, key = ''): void {
@@ -348,13 +427,13 @@ export class SceneStore {
     if (!figure) return
     this.checkpoint(key ? `${key}:${id}` : '')
     recipe(figure)
-    this.compiled = null
+    this.compiled = null; this.serverCheck = null
   }
 
   private setFigure(id: string, next: DraftFigure): void {
     const index = this.draft.figures.findIndex(item => item.id === id)
     if (index >= 0) this.draft.figures[index] = next
-    this.compiled = null
+    this.compiled = null; this.serverCheck = null
   }
 
   // Canvas and figures --------------------------------------------------------------------
@@ -422,7 +501,7 @@ export class SceneStore {
     const base = this.gesture?.id === id ? this.gesture.base.joints : figure.joints
     figure.joints = dragJointPose(base, joint, point, mode, this.aspect)
     this.selectedJoint = joint
-    this.compiled = null
+    this.compiled = null; this.serverCheck = null
   }
 
   setLinkJoints(value: boolean): void { this.linkJoints = value }
@@ -483,7 +562,10 @@ export class SceneStore {
     this.updateFigure(id, figure => {
       const auto = this.isPromptAuto(figure)
       figure.character_preset = presetId
+      figure.lora_name = null
       figure.lora_strength = null
+      figure.negative_lora = null
+      figure.negative_strength = null
       if (auto || replacePrompt) figure.prompt = featurePrompt(preset)
     })
   }
@@ -533,8 +615,8 @@ export class SceneStore {
   async cleanCharacterActions(): Promise<number> {
     let changed = 0
     for (const preset of this.charactersWithActions) {
-      const { name, lora_name, trigger, strength, negative } = preset
-      const saved = await this.saveCharacter({ name, lora_name, trigger, strength, negative, positive: splitActionTags(preset.positive).features }, preset.id)
+      const { name, lora_name, anima_lora_name, trigger, strength, anima_strength, negative } = preset
+      const saved = await this.saveCharacter({ name, lora_name, anima_lora_name, trigger, strength, anima_strength, negative, positive: splitActionTags(preset.positive).features }, preset.id)
       if (!saved) break
       changed += 1
     }
@@ -707,11 +789,24 @@ export class SceneStore {
   }
 
   // Server actions ------------------------------------------------------------------------
-  async checkWorkflow(): Promise<void> {
+  async checkWorkflow(serverId?: string): Promise<void> {
     const result = await this.guarded(() => this.options.client.compileScene(this.scene))
-    if (result) runInAction(() => {
+    if (!result) return
+    let check: ComfyRequirementResult | null = null
+    if (serverId && this.options.client.checkScene) {
+      check = await this.guarded(() => this.options.client.checkScene!(serverId, this.scene)) ?? null
+    }
+    runInAction(() => {
       this.compiled = result
-      this.notice = result.warnings.length ? '' : `工作流检查通过：${Object.keys(result.graph).length} 个节点，LoRA：${result.loras.join('、') || '无'}。`
+      this.serverCheck = check
+      if (check && !check.ready) {
+        this.notice = ''
+        return
+      }
+      const suffix = check ? '；服务器节点与模型全部就绪' : ''
+      this.notice = result.warnings.length
+        ? ''
+        : `工作流检查通过：${Object.keys(result.graph).length} 个节点，LoRA：${result.loras.join('、') || '无'}${suffix}。`
     })
   }
 
@@ -800,7 +895,7 @@ export class SceneStore {
         other.mask = encodeMask(cells)
       }
     }
-    this.compiled = null
+    this.compiled = null; this.serverCheck = null
   }
 
   clearMask(id: string): void {
@@ -812,7 +907,7 @@ export class SceneStore {
     if (this.autoTimer) { clearTimeout(this.autoTimer); this.autoTimer = null }
     this.autos = []; this.announced.clear()
     this.epoch += 1
-    this.characters = []; this.poses = []; this.compiled = null
+    this.characters = []; this.poses = []; this.compiled = null; this.serverCheck = null
     this.error = ''; this.notice = ''; this.acting = false
     this.draft = defaultDraft(); this.selectedId = this.draft.figures[0]?.id ?? null; this.selectedJoint = null
     this.past = []; this.future = []; this.lastKey = ''; this.gesture = null

@@ -26,7 +26,8 @@ export const MorePage = observer(({ store, onPanel, onHistoryMode }: {
     {item('LoRA 训练', GraduationCap, () => comfy('training'))}
     <h3>ComfyUI</h3>
     {item('GPU 服务器', Server, () => comfy('servers'))}
-    {item('环境配置 / LoRA 库', Package, () => comfy('profiles'))}
+    {item('LoRA 库', Package, () => comfy('loras'))}
+    {item('环境配置', Settings2, () => comfy('profiles'))}
     <button type="button" className="more-item danger" disabled={store.auth.loggingOut} onClick={() => void store.auth.logout()}>
       <LogOut size={18} aria-hidden="true" /><span>退出登录</span></button>
   </div>

@@ -11,7 +11,12 @@ export interface SceneFigure {
   joints: Joint[]
   region: Region | null
   character_preset: string | null
+  /** Optional per-figure LoRA override (e.g. switch between full vs _combobody slice). */
+  lora_name?: string | null
   lora_strength: number | null
+  /** Per-figure Anima negative style-strip LoRA override: null/absent = inherit, "" = disabled, "*.safetensors" = override. */
+  negative_lora?: string | null
+  negative_strength?: number | null
   prompt: string
   extra_negative: string
   /** Brush region (NovelAI-base repaints): run lengths on the 8-px grid, see mask-paint.ts. */
@@ -20,6 +25,8 @@ export interface SceneFigure {
   repaint?: boolean
 }
 
+export type SceneArchitecture = 'anima' | 'sdxl'
+export type AnimaRepaintMode = 'regional' | 'seq_inpaint'
 export type RepaintMode = 't4' | 'regional' | 'off'
 /**
  * The picture repainted with character LoRAs instead of drawing from the skeleton: a stored NovelAI result
@@ -30,7 +37,7 @@ export interface SceneBase {
   generation_id: string | null; image_index: number; upload_id: string | null
   comfy_image_id?: string | null; source_run_id?: string | null
   denoise: number; upscale: number; upscale_denoise: number; upscale_model: string
-  inpaint?: boolean; feather?: number
+  inpaint?: boolean; feather?: number; repaint_mode?: AnimaRepaintMode
 }
 export type BaseSource = { generation_id: string; image_index: number } | { upload_id: string }
 export const DEFAULT_REFINE_DENOISE = 0.45
@@ -43,6 +50,8 @@ export function baseImagePath(base: Pick<SceneBase, 'generation_id' | 'image_ind
 }
 export const DEFAULT_BASE_DENOISE = 0.55
 export const DEFAULT_UPSCALE_DENOISE = 0.5
+export const ANIMA_BASE_DENOISE = 0.5
+export const ANIMA_UPSCALE_DENOISE = 0.35
 /** Upscale pass: model 4x then scale down (sharper lines); '' = plain interpolation. */
 export const DEFAULT_UPSCALE_MODEL = '4x-AnimeSharp.safetensors'
 /** Re-draw each detected face with its figure's character LoRA (left-to-right pairing). */
@@ -52,19 +61,94 @@ export const NOVELAI_BASE_MODELS = ['nai-diffusion-5-full', 'nai-diffusion-5-cur
 export interface SceneNovelAi {
   model: typeof NOVELAI_BASE_MODELS[number]; style_prompt: string; negative_prompt: string; steps: number; cfg_scale: number; sampler: string
   quality: boolean; sample_count: number; denoise: number; upscale: number; upscale_denoise: number; upscale_model: string
+  repaint_mode?: AnimaRepaintMode
 }
-export const defaultNovelAi = (): SceneNovelAi => ({ model: 'nai-diffusion-5-full', style_prompt: '', negative_prompt: '', steps: 28, cfg_scale: 5,
-  sampler: 'k_euler_ancestral', quality: true, sample_count: 1, denoise: DEFAULT_BASE_DENOISE, upscale: 1.5, upscale_denoise: DEFAULT_UPSCALE_DENOISE, upscale_model: DEFAULT_UPSCALE_MODEL })
-export const defaultFaceDetail = (): SceneFaceDetail => ({ enabled: false, denoise: 0.4, steps: 20, threshold: 0.4 })
+export const defaultNovelAi = (arch: SceneArchitecture = 'anima'): SceneNovelAi => ({
+  model: 'nai-diffusion-5-full', style_prompt: '', negative_prompt: '', steps: 28, cfg_scale: 5,
+  sampler: 'k_euler_ancestral', quality: true, sample_count: 1,
+  denoise: arch === 'anima' ? ANIMA_BASE_DENOISE : DEFAULT_BASE_DENOISE, upscale: 1.5,
+  upscale_denoise: arch === 'anima' ? ANIMA_UPSCALE_DENOISE : DEFAULT_UPSCALE_DENOISE, upscale_model: DEFAULT_UPSCALE_MODEL,
+  ...(arch === 'anima' ? { repaint_mode: 'regional' as const } : {}),
+})
+export const defaultFaceDetail = (arch: SceneArchitecture = 'anima'): SceneFaceDetail => ({
+  enabled: false, denoise: arch === 'anima' ? 0.42 : 0.4, steps: 20, threshold: 0.4,
+})
 /** Re-draw every detected hand with the scene prompt and style (no character LoRA). */
 export interface SceneHandDetail { enabled: boolean; denoise: number; steps: number; threshold: number }
 export const defaultHandDetail = (): SceneHandDetail => ({ enabled: false, denoise: 0.4, steps: 20, threshold: 0.3 })
 /** NovelAI-base repaints: lock composition and limbs with the base's Canny lines (on by default). */
 /** both = both repaint passes follow the base's lines; upscale = first pass free, the upscale pass follows the first pass's lines. */
 export type StructurePasses = 'both' | 'upscale'
-export interface SceneStructure { enabled: boolean; passes: StructurePasses; model: string; strength: number; end: number; low: number; high: number }
+export interface SceneStructure {
+  enabled: boolean; passes: StructurePasses; model: string; strength: number; end: number
+  upscale_strength?: number | null; upscale_end?: number | null; low: number; high: number
+}
 export const DEFAULT_CANNY_CONTROLNET = 'noob_sdxl_controlnet_canny.fp16.safetensors'
-export const defaultStructure = (): SceneStructure => ({ enabled: true, passes: 'both', model: DEFAULT_CANNY_CONTROLNET, strength: 0.25, end: 0.6, low: 0.4, high: 0.8 })
+export const ANIMA_CHECKPOINT = 'anima-base-v1.0.safetensors'
+export const ANIMA_STYLE_LORA = 'aoqistyle_anima_1208.safetensors'
+export const ANIMA_LLLITE_ANY = 'anima-lllite-any-test-like-v2.safetensors'
+export const ANIMA_QUALITY = 'masterpiece, best quality, score_7, safe'
+export const ANIMA_NEGATIVE = 'worst quality, low quality, score_1, score_2, score_3, artist name, blurry, '
+  + 'jpeg artifacts, chromatic aberration, bad hands, extra arms, extra legs, bad anatomy'
+export const isAnimaCheckpoint = (name: string): boolean => name.trim().toLowerCase().startsWith('anima')
+
+export type LoraVariantKind = 'full' | 'combobody' | 'nostyleleak'
+export interface LoraVariantOption {
+  kind: LoraVariantKind; label: string; fileName: string; inLibrary: boolean; sha256?: string
+}
+
+const VARIANT_LABELS: Record<LoraVariantKind, string> = {
+  full: '完整版', combobody: '组合切片', nostyleleak: '去画风×0.2',
+}
+export const loraVariantLabel = (kind: LoraVariantKind): string => VARIANT_LABELS[kind]
+
+export function loraVariantKind(fileName: string): LoraVariantKind {
+  const lower = fileName.trim().toLowerCase()
+  if (lower.endsWith('_combobody.safetensors')) return 'combobody'
+  if (lower.endsWith('_nostyleleak.safetensors')) return 'nostyleleak'
+  return 'full'
+}
+
+export function loraVariantBase(fileName: string): string {
+  const trimmed = fileName.trim()
+  const stem = trimmed.toLowerCase().endsWith('.safetensors') ? trimmed.slice(0, -12) : trimmed
+  for (const suffix of ['_combobody', '_nostyleleak']) {
+    if (stem.toLowerCase().endsWith(suffix)) return stem.slice(0, -suffix.length)
+  }
+  return stem
+}
+
+/** Find full / _combobody / _nostyleleak sibling Anima variants available for a LoRA file name. */
+export function loraSiblingVariants<T extends { file_name: string; sha256: string; arch?: string }>(
+  baseFileName: string | null | undefined,
+  loras: readonly T[],
+): LoraVariantOption[] {
+  if (!baseFileName) return []
+  const base = loraVariantBase(baseFileName)
+  const lowerBase = base.toLowerCase()
+  const animaLoras = loras.filter(item => !item.arch || item.arch === 'anima')
+  const byKind = new Map<LoraVariantKind, T>()
+  for (const item of animaLoras) {
+    if (loraVariantBase(item.file_name).toLowerCase() === lowerBase) {
+      const kind = loraVariantKind(item.file_name)
+      if (!byKind.has(kind)) byKind.set(kind, item)
+    }
+  }
+  const currentKind = loraVariantKind(baseFileName)
+  const out: LoraVariantOption[] = []
+  for (const kind of ['full', 'combobody', 'nostyleleak'] as const) {
+    const hit = byKind.get(kind)
+    if (hit) {
+      out.push({ kind, label: VARIANT_LABELS[kind], fileName: hit.file_name, inLibrary: true, sha256: hit.sha256 })
+    } else if (kind === currentKind) {
+      out.push({ kind, label: VARIANT_LABELS[kind], fileName: baseFileName, inLibrary: false })
+    }
+  }
+  return out
+}
+export const defaultStructure = (arch: SceneArchitecture = 'anima'): SceneStructure => arch === 'anima'
+  ? { enabled: true, passes: 'both', model: ANIMA_LLLITE_ANY, strength: 0.28, end: 0.45, upscale_strength: 0.45, upscale_end: 0.65, low: 0.17, high: 0.45 }
+  : { enabled: true, passes: 'both', model: DEFAULT_CANNY_CONTROLNET, strength: 0.25, end: 0.6, low: 0.4, high: 0.8 }
 export type SceneSeedMode = 'random' | 'fixed' | 'increment'
 export const UPSCALE_METHODS = ['lanczos', 'bicubic', 'bilinear', 'nearest-exact', 'area'] as const
 
@@ -72,11 +156,16 @@ export type ConflictNegatives = 'auto' | 'off'
 /** Most automatic conflict negatives per figure (API feature_conflicts.CONFLICT_LIMIT). */
 export const CONFLICT_LIMIT = 24
 
+export interface SceneStyle {
+  lora: string | null; strength: number; trigger: string
+  negative_lora?: string | null; negative_strength?: number
+}
+
 export interface Scene {
   version: 1
   canvas: { w: number; h: number; line_width: number | null }
   quality: string
-  style: { lora: string | null; strength: number; trigger: string }
+  style: SceneStyle
   base_prompt: string
   negative: string
   position_hints: boolean
@@ -392,15 +481,66 @@ export function newFigure(aspect: number, cx = 0.5): DraftFigure {
 /** T4 repaint keeps the character LoRA at this fraction (GPU tests 2026-11-25; 0 = style only). */
 export const DEFAULT_CHARACTER_LORA_SCALE = 0.35
 
-export function defaultDraft(): SceneDraft {
+export function defaultDraft(arch: SceneArchitecture = 'anima'): SceneDraft {
+  const anima = arch === 'anima'
   return {
-    version: 1, canvas: { w: 1216, h: 832, line_width: null }, quality: QUALITY,
-    style: { lora: DEFAULT_STYLE_LORA, strength: 1, trigger: 'aoqistyle' }, base_prompt: '', negative: DEFAULT_NEGATIVE,
+    version: 1, canvas: { w: 1216, h: 832, line_width: null }, quality: anima ? ANIMA_QUALITY : QUALITY,
+    style: { lora: anima ? ANIMA_STYLE_LORA : DEFAULT_STYLE_LORA, strength: 1, trigger: 'aoqistyle' },
+    base_prompt: '', negative: anima ? ANIMA_NEGATIVE : DEFAULT_NEGATIVE,
     position_hints: true, controlnet: { model: DEFAULT_CONTROLNET, strength: 0.6, start: 0, end: 0.6 },
-    sampler: { checkpoint: DEFAULT_CHECKPOINT, steps: 28, cfg: 5, name: 'euler_ancestral', scheduler: 'normal' },
+    sampler: anima
+      ? { checkpoint: ANIMA_CHECKPOINT, steps: 32, cfg: 4.5, name: 'er_sde', scheduler: 'simple' }
+      : { checkpoint: DEFAULT_CHECKPOINT, steps: 28, cfg: 5, name: 'euler_ancestral', scheduler: 'normal' },
     coupling: { base: 0.3, region: 0.7 }, figures: [newFigure(1216 / 832)], conflict_negatives: 'auto',
     repaint: { mode: 't4', scale: 1.5, passes: [0.4, 0.35, 0.3], steps: 20, regional_lora_scale: 0.5, character_lora_scale: DEFAULT_CHARACTER_LORA_SCALE, upscale_method: 'lanczos' },
-    base: null, face_detail: defaultFaceDetail(), hand_detail: defaultHandDetail(), structure: defaultStructure(), novelai: null, keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
+    base: null, face_detail: defaultFaceDetail(arch), hand_detail: defaultHandDetail(), structure: defaultStructure(arch), novelai: null, keep_first_pass: false, seeds: { mode: 'random', value: null }, count: 1,
+  }
+}
+
+/** Switch a draft between Anima v1.0 and legacy NoobAI-XL, replacing model-default fields cleanly. */
+export function switchArchitecture(draft: SceneDraft, arch: SceneArchitecture): SceneDraft {
+  const currentlyAnima = isAnimaCheckpoint(draft.sampler.checkpoint)
+  if (currentlyAnima === (arch === 'anima')) return draft
+  const prev = defaultDraft(currentlyAnima ? 'anima' : 'sdxl')
+  const next = defaultDraft(arch)
+  const swapText = (value: string, oldDefault: string, newDefault: string) =>
+    !value.trim() || value.trim() === oldDefault ? newDefault : value
+  const swapStyle = draft.style.lora === prev.style.lora ? next.style.lora : draft.style.lora
+  const style: SceneStyle = {
+    lora: swapStyle, strength: draft.style.strength, trigger: draft.style.trigger,
+    ...(arch === 'anima' && draft.style.negative_lora ? { negative_lora: draft.style.negative_lora, negative_strength: draft.style.negative_strength ?? 0 } : {}),
+  }
+  const prevBaseDenoise = currentlyAnima ? ANIMA_BASE_DENOISE : DEFAULT_BASE_DENOISE
+  const nextBaseDenoise = arch === 'anima' ? ANIMA_BASE_DENOISE : DEFAULT_BASE_DENOISE
+  const prevUpDenoise = currentlyAnima ? ANIMA_UPSCALE_DENOISE : DEFAULT_UPSCALE_DENOISE
+  const nextUpDenoise = arch === 'anima' ? ANIMA_UPSCALE_DENOISE : DEFAULT_UPSCALE_DENOISE
+  const base: SceneBase | null = draft.base ? {
+    ...draft.base,
+    denoise: draft.base.denoise === prevBaseDenoise ? nextBaseDenoise : draft.base.denoise,
+    upscale_denoise: draft.base.upscale_denoise === prevUpDenoise ? nextUpDenoise : draft.base.upscale_denoise,
+    ...(arch === 'anima' ? { repaint_mode: draft.base.repaint_mode ?? 'regional' } : {}),
+  } : null
+  if (base && arch !== 'anima') delete base.repaint_mode
+  const novelai: SceneNovelAi | null = draft.novelai ? {
+    ...draft.novelai,
+    denoise: draft.novelai.denoise === prevBaseDenoise ? nextBaseDenoise : draft.novelai.denoise,
+    upscale_denoise: draft.novelai.upscale_denoise === prevUpDenoise ? nextUpDenoise : draft.novelai.upscale_denoise,
+    ...(arch === 'anima' ? { repaint_mode: draft.novelai.repaint_mode ?? 'regional' } : {}),
+  } : null
+  if (novelai && arch !== 'anima') delete novelai.repaint_mode
+  return {
+    ...draft,
+    quality: swapText(draft.quality, prev.quality, next.quality),
+    negative: swapText(draft.negative, prev.negative, next.negative),
+    style,
+    sampler: { ...next.sampler, name: arch === 'sdxl' && draft.base ? 'euler' : next.sampler.name },
+    structure: { ...next.structure, enabled: draft.structure.enabled, passes: draft.structure.passes },
+    face_detail: {
+      ...draft.face_detail,
+      denoise: draft.face_detail.denoise === prev.face_detail.denoise ? next.face_detail.denoise : draft.face_detail.denoise,
+    },
+    base,
+    novelai,
   }
 }
 
@@ -427,6 +567,7 @@ export interface BaseFigureSource { x: number; prompt?: string; preset?: string 
  */
 export function withBase(draft: SceneDraft, base: BaseSource, w: number, h: number,
   characters: BaseFigureSource[] = [], basePrompt?: string): SceneDraft {
+  const anima = isAnimaCheckpoint(draft.sampler.checkpoint)
   const sources = characters.slice(0, MAX_FIGURES)
   // An uploaded picture brings no figures: keep the draft's figures (at least one).
   const uploaded = 'upload_id' in base
@@ -448,9 +589,12 @@ export function withBase(draft: SceneDraft, base: BaseSource, w: number, h: numb
     face_detail: { ...draft.face_detail, enabled: draft.base ? draft.face_detail.enabled : true },
     sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
     base: { generation_id: uploaded ? null : base.generation_id, image_index: uploaded ? 0 : base.image_index,
-      upload_id: uploaded ? base.upload_id : null, denoise: draft.base?.denoise ?? DEFAULT_BASE_DENOISE,
-      upscale: draft.base?.upscale ?? 1.5, upscale_denoise: draft.base?.upscale_denoise ?? DEFAULT_UPSCALE_DENOISE,
-      upscale_model: draft.base?.upscale_model ?? DEFAULT_UPSCALE_MODEL },
+      upload_id: uploaded ? base.upload_id : null,
+      denoise: draft.base?.denoise ?? (anima ? ANIMA_BASE_DENOISE : DEFAULT_BASE_DENOISE),
+      upscale: draft.base?.upscale ?? 1.5,
+      upscale_denoise: draft.base?.upscale_denoise ?? (anima ? ANIMA_UPSCALE_DENOISE : DEFAULT_UPSCALE_DENOISE),
+      upscale_model: draft.base?.upscale_model ?? DEFAULT_UPSCALE_MODEL,
+      ...(draft.base?.repaint_mode ? { repaint_mode: draft.base.repaint_mode } : {}) },
   }
 }
 
@@ -460,25 +604,39 @@ export function withBase(draft: SceneDraft, base: BaseSource, w: number, h: numb
  * every figure is ticked for an inpaint repaint at a lower strength without a new upscale.
  */
 export function withComfyBase(draft: SceneDraft, image: { id: string; width: number; height: number }, sourceRunId: string | null): SceneDraft {
+  const anima = isAnimaCheckpoint(draft.sampler.checkpoint)
   const strips = stripRegions(Math.max(1, draft.figures.length))
   const figures = draft.figures.map((figure, index) => ({ ...figure, region: figureRegion(figure) ?? strips[index], mask: null, repaint: true }))
   return {
     ...draft, canvas: { ...draft.canvas, w: canvasSize(image.width), h: canvasSize(image.height) }, figures, novelai: null,
     sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
     base: { generation_id: null, image_index: 0, upload_id: null, comfy_image_id: image.id, source_run_id: sourceRunId,
-      denoise: DEFAULT_REFINE_DENOISE, upscale: 1, upscale_denoise: draft.base?.upscale_denoise ?? DEFAULT_UPSCALE_DENOISE,
-      upscale_model: draft.base?.upscale_model ?? DEFAULT_UPSCALE_MODEL, inpaint: true, feather: DEFAULT_FEATHER },
+      denoise: DEFAULT_REFINE_DENOISE, upscale: 1,
+      upscale_denoise: draft.base?.upscale_denoise ?? (anima ? ANIMA_UPSCALE_DENOISE : DEFAULT_UPSCALE_DENOISE),
+      upscale_model: draft.base?.upscale_model ?? DEFAULT_UPSCALE_MODEL, inpaint: true, feather: DEFAULT_FEATHER,
+      ...(draft.base?.repaint_mode ? { repaint_mode: draft.base.repaint_mode } : {}) },
   }
 }
 
 /** The API scene (extra browser fields removed). */
 export function toScene(draft: SceneDraft): Scene {
   const copy = JSON.parse(JSON.stringify(draft)) as SceneDraft
+  if (!copy.style.negative_lora && !copy.style.negative_strength) {
+    delete copy.style.negative_lora
+    delete copy.style.negative_strength
+  }
   return {
     ...copy,
     seeds: { mode: copy.seeds.mode, value: copy.seeds.mode === 'random' ? null : copy.seeds.value },
-    figures: copy.figures.map(({ joints, region, character_preset, lora_strength, prompt, action, extra_negative, mask, repaint }) =>
-      ({ joints, region, character_preset, lora_strength, prompt: joinPrompt(prompt, action), extra_negative, mask: mask ?? null, ...(repaint === false ? { repaint } : {}) })),
+    figures: copy.figures.map(({ joints, region, character_preset, lora_name, lora_strength, negative_lora, negative_strength, prompt, action, extra_negative, mask, repaint }) => ({
+      joints, region, character_preset,
+      ...(lora_name ? { lora_name } : {}),
+      lora_strength,
+      ...(negative_lora !== undefined && negative_lora !== null ? { negative_lora } : {}),
+      ...(negative_strength !== undefined && negative_strength !== null ? { negative_strength } : {}),
+      prompt: joinPrompt(prompt, action), extra_negative, mask: mask ?? null,
+      ...(repaint === false ? { repaint } : {}),
+    })),
   }
 }
 
@@ -501,34 +659,38 @@ const upscaleModel = (value: unknown) =>
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const uuidOrNull = (value: unknown) => typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : null
-function normalizeBase(value: unknown): SceneBase | null {
+function normalizeBase(value: unknown, arch: SceneArchitecture): SceneBase | null {
   const raw = obj(value)
   const generation = uuidOrNull(raw.generation_id), upload = uuidOrNull(raw.upload_id), comfy = uuidOrNull(raw.comfy_image_id)
   if (Number(Boolean(generation)) + Number(Boolean(upload)) + Number(Boolean(comfy)) !== 1) return null
+  const defaultDenoise = arch === 'anima' ? ANIMA_BASE_DENOISE : DEFAULT_BASE_DENOISE
+  const defaultUpDenoise = arch === 'anima' ? ANIMA_UPSCALE_DENOISE : DEFAULT_UPSCALE_DENOISE
   const common = {
     image_index: generation ? int(raw.image_index, 0, 0, 7) : 0,
-    denoise: num(raw.denoise, comfy ? DEFAULT_REFINE_DENOISE : DEFAULT_BASE_DENOISE, 0.05, 1),
+    denoise: num(raw.denoise, comfy ? DEFAULT_REFINE_DENOISE : defaultDenoise, 0.05, 1),
     upscale: num(raw.upscale, comfy ? 1 : 1.5, 1, 2),
-    upscale_denoise: num(raw.upscale_denoise, DEFAULT_UPSCALE_DENOISE, 0.05, 1),
+    upscale_denoise: num(raw.upscale_denoise, defaultUpDenoise, 0.05, 1),
     upscale_model: upscaleModel(raw.upscale_model),
     // Optional fields stay absent unless set, so older drafts keep their exact shape.
     ...(typeof raw.inpaint === 'boolean' ? { inpaint: raw.inpaint } : {}),
     ...(typeof raw.feather === 'number' ? { feather: num(raw.feather, DEFAULT_FEATHER, 0, 0.2) } : {}),
+    ...(raw.repaint_mode === 'regional' || raw.repaint_mode === 'seq_inpaint' ? { repaint_mode: raw.repaint_mode as AnimaRepaintMode } : {}),
   }
   return comfy ? { generation_id: null, upload_id: null, comfy_image_id: comfy, source_run_id: uuidOrNull(raw.source_run_id), ...common }
     : { generation_id: generation, upload_id: upload, ...common }
 }
 
-function normalizeNovelAi(value: unknown): SceneNovelAi | null {
+function normalizeNovelAi(value: unknown, arch: SceneArchitecture): SceneNovelAi | null {
   if (!value || typeof value !== 'object') return null
-  const raw = obj(value), base = defaultNovelAi()
+  const raw = obj(value), base = defaultNovelAi(arch)
   const sampler = str(raw.sampler, base.sampler, 80).trim()
   return { model: pick(raw.model, NOVELAI_BASE_MODELS, base.model), style_prompt: str(raw.style_prompt, '', 3000),
     negative_prompt: str(raw.negative_prompt, '', 3000), steps: int(raw.steps, 28, 1, 50), cfg_scale: num(raw.cfg_scale, 5, 0, 20),
     sampler: /^[A-Za-z0-9_+.-]{1,80}$/.test(sampler) ? sampler : base.sampler, quality: bool(raw.quality, true),
-    sample_count: int(raw.sample_count, 1, 1, 4), denoise: num(raw.denoise, DEFAULT_BASE_DENOISE, 0.05, 1),
-    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, DEFAULT_UPSCALE_DENOISE, 0.05, 1),
-    upscale_model: upscaleModel(raw.upscale_model) }
+    sample_count: int(raw.sample_count, 1, 1, 4), denoise: num(raw.denoise, base.denoise, 0.05, 1),
+    upscale: num(raw.upscale, 1.5, 1, 2), upscale_denoise: num(raw.upscale_denoise, base.upscale_denoise, 0.05, 1),
+    upscale_model: upscaleModel(raw.upscale_model),
+    ...(raw.repaint_mode === 'regional' || raw.repaint_mode === 'seq_inpaint' ? { repaint_mode: raw.repaint_mode as AnimaRepaintMode } : {}) }
 }
 
 function normalizeRegion(value: unknown): Region | null {
@@ -547,11 +709,14 @@ export function normalizeJoints(value: unknown, aspect: number): Joint[] {
 
 /** Repair any stored or frozen scene into a complete draft (unknown fields dropped). */
 export function normalizeDraft(value: unknown): SceneDraft {
-  const base = defaultDraft()
   const raw = obj(value)
   const canvas = obj(raw.canvas), style = obj(raw.style), cn = obj(raw.controlnet), sampler = obj(raw.sampler)
+  const rawCheckpoint = str(sampler.checkpoint, '', 200).trim()
+  const arch: SceneArchitecture = rawCheckpoint ? (isAnimaCheckpoint(rawCheckpoint) ? 'anima' : 'sdxl') : 'anima'
+  const base = defaultDraft(arch)
   const coupling = obj(raw.coupling), repaint = obj(raw.repaint), seeds = obj(raw.seeds), face = obj(raw.face_detail)
-  const hand = obj(raw.hand_detail), lock = obj(raw.structure), low = num(lock.low, 0.4, 0.01, 0.99)
+  const hand = obj(raw.hand_detail), lock = obj(raw.structure)
+  const low = num(lock.low, base.structure.low, 0.01, 0.99)
   const w = canvasSize(num(canvas.w, base.canvas.w, 256, 4096)), h = canvasSize(num(canvas.h, base.canvas.h, 256, 4096))
   const start = num(cn.start, 0, 0, 1)
   const passes = Array.isArray(repaint.passes) ? repaint.passes.filter((p): p is number => typeof p === 'number' && Number.isFinite(p))
@@ -564,25 +729,43 @@ export function normalizeDraft(value: unknown): SceneDraft {
       joints: normalizeJoints(figure.joints, w / h),
       region: normalizeRegion(figure.region),
       character_preset: typeof figure.character_preset === 'string' && figure.character_preset ? figure.character_preset : null,
+      ...(typeof figure.lora_name === 'string' && figure.lora_name.trim() ? { lora_name: figure.lora_name.trim().slice(0, 160) } : {}),
       lora_strength: nullableNum(figure.lora_strength, -4, 4),
+      ...(typeof figure.negative_lora === 'string'
+        ? { negative_lora: figure.negative_lora.trim() ? figure.negative_lora.trim().slice(0, 160) : '' }
+        : {}),
+      ...(nullableNum(figure.negative_strength, -4, 4) !== null ? { negative_strength: nullableNum(figure.negative_strength, -4, 4) } : {}),
       prompt: stripAction(str(figure.prompt, ''), str(figure.action, '', 2000)), extra_negative: str(figure.extra_negative, ''),
       mask: typeof figure.mask === 'string' && figure.mask.length <= 400000 && /^\d+(,\d+)*$/.test(figure.mask) ? figure.mask : null,
       ...(figure.repaint === false ? { repaint: false } : {}),
     }
   }) : base.figures
   const seedValue = nullableNum(seeds.value, 0, Number.MAX_SAFE_INTEGER)
+  const negLora = style.negative_lora === null ? null : str(style.negative_lora, '', 160).trim() || null
+  const negStrength = num(style.negative_strength, 0, -4, 4)
+  const upStrength = lock.upscale_strength === null
+    ? null
+    : typeof lock.upscale_strength === 'number'
+      ? num(lock.upscale_strength, base.structure.upscale_strength ?? 0.45, 0, 2)
+      : base.structure.upscale_strength
+  const upEnd = lock.upscale_end === null
+    ? null
+    : typeof lock.upscale_end === 'number'
+      ? num(lock.upscale_end, base.structure.upscale_end ?? 0.65, 0, 1)
+      : base.structure.upscale_end
   return {
     version: 1,
     canvas: { w, h, line_width: nullableNum(canvas.line_width, 0.001, 0.05) },
     quality: str(raw.quality, base.quality, 2000),
     style: { lora: style.lora === null ? null : str(style.lora, base.style.lora ?? '', 160) || null,
-      strength: num(style.strength, 1, -4, 4), trigger: str(style.trigger, base.style.trigger, 200) },
+      strength: num(style.strength, 1, -4, 4), trigger: str(style.trigger, base.style.trigger, 200),
+      ...(negLora || negStrength ? { negative_lora: negLora, negative_strength: negStrength } : {}) },
     base_prompt: str(raw.base_prompt, ''), negative: str(raw.negative, base.negative),
     position_hints: bool(raw.position_hints, true),
     controlnet: { model: str(cn.model, base.controlnet.model, 200) || base.controlnet.model, strength: num(cn.strength, 0.6, 0, 2),
       start, end: num(cn.end, 0.6, start, 1) },
-    sampler: { checkpoint: str(sampler.checkpoint, base.sampler.checkpoint, 200) || base.sampler.checkpoint,
-      steps: int(sampler.steps, 28, 1, 150), cfg: num(sampler.cfg, 5, 0, 30),
+    sampler: { checkpoint: rawCheckpoint || base.sampler.checkpoint,
+      steps: int(sampler.steps, base.sampler.steps, 1, 150), cfg: num(sampler.cfg, base.sampler.cfg, 0, 30),
       name: str(sampler.name, base.sampler.name, 64) || base.sampler.name, scheduler: str(sampler.scheduler, base.sampler.scheduler, 64) || base.sampler.scheduler },
     coupling: { base: num(coupling.base, 0.3, 0, 1), region: num(coupling.region, 0.7, 0, 1) },
     figures,
@@ -594,14 +777,17 @@ export function normalizeDraft(value: unknown): SceneDraft {
       regional_lora_scale: num(repaint.regional_lora_scale, 0.5, 0, 1),
       character_lora_scale: num(repaint.character_lora_scale, DEFAULT_CHARACTER_LORA_SCALE, 0, 1),
       upscale_method: pick(repaint.upscale_method, UPSCALE_METHODS, 'lanczos') },
-    base: normalizeBase(raw.base),
-    novelai: normalizeNovelAi(raw.novelai),
-    face_detail: { enabled: bool(face.enabled, false), denoise: num(face.denoise, 0.4, 0.05, 1), steps: int(face.steps, 20, 1, 150),
+    base: normalizeBase(raw.base, arch),
+    novelai: normalizeNovelAi(raw.novelai, arch),
+    face_detail: { enabled: bool(face.enabled, false), denoise: num(face.denoise, base.face_detail.denoise, 0.05, 1), steps: int(face.steps, 20, 1, 150),
       threshold: num(face.threshold, 0.4, 0.05, 0.95) },
     hand_detail: { enabled: bool(hand.enabled, false), denoise: num(hand.denoise, 0.4, 0.05, 1), steps: int(hand.steps, 20, 1, 150),
       threshold: num(hand.threshold, 0.3, 0.05, 0.95) },
-    structure: { enabled: bool(lock.enabled, true), passes: pick(lock.passes, ['both', 'upscale'] as const, 'both'), model: str(lock.model, DEFAULT_CANNY_CONTROLNET, 200) || DEFAULT_CANNY_CONTROLNET,
-      strength: num(lock.strength, defaultStructure().strength, 0, 2), end: num(lock.end, 0.6, 0, 1), low, high: Math.max(low, num(lock.high, 0.8, 0.01, 0.99)) },
+    structure: { enabled: bool(lock.enabled, true), passes: pick(lock.passes, ['both', 'upscale'] as const, 'both'), model: str(lock.model, base.structure.model, 200) || base.structure.model,
+      strength: num(lock.strength, base.structure.strength, 0, 2), end: num(lock.end, base.structure.end, 0, 1),
+      ...(upStrength !== undefined ? { upscale_strength: upStrength } : {}),
+      ...(upEnd !== undefined ? { upscale_end: upEnd } : {}),
+      low, high: Math.max(low, num(lock.high, base.structure.high, 0.01, 0.99)) },
     keep_first_pass: bool(raw.keep_first_pass, false),
     seeds: { mode: pick(seeds.mode, ['random', 'fixed', 'increment'] as const, 'random'), value: seedValue === null ? null : Math.round(seedValue) },
     count: int(raw.count, 1, 1, 500),

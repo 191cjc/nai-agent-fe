@@ -50,7 +50,21 @@ def main() -> None:
     )
     import_lora.add_argument("path", type=Path)
     import_lora.add_argument("--name", help="File name used in ComfyUI (*.safetensors)")
+    import_lora.add_argument("--arch", choices=("sdxl", "anima", "other"),
+                             help="Target model architecture (default: infer anima or sdxl)")
     import_lora.add_argument("--state-dir", type=Path)
+    slice_lora = commands.add_parser(
+        "comfy-slice-lora",
+        help="Create an offline sliced Anima LoRA (combobody / nostyleleak)",
+    )
+    slice_lora.add_argument("path", type=Path)
+    slice_lora.add_argument("--recipe", choices=("combobody", "nostyleleak"),
+                            default="combobody")
+    slice_lora.add_argument("--output", type=Path,
+                            help="Output path (default: <stem>_<recipe>.safetensors)")
+    slice_lora.add_argument("--import-to-library", action="store_true",
+                            help="Also import the sliced file into the project LoRA library")
+    slice_lora.add_argument("--state-dir", type=Path)
     list_loras = commands.add_parser("comfy-list-loras", help="List library LoRAs (metadata)")
     list_loras.add_argument("--state-dir", type=Path)
     remove_lora = commands.add_parser("comfy-remove-lora", help="Delete a library LoRA")
@@ -160,10 +174,28 @@ def _comfy_loras(parser: argparse.ArgumentParser, arguments: argparse.Namespace)
         library = LoraLibrary(lora_root(Settings.from_env().sqlite_path))
     if arguments.command == "comfy-import-lora":
         try:
-            item = library.import_file(arguments.path, arguments.name)
+            item = library.import_file(arguments.path, arguments.name, arch=arguments.arch)
         except (LoraImportError, OSError) as exception:
             parser.error(f"Cannot import LoRA: {exception}")
         print(json.dumps(vars(item)))
+    elif arguments.command == "comfy-slice-lora":
+        from .comfy.lora_slice import slice_safetensors
+
+        src = arguments.path.expanduser().resolve()
+        dst = (arguments.output.expanduser().resolve() if arguments.output
+               else src.with_name(f"{src.stem}_{arguments.recipe}{src.suffix}"))
+        try:
+            stats = slice_safetensors(src, dst, arguments.recipe)
+        except (OSError, ValueError) as exception:
+            parser.error(f"Cannot slice LoRA: {exception}")
+        out = {"output": str(dst), **vars(stats)}
+        if arguments.import_to_library:
+            try:
+                item = library.import_file(dst, dst.name, arch="anima")
+            except (LoraImportError, OSError) as exception:
+                parser.error(f"Sliced file created but import failed: {exception}")
+            out["imported"] = vars(item)
+        print(json.dumps(out))
     elif arguments.command == "comfy-list-loras":
         print(json.dumps([vars(item) for item in library.list()]))
     elif not library.remove(arguments.sha256):

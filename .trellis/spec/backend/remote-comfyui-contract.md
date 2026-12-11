@@ -496,6 +496,103 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   BFloat16)` in KSampler. Do not ship that variant.
 - GitHub custom nodes install from codeload tarballs pinned to a commit.
 
+## Anima v1.0 Pipeline & ComfyUI Studio UI (Schema 32, 2026-12-11)
+
+- Schema 32 (`0032_comfy_anima.sql`):
+  - `comfy_character_presets` adds `anima_lora_name TEXT`, `anima_strength REAL NOT NULL DEFAULT 1.0`,
+    `anima_negative_lora TEXT`, and `anima_negative_strength REAL NOT NULL DEFAULT -1.0`.
+    Each character preset maintains ONE shared appearance prompt (`positive` / `negative` / `trigger`),
+    dual LoRA slots (Anima primary + SDXL legacy), and an optional per-character Anima negative
+    style-strip LoRA (e.g. GPT vs Gemini style LoRA at `-1.0`).
+  - `comfy_trainings` adds `arch TEXT NOT NULL DEFAULT 'sdxl'` (`"sdxl" | "anima"`).
+- LoRA library arch & slicer (`comfy/loras.py`, `comfy/lora_slice.py`, `comfy/routes.py`, `admin.py`):
+  - Sidecar metadata adds `arch: "sdxl" | "anima" | "other"` (legacy sidecars default to `"sdxl"`;
+    `comfy-import-lora` supports `--arch` and auto-infers `"anima"` when `"anima"` appears in the
+    filename; `PATCH /api/comfy/loras/{sha256}` accepts `arch`).
+  - Zero-dependency pure-Python safetensors slicer supports BF16/F16/F32 tensors via 65536-entry LUTs
+    (`combobody`: drop blocks ≥ 18 and scale blocks 0–17 `cross_attn` `lora_up` × 0.3; `nostyleleak`:
+    scale all `cross_attn` `lora_up` × 0.2). Available both via CLI (`novelai-admin comfy-slice-lora
+    <src> --recipe {combobody,nostyleleak} [--output ...] [--import-to-library]`) and via Web API
+    `POST /api/comfy/loras/{sha256}/slice {recipe, output_name?}` -> `201 ComfyLoraView` (rejects
+    non-Anima / already-taken output names with `422 comfy_lora_slice_unsupported` / `409
+    comfy_lora_name_taken`, imports with `arch="anima"` and recipe note).
+  - Browser direct streaming upload: `POST /api/comfy/loras/upload?name=*.safetensors&arch=&kind=&display_name=&note=`
+    (`application/octet-stream`, up to 2 GiB, validated safetensors header -> `201 ComfyLoraView`;
+    Nginx template adds dedicated streaming location `/novelai/api/comfy/loras/upload`).
+- Profiles, one-click connect & pre-flight checks (`comfy/profiles.py`, `comfy/connect.py`,
+  `comfy/templates.py`, `comfy/runs.py`, `comfy/routes.py`):
+  - `MODEL_FOLDERS` includes `"model_patches"`; `LOADER_MODEL_INPUTS` maps
+    `("ModelPatchLoader", "name") -> "model_patches"`, `("UpscaleModelLoader", "model_name") ->
+    "upscale_models"`, and `("UltralyticsDetectorProvider", "model_name") -> "ultralytics"` for
+    pre-flight requirement checking.
+  - `POST /api/comfy/servers/{server_id}/check-scene {scene}` compiles the scene and runs
+    `check_requirements()` over SSH against the server's `/object_info/*`, returning missing nodes
+    and missing models before a run is submitted.
+  - Built-in presets prepend `anima-colab` (`huggingface.co`) and `anima-mirror` (`hf-mirror.com`),
+    provisioning `anima-base-v1.0.safetensors`, `qwen_3_06b_base.safetensors`,
+    `qwen_image_vae.safetensors`, `anima-lllite-any-test-like-v2.safetensors`,
+    `anima-lllite-inpainting-v2.safetensors`, `4x-AnimeSharp.safetensors`, `face_yolov8m.pt`,
+    `hand_yolov8s.pt`, and custom nodes `ComfyUI-Impact-Pack`, `ComfyUI-Impact-Subpack`,
+    `ComfyUI-Anima-LLLite` (**zero `ComfyUI-ppm` dependency** for all Anima workflows).
+  - `POST /api/comfy/connect` accepts `profile: "sdxl" | "anima" | "anima-mirror"` (API default
+    `"sdxl"` for compatibility; web defaults to `"anima"`) plus optional `negative_lora` and
+    `extra_loras`, uploading `anima_lora_names` (including bound `anima_negative_lora`), sibling
+    full/`_combobody`/`_nostyleleak` variants present in the local library, `style_lora`,
+    `negative_lora`, and `extra_loras` for Anima profiles.
+- Anima scene compiler (`comfy/scene.py`, `comfy/style_presets.py`, `comfy/auto_base.py`):
+  - Dispatch: `is_anima_checkpoint(scene.sampler.checkpoint)` (`checkpoint.lower().startswith("anima")`).
+    SDXL (`NoobAI-XL-v1.1.safetensors`) remains fully supported for legacy scenes and frozen replay.
+  - `ComfySceneStyle` & `ComfyStyleSettings` add optional `negative_lora` / `negative_strength`;
+    `ComfySceneBase` & `ComfySceneNovelAi` add `repaint_mode: "regional" | "seq_inpaint"` (default
+    `"regional"`); `ComfySceneStructure` adds optional `upscale_strength` / `upscale_end`.
+  - `ComfySceneFigure` adds optional per-figure overrides `lora_name` (switch between full and
+    `_combobody` / `_nostyleleak` sliced variants per figure), `negative_lora` (`null` = inherit
+    preset -> scene, `""` = explicitly disabled, filename = override), and `negative_strength`,
+    allowing mixed GPT/Gemini/sliced characters in the same multi-person scene.
+  - Base repaints (`compile_anima_base_scene`):
+    - Box region masks use pure ComfyUI core (`SolidMask` + `MaskComposite`), never `LatentToMaskBB`.
+    - `regional` (default, Phase 2 Col 4): `UNETLoader` + `CLIPLoader(qwen_image)` + `VAELoader` +
+      style LoRA (+ optional `negative_lora`) + inverted `Canny(0.17, 0.45)` -> `ImageInvert` ->
+      `ModelPatchLoader(any-v2)` -> `AnimaLLLiteApply` (Pass 1 `0.28 @ 0–0.45`; Pass 2 1.5×
+      `4x-AnimeSharp` `0.45 @ 0–0.65`) + `RegionalSampler(euler/simple, denoise 0.50 / 0.35)` +
+      region-matched `DetailerForEach(er_sde/simple, denoise 0.42)`.
+    - `seq_inpaint` or `base.inpaint=True` (Phase 2 Col 5): sequential per-figure masked inpaint
+      via `anima-lllite-inpainting-v2`, `SetLatentNoiseMask`, feathered masks, `ImageCompositeMasked`,
+      and `reseed_repaint()` across `SEQ_INPAINT_SAMPLER_BASE + 10*i`.
+    - When `base.inpaint=True`, both `face_detail(..., force_region_filter=True)` and `hand_detail()`
+      execute **before** the final `ImageCompositeMasked` onto the untouched base image (and when
+      `upscale > 1`, soft masks are resized via `GetImageSize` + `MaskToImage` + `ImageScale` +
+      `ImageToMask` to match `INPAINT_BASE_SCALE`), keeping pixels outside repainted regions identical.
+    - Supports `keep_first_pass=True` when `upscale > 1` (emits `FIRST_SAVE` with role `"first_pass"`).
+  - No-base scenes (`compile_anima_scene`): single/0-figure `KSampler(er_sde/simple, 32 steps,
+    CFG 4.5)` + optional 1.5× AnimeSharp upscale + detailers; multi-figure without a base raises
+    422 `comfy_scene_anima_base_required`.
+- Anima v1.0 LoRA training (`comfy/scripts.py`, `comfy/training.py`, `TrainingLauncher.tsx`):
+  - `POST /api/comfy/trainings` accepts `arch: "sdxl" | "anima"` (API default `"sdxl"`; web defaults
+    to `"anima"` with `epochs 12, save_every 2, repeats 3, batch 4, res 1024, dim 32, alpha 16,
+    unet_lr 1e-4, text_encoder_lr 0`).
+  - `TRAIN_ANIMA_PREPARE` / `TRAIN_ANIMA_LAUNCH` run `anima_train_network.py` (`networks.lora_anima`,
+    `--network_train_unet_only`, `AdamW8bit`, `cosine`, `lr_warmup_steps 50`,
+    `--timestep_sampling sigmoid`, `--discrete_flow_shift 1.0`, `--vae_chunk_size 64`,
+    `--vae_disable_cache`, `bf16`, gradient checkpointing, latent/TE disk caching).
+  - Imported weights keep `arch=row["arch"]`. For completed Anima character trainings, `_create_preset()`
+    binds `anima_lora_name` + `anima_strength=1.0` **in-place** onto an existing character preset
+    matching `trigger` (case-insensitive) to preserve the single shared feature-tag dictionary, or
+    creates a new preset with `lora_name=None, anima_lora_name=...` if none exists.
+- Web studio UI (`scene-geometry.ts`, `scene-store.ts`, `comfy-store.ts`, `ComfyWorkspace.tsx`,
+  `SceneBuilder.tsx`, `ScenePresets.tsx`, `SkeletonEditor.tsx`, `TrainingLauncher.tsx`, `TasksPage.tsx`):
+  - Fresh scenes default to Anima v1.0 (`defaultDraft('anima')`); `switchArchitecture()` toggles
+    cleanly between Anima v1.0 and NoobAI-XL while `normalizeDraft()` infers architecture from
+    checkpoint so legacy SDXL drafts and frozen runs retain SDXL defaults.
+  - Decluttered workspace: header GPU status pill + popover connect panel (removed permanent
+    `ConnectBox` from right sidebar), dedicated `LoRA 库` tab with arch/kind filters and one-click
+    Anima slicing buttons (removed from `ProfilesTab`), modal preset managers (`CharacterPresetManager`
+    / `PosePresetDrawer`), unified canvas region toolbar (removed duplicate `BrushTools`), 2-tab
+    right sidebar (`底图与重绘` / `画风与采样`) with sticky run footer + real server pre-flight
+    `检查` button + `keep_first_pass` checkbox, context-aware toolbar hiding SDXL skeleton controls
+    in Anima / base-image modes, and Anima/SDXL switcher + badges in `TrainingLauncher`, `TrainingTab`,
+    and `TasksPage`.
+
 ## Validation & Error Matrix
 
 | Condition | Result |
@@ -512,6 +609,9 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 | Missing nodes/models | run `failed`, `comfy_requirements_missing` |
 | `/prompt` 400 / execution error | item `comfy_prompt_rejected` / `comfy_execution_failed` |
 | Storage below reserve | item `result_storage_unavailable`, no retry |
+| Anima multi-figure without base | 422 `comfy_scene_anima_base_required` |
+| Slice non-Anima / incompatible LoRA | 422 `comfy_lora_slice_unsupported` / `comfy_lora_slice_failed` |
+| Slice target filename already exists | 409 `comfy_lora_name_taken` |
 
 ## Tests Required
 

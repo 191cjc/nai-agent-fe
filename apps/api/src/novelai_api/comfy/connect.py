@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .keys import KeyStore
 from .loras import LoraLibrary
 from .presets import CharacterPresetStore
-from .profiles import CUSTOM_IMAGE, CUSTOM_IMAGE_DIR
+from .profiles import ANIMA_CN_IMAGE, ANIMA_IMAGE, CUSTOM_IMAGE, CUSTOM_IMAGE_DIR
 from .provision import ComfyProvisionJobView, ProvisionService
 from .scene import DEFAULT_STYLE_LORA, _lora_name
 from .servers import (
@@ -115,12 +115,25 @@ class ComfyConnectRequest(BaseModel):
     name: str | None = Field(None, max_length=80)
     # Fingerprint shown by an earlier needs_confirmation answer.
     confirm_fingerprint: str | None = Field(None, min_length=8, max_length=100)
+    profile: Literal["sdxl", "anima", "anima-mirror"] = "sdxl"
     style_lora: str | None = Field(DEFAULT_STYLE_LORA, max_length=160)
+    negative_lora: str | None = Field(None, max_length=160)
+    extra_loras: list[str] = Field(default_factory=list, max_length=40)
 
-    @field_validator("style_lora")
+    @field_validator("style_lora", "negative_lora")
     @classmethod
     def check_style(cls, value: str | None) -> str | None:
         return _lora_name(value)
+
+    @field_validator("extra_loras")
+    @classmethod
+    def check_extra_loras(cls, values: list[str]) -> list[str]:
+        out: list[str] = []
+        for item in values:
+            cleaned = _lora_name(item)
+            if cleaned and cleaned not in out:
+                out.append(cleaned)
+        return out
 
 
 class ComfyConnectResult(BaseModel):
@@ -156,17 +169,46 @@ class ConnectService:
         )
         return self._store.create(user_id, payload)
 
-    def _plan(self, user_id: str, style_lora: str | None):
-        """Custom-image profile plus every library LoRA the presets and style refer to."""
+    @staticmethod
+    def _variant_stem(file_name: str) -> str:
+        stem = file_name[:-12] if file_name.endswith(".safetensors") else file_name
+        for suffix in ("_combobody", "_nostyleleak"):
+            if stem.endswith(suffix):
+                return stem[:-len(suffix)]
+        return stem
+
+    def _plan(self, user_id: str, profile: str, style_lora: str | None,
+              negative_lora: str | None = None, extra_loras: list[str] | None = None):
+        """Selected profile plus every library LoRA the presets, variants and style refer to."""
         self._characters.list(user_id)  # offers the default presets on first use
-        wanted = list(dict.fromkeys(
-            [*self._characters.lora_names(user_id), *([style_lora] if style_lora else [])]))
-        library = {item.file_name: item.sha256 for item in self._loras.list()}
+        is_anima = profile in ("anima", "anima-mirror")
+        if profile == "anima":
+            base_def, profile_name = ANIMA_IMAGE, "Anima v1.0（一键连接）"
+            char_loras = self._characters.anima_lora_names(user_id)
+        elif profile == "anima-mirror":
+            base_def, profile_name = ANIMA_CN_IMAGE, "Anima v1.0 国内镜像（一键连接）"
+            char_loras = self._characters.anima_lora_names(user_id)
+        else:
+            base_def, profile_name = CUSTOM_IMAGE, PROFILE_NAME
+            char_loras = self._characters.lora_names(user_id)
+        extras = [name for name in (style_lora, negative_lora, *(extra_loras or ())) if name]
+        wanted = list(dict.fromkeys([*char_loras, *extras]))
+        all_items = self._loras.list()
+        library = {item.file_name: item.sha256 for item in all_items}
+        # For Anima, also push sibling full/sliced variants present in the local library so the
+        # studio can switch between full and _combobody/_nostyleleak without re-provisioning.
+        siblings: list[str] = []
+        if is_anima:
+            stems = {self._variant_stem(name) for name in wanted}
+            for item in all_items:
+                if item.arch == "anima" and self._variant_stem(item.file_name) in stems:
+                    siblings.append(item.file_name)
+        to_upload = list(dict.fromkeys([*wanted, *siblings]))
         notes = tuple(f"[lora] {name} 不在本机 LoRA 库中，跳过上传（远端需已有此文件）"
                       for name in wanted if name not in library)
-        definition = CUSTOM_IMAGE.model_copy(update={
-            "library_loras": [library[name] for name in wanted if name in library]})
-        return definition, notes
+        definition = base_def.model_copy(update={
+            "library_loras": [library[name] for name in to_upload if name in library]})
+        return definition, profile_name, notes
 
     async def connect(self, user_id: str, payload: ComfyConnectRequest) -> ComfyConnectResult:
         parsed = parse_ssh_command(payload.command)
@@ -204,9 +246,11 @@ class ConnectService:
                                          probe)
         job = await asyncio.to_thread(self._provisioning.running_job, user_id, server.id)
         if job is None:
-            definition, notes = await asyncio.to_thread(self._plan, user_id, payload.style_lora)
+            definition, profile_name, notes = await asyncio.to_thread(
+                self._plan, user_id, payload.profile, payload.style_lora,
+                payload.negative_lora, payload.extra_loras)
             job = await self._provisioning.start_job(
-                user_id, server.id, "full", definition, PROFILE_NAME, install_dir=install_dir,
+                user_id, server.id, "full", definition, profile_name, install_dir=install_dir,
                 target=target, notes=notes)
         return ComfyConnectResult(status="provisioning", server=server, fingerprint=None,
                                   auto_trusted=auto_trusted, job=job)

@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs'
 import {
   JOINTS, LIMBS, applyPosePreset, baseImagePath, dragJointPose, splitActionTags, autoRegion, canvasForAspect, defaultDraft, defaultHandDetail, featurePrompt, joinPrompt, stripAction, freeSlot, dragRegion, figureCenter,
   limbColor, limbPolygon, lineWidthPx, mirrorFigure, normalizeDraft, pyRound, refitFigure, restoreJoint,
-  rotateFigure, scaleFigure, standingJoints, toScene, translateFigure, withBase, type Joint, type Point, type Region, type SceneDraft,
+  ANIMA_CHECKPOINT, ANIMA_LLLITE_ANY, ANIMA_STYLE_LORA, DEFAULT_CHECKPOINT, DEFAULT_STYLE_LORA, isAnimaCheckpoint, loraSiblingVariants, loraVariantKind,
+  rotateFigure, scaleFigure, standingJoints, switchArchitecture, toScene, translateFigure, withBase, type Joint, type Point, type Region, type SceneDraft,
 } from './scene-geometry.ts'
 
 interface ParityCase { name: string; w: number; h: number; line_width: number | null; joints: Joint[]; region: Region | null; stroke: number }
@@ -283,8 +284,13 @@ test('withBase sizes the canvas to the image and splits figures left to right', 
   assert.deepEqual(based.figures.map(figure => figure.region), [{ x: 0, y: 0, w: 0.5, h: 1 }, { x: 0.5, y: 0, w: 0.5, h: 1 }])
   assert.equal(based.figures[0].character_preset, 'preset-a')
   assert.ok(based.figures.every(figure => figure.joints.every(joint => joint === null)))
-  assert.equal(based.sampler.name, 'euler')
-  assert.deepEqual(based.base, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1, upload_id: null, denoise: 0.55, upscale: 1.5, upscale_denoise: 0.5, upscale_model: '4x-AnimeSharp.safetensors' })
+  assert.equal(based.sampler.name, 'er_sde')
+  assert.deepEqual(based.base, { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1, upload_id: null, denoise: 0.5, upscale: 1.5, upscale_denoise: 0.35, upscale_model: '4x-AnimeSharp.safetensors' })
+  // Legacy SDXL draft still strips _ancestral and uses SDXL base defaults.
+  const sdxlBased = withBase(defaultDraft('sdxl'), { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1 }, 1216, 832, [{ x: 0.3 }, { x: 0.7 }])
+  assert.equal(sdxlBased.sampler.name, 'euler')
+  assert.equal(sdxlBased.base?.denoise, 0.55)
+  assert.equal(sdxlBased.base?.upscale_denoise, 0.5)
   const restored = normalizeDraft(JSON.parse(JSON.stringify(toScene(based))))
   assert.deepEqual(restored.base, based.base)
   assert.equal(normalizeDraft({ ...toScene(based), base: { generation_id: 'not-a-uuid' } }).base, null)
@@ -306,7 +312,8 @@ test('face detail defaults off, turns on with a NovelAI base and survives normal
   assert.equal(kept.face_detail.enabled, false)
   assert.deepEqual(normalizeDraft({ face_detail: { enabled: true, denoise: 9, steps: 'x' } }).face_detail,
     { enabled: true, denoise: 1, steps: 20, threshold: 0.4 })
-  assert.deepEqual(normalizeDraft({}).face_detail, { enabled: false, denoise: 0.4, steps: 20, threshold: 0.4 })
+  assert.deepEqual(normalizeDraft({}).face_detail, { enabled: false, denoise: 0.42, steps: 20, threshold: 0.4 })
+  assert.deepEqual(normalizeDraft({ sampler: { checkpoint: DEFAULT_CHECKPOINT } }).face_detail, { enabled: false, denoise: 0.4, steps: 20, threshold: 0.4 })
   assert.equal(toScene(based).face_detail.enabled, true)
 })
 
@@ -320,10 +327,19 @@ test('hand detail defaults off and survives normalization', () => {
 
 test('structure lock defaults on, survives normalization and keeps thresholds ordered', () => {
   const draft = defaultDraft()
-  assert.deepEqual(draft.structure, { enabled: true, passes: 'both', model: 'noob_sdxl_controlnet_canny.fp16.safetensors', strength: 0.25, end: 0.6, low: 0.4, high: 0.8 })
+  assert.deepEqual(draft.structure, {
+    enabled: true, passes: 'both', model: ANIMA_LLLITE_ANY, strength: 0.28, end: 0.45,
+    upscale_strength: 0.45, upscale_end: 0.65, low: 0.17, high: 0.45,
+  })
   assert.deepEqual(normalizeDraft({}).structure, draft.structure)
   const custom = normalizeDraft({ structure: { enabled: false, strength: 5, end: 0.3, low: 0.9, high: 0.5, model: '' } }).structure
-  assert.deepEqual(custom, { enabled: false, passes: 'both', model: 'noob_sdxl_controlnet_canny.fp16.safetensors', strength: 2, end: 0.3, low: 0.9, high: 0.9 })
+  assert.deepEqual(custom, {
+    enabled: false, passes: 'both', model: ANIMA_LLLITE_ANY, strength: 2, end: 0.3,
+    upscale_strength: 0.45, upscale_end: 0.65, low: 0.9, high: 0.9,
+  })
+  // Legacy SDXL checkpoint still normalizes to SDXL Canny ControlNet defaults.
+  const sdxl = normalizeDraft({ sampler: { checkpoint: DEFAULT_CHECKPOINT } }).structure
+  assert.deepEqual(sdxl, { enabled: true, passes: 'both', model: 'noob_sdxl_controlnet_canny.fp16.safetensors', strength: 0.25, end: 0.6, low: 0.4, high: 0.8 })
   assert.deepEqual(normalizeDraft(JSON.parse(JSON.stringify(toScene({ ...draft, structure: { ...draft.structure, strength: 0.3 } })))).structure.strength, 0.3)
   assert.equal(normalizeDraft({ structure: { passes: 'upscale' } }).structure.passes, 'upscale')
   assert.equal(normalizeDraft({ structure: { passes: 'bogus' } }).structure.passes, 'both')
@@ -373,4 +389,65 @@ test('bases from an upload: withBase keeps figures, normalizeBase and image path
   assert.equal(normalizeDraft({ ...toScene(nai), base: { upload_id: 'x' } }).base, null)
   const legacy = normalizeDraft({ ...toScene(nai), base: { generation_id: '00000000-0000-4000-8000-0000000000aa', image_index: 1 } })
   assert.deepEqual(legacy.base && [legacy.base.upload_id, legacy.base.image_index], [null, 1])
+})
+
+test('Anima defaults, architecture switching, negative LoRA and repaint_mode round-trip', () => {
+  assert.equal(isAnimaCheckpoint(ANIMA_CHECKPOINT), true)
+  assert.equal(isAnimaCheckpoint(DEFAULT_CHECKPOINT), false)
+  const anima = defaultDraft()
+  assert.equal(anima.sampler.checkpoint, ANIMA_CHECKPOINT)
+  assert.equal(anima.style.lora, ANIMA_STYLE_LORA)
+  assert.deepEqual([anima.sampler.steps, anima.sampler.cfg, anima.sampler.name, anima.sampler.scheduler], [32, 4.5, 'er_sde', 'simple'])
+  const withOpts: SceneDraft = {
+    ...withBase(anima, { upload_id: '00000000-0000-4000-8000-0000000000ee' }, 1216, 832),
+    style: { ...anima.style, negative_lora: 'gpt_style.safetensors', negative_strength: -1 },
+  }
+  withOpts.base!.repaint_mode = 'seq_inpaint'
+  const roundTripped = normalizeDraft(JSON.parse(JSON.stringify(toScene(withOpts))))
+  assert.equal(roundTripped.style.negative_lora, 'gpt_style.safetensors')
+  assert.equal(roundTripped.style.negative_strength, -1)
+  assert.equal(roundTripped.base?.repaint_mode, 'seq_inpaint')
+
+  const sdxl = switchArchitecture(withOpts, 'sdxl')
+  assert.equal(sdxl.sampler.checkpoint, DEFAULT_CHECKPOINT)
+  assert.equal(sdxl.style.lora, DEFAULT_STYLE_LORA)
+  assert.equal(sdxl.style.negative_lora, undefined)
+  assert.equal(sdxl.sampler.name, 'euler')
+  assert.equal(sdxl.base?.denoise, 0.55)
+  assert.equal(sdxl.base?.upscale_denoise, 0.5)
+  assert.equal(sdxl.base?.repaint_mode, undefined)
+  assert.equal(sdxl.structure.model, 'noob_sdxl_controlnet_canny.fp16.safetensors')
+
+  const backToAnima = switchArchitecture(sdxl, 'anima')
+  assert.equal(backToAnima.sampler.checkpoint, ANIMA_CHECKPOINT)
+  assert.equal(backToAnima.style.lora, ANIMA_STYLE_LORA)
+  assert.equal(backToAnima.base?.denoise, 0.5)
+  assert.equal(backToAnima.base?.upscale_denoise, 0.35)
+  assert.equal(backToAnima.base?.repaint_mode, 'regional')
+  assert.equal(backToAnima.structure.model, ANIMA_LLLITE_ANY)
+})
+
+test('loraSiblingVariants discovers full / combobody / nostyleleak siblings and round-trips figure overrides', () => {
+  const loras = [
+    { file_name: 'hj_anima.safetensors', sha256: '1', arch: 'anima' },
+    { file_name: 'hj_anima_combobody.safetensors', sha256: '2', arch: 'anima' },
+    { file_name: 'hj_anima_nostyleleak.safetensors', sha256: '3', arch: 'anima' },
+    { file_name: 'other_sdxl.safetensors', sha256: '4', arch: 'sdxl' },
+  ]
+  const opts = loraSiblingVariants('hj_anima_combobody.safetensors', loras)
+  assert.deepEqual(opts.map(o => [o.kind, o.fileName]), [
+    ['full', 'hj_anima.safetensors'],
+    ['combobody', 'hj_anima_combobody.safetensors'],
+    ['nostyleleak', 'hj_anima_nostyleleak.safetensors'],
+  ])
+  assert.equal(loraVariantKind('hj_anima_combobody.safetensors'), 'combobody')
+  const draft = defaultDraft('anima')
+  draft.figures[0].lora_name = 'hj_anima_combobody.safetensors'
+  draft.figures[0].negative_lora = ''
+  const scene = toScene(draft)
+  assert.equal(scene.figures[0].lora_name, 'hj_anima_combobody.safetensors')
+  assert.equal(scene.figures[0].negative_lora, '')
+  const restored = normalizeDraft(scene)
+  assert.equal(restored.figures[0].lora_name, 'hj_anima_combobody.safetensors')
+  assert.equal(restored.figures[0].negative_lora, '')
 })

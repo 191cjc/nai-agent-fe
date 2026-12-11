@@ -437,7 +437,7 @@ def test_schema23_migration_keeps_template_runs_and_backs_up(
     database.migrate()
     assert database.check_ready()
     with sqlite3.connect(database.path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 31
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 32
         assert connection.execute(
             "SELECT source_kind, scene_json, compiled_json, pose_png_sha256, template_id, "
             "revision FROM comfy_runs").fetchall() == [("template", None, None, None, "t", 2)]

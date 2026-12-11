@@ -22,7 +22,7 @@ export interface ComfyServerInput {
 }
 
 export const MODEL_FOLDERS = ['checkpoints', 'loras', 'vae', 'embeddings', 'upscale_models', 'controlnet', 'clip',
-  'clip_vision', 'unet', 'diffusion_models', 'text_encoders', 'ultralytics/bbox'] as const
+  'clip_vision', 'unet', 'diffusion_models', 'text_encoders', 'model_patches', 'ultralytics/bbox'] as const
 
 export interface ComfyModelFile { folder: typeof MODEL_FOLDERS[number]; file_name: string; source: string; sha256: string | null; size: number | null }
 export interface ComfyCustomNode { name: string; git_url: string; ref: string | null }
@@ -31,6 +31,10 @@ export interface ComfyProfileDefinition {
   hf_endpoint: string; custom_nodes: ComfyCustomNode[]; models: ComfyModelFile[]; library_loras: string[]
 }
 export type ComfyLoraKind = 'character' | 'style' | 'other'
+export type ComfyLoraArch = 'sdxl' | 'anima' | 'other'
+export type ComfyLoraSliceRecipe = 'combobody' | 'nostyleleak'
+export type ComfyTrainingArch = 'anima' | 'sdxl'
+export type ComfyConnectProfile = 'anima' | 'anima-mirror' | 'sdxl'
 export interface ComfyTrainingParams {
   epochs: number; network_dim: number; network_alpha: number; unet_lr: number; text_encoder_lr: number
   batch_size: number; resolution: number; save_every: number; repeats: number; seed: number
@@ -39,10 +43,14 @@ export const DEFAULT_TRAINING_PARAMS: ComfyTrainingParams = {
   epochs: 12, network_dim: 48, network_alpha: 24, unet_lr: 1e-4, text_encoder_lr: 5e-5,
   batch_size: 4, resolution: 1024, save_every: 2, repeats: 1, seed: 42,
 }
+export const DEFAULT_ANIMA_TRAINING_PARAMS: ComfyTrainingParams = {
+  epochs: 12, network_dim: 32, network_alpha: 16, unet_lr: 1e-4, text_encoder_lr: 0,
+  batch_size: 4, resolution: 1024, save_every: 2, repeats: 3, seed: 42,
+}
 export interface ComfyTrainingItem { generation_id: string; image_index: number; caption: string }
 /** Exactly one source: site dataset items or an uploaded training set. */
 export interface ComfyTrainingCreate {
-  server_id: string; kind: 'character' | 'style'; trigger: string; output_name: string; display_name: string
+  server_id: string; arch?: ComfyTrainingArch; kind: 'character' | 'style'; trigger: string; output_name: string; display_name: string
   stop_comfyui: boolean; params: ComfyTrainingParams; items?: ComfyTrainingItem[]; training_set_id?: string
 }
 export type ComfyTrainingSetStatus = 'processing' | 'ready' | 'failed'
@@ -54,14 +62,14 @@ export interface ComfyTrainingSet {
 export interface ComfyTrainingArtifact { file_name: string; bytes: number; epoch: number | null; final: boolean; lora_sha256: string | null }
 export type ComfyTrainingStatus = 'preparing' | 'uploading' | 'training' | 'importing' | 'succeeded' | 'failed' | 'stopped'
 export interface ComfyTraining {
-  id: string; server_id: string; kind: 'character' | 'style'; trigger: string; output_name: string; display_name: string
+  id: string; server_id: string; arch?: ComfyTrainingArch; kind: 'character' | 'style'; trigger: string; output_name: string; display_name: string
   params: ComfyTrainingParams; image_count: number; status: ComfyTrainingStatus; step: number | null; total_steps: number | null
   epoch: number | null; loss: number | null; artifacts: ComfyTrainingArtifact[]; lora_sha256: string | null; preset_id: string | null
   error_code: string | null; created_at: number; updated_at: number; finished_at: number | null; training_set_id?: string | null
 }
 export const TRAINING_ACTIVE: readonly ComfyTrainingStatus[] = ['preparing', 'uploading', 'training', 'importing']
-export interface ComfyLoraLabels { display_name: string; kind: ComfyLoraKind; note: string }
-export interface ComfyLora extends ComfyLoraLabels { sha256: string; file_name: string; bytes: number; created_at: number }
+export interface ComfyLoraLabels { display_name: string; kind: ComfyLoraKind; arch?: ComfyLoraArch; note: string }
+export interface ComfyLora extends ComfyLoraLabels { arch: ComfyLoraArch; sha256: string; file_name: string; bytes: number; created_at: number }
 export interface ComfyProfile { id: string; name: string; definition: ComfyProfileDefinition; created_at: number; updated_at: number }
 export interface ComfyPreset { key: string; name: string; description: string; definition: ComfyProfileDefinition }
 
@@ -107,8 +115,17 @@ export interface ComfyRun {
 }
 export interface ComfyRunDetail extends ComfyRun { items: ComfyItem[]; scene?: Record<string, unknown> | null; notes?: string[] }
 
-export interface ComfyCharacterPresetInput { name: string; lora_name: string | null; trigger: string; strength: number; positive: string; negative: string }
-export interface ComfyCharacterPreset extends ComfyCharacterPresetInput { id: string; created_at: number; updated_at: number }
+export interface ComfyCharacterPresetInput {
+  name: string; lora_name: string | null; anima_lora_name?: string | null
+  anima_negative_lora?: string | null; trigger: string
+  strength: number; anima_strength?: number; anima_negative_strength?: number
+  positive: string; negative: string
+}
+export interface ComfyCharacterPreset extends ComfyCharacterPresetInput {
+  id: string; anima_lora_name: string | null; anima_strength: number
+  anima_negative_lora: string | null; anima_negative_strength: number
+  created_at: number; updated_at: number
+}
 export interface ComfyPoseFigure { joints: Joint[]; region: Region | null; action: string }
 export interface ComfyPosePresetInput { name: string; aspect_w: number; aspect_h: number; line_width: number | null; base_prompt: string; figures: ComfyPoseFigure[] }
 export interface ComfyPosePreset extends ComfyPosePresetInput { id: string; key: string | null; builtin: boolean; created_at: number; updated_at: number }
@@ -129,7 +146,11 @@ const json = (value: unknown, method = 'POST'): RequestInit => ({ method, body: 
 
 /** Style presets are listed per target and model (the same look differs between models). */
 export interface NovelAiStyleSettings { kind: 'novelai'; style_prompt: string; negative_prompt: string; steps: number; cfg_scale: number; sampler: string; quality: boolean }
-export interface ComfyStyleSettings { kind: 'comfy'; lora: string | null; strength: number; trigger: string; quality: string; negative: string; steps: number; cfg: number; sampler: string; scheduler: string }
+export interface ComfyStyleSettings {
+  kind: 'comfy'; lora: string | null; strength: number; trigger: string
+  negative_lora?: string | null; negative_strength?: number
+  quality: string; negative: string; steps: number; cfg: number; sampler: string; scheduler: string
+}
 export type StyleSettings = NovelAiStyleSettings | ComfyStyleSettings
 export type StyleTarget = StyleSettings['kind']
 export interface ComfySceneAuto {
@@ -161,6 +182,9 @@ export class ComfyApi {
   check(serverId: string, templateId: string, values: Record<string, BindingValue>) {
     return this.api.comfy<ComfyRequirementResult>(`/api/comfy/servers/${serverId}/check`, json({ template_id: templateId, values }))
   }
+  checkScene(serverId: string, scene: Scene) {
+    return this.api.comfy<ComfyRequirementResult>(`/api/comfy/servers/${serverId}/check-scene`, json({ scene }))
+  }
 
   loras() { return this.api.comfy<{ items: ComfyLora[] }>('/api/comfy/loras').then(page => page.items) }
   deleteLora(sha: string) { return this.api.comfy<void>(`/api/comfy/loras/${sha}`, { method: 'DELETE' }) }
@@ -180,6 +204,22 @@ export class ComfyApi {
     return this.api.comfy<ComfyTraining>(`/api/comfy/trainings/${id}/import`, json({ file_name: fileName }))
   }
   labelLora(sha: string, labels: ComfyLoraLabels) { return this.api.comfy<ComfyLora>(`/api/comfy/loras/${sha}`, json(labels, 'PATCH')) }
+  sliceLora(sha: string, recipe: ComfyLoraSliceRecipe = 'combobody', outputName?: string) {
+    return this.api.comfy<ComfyLora>(`/api/comfy/loras/${sha}/slice`, json({ recipe, ...(outputName ? { output_name: outputName } : {}) }))
+  }
+  /** Streams a local .safetensors LoRA file directly into the server's LoRA library. */
+  uploadLora(
+    file: Blob,
+    options: { name: string; arch?: ComfyLoraArch; kind?: ComfyLoraKind; display_name?: string; note?: string },
+    callbacks: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal } = {},
+  ) {
+    const params = new URLSearchParams({ name: options.name })
+    if (options.arch) params.set('arch', options.arch)
+    if (options.kind) params.set('kind', options.kind)
+    if (options.display_name) params.set('display_name', options.display_name)
+    if (options.note) params.set('note', options.note)
+    return this.api.comfyUpload<ComfyLora>(`/api/comfy/loras/upload?${params.toString()}`, file, 'application/octet-stream', callbacks)
+  }
   presets() { return this.api.comfy<{ items: ComfyPreset[] }>('/api/comfy/profile-presets').then(page => page.items) }
   profiles() { return this.api.comfy<{ items: ComfyProfile[] }>('/api/comfy/profiles').then(page => page.items) }
   createProfile(name: string, definition: ComfyProfileDefinition) { return this.api.comfy<ComfyProfile>('/api/comfy/profiles', json({ name, definition })) }
@@ -209,8 +249,19 @@ export class ComfyApi {
   deleteImage(id: string) { return this.api.comfy<void>(`/api/comfy/images/${id}`, { method: 'DELETE' }) }
   image(path: string, signal?: AbortSignal) { return this.api.comfyImage(path, signal) }
 
-  connect(command: string, confirmFingerprint: string | null = null) {
-    return this.api.comfy<ComfyConnectResult>('/api/comfy/connect', json({ command, confirm_fingerprint: confirmFingerprint }))
+  connect(
+    command: string,
+    confirmFingerprint: string | null = null,
+    options: { profile?: ComfyConnectProfile; style_lora?: string | null; negative_lora?: string | null; extra_loras?: string[] } = {},
+  ) {
+    return this.api.comfy<ComfyConnectResult>('/api/comfy/connect', json({
+      command,
+      confirm_fingerprint: confirmFingerprint,
+      ...(options.profile ? { profile: options.profile } : {}),
+      ...(options.style_lora !== undefined ? { style_lora: options.style_lora } : {}),
+      ...(options.negative_lora !== undefined ? { negative_lora: options.negative_lora } : {}),
+      ...(options.extra_loras?.length ? { extra_loras: options.extra_loras } : {}),
+    }))
   }
 
   // Scene builder ------------------------------------------------------------------------
@@ -283,6 +334,12 @@ const MESSAGES: Record<string, string> = {
   comfy_run_active: '任务仍在进行，请先停止。',
   comfy_image_not_found: '图片不存在或已删除。',
   comfy_lora_not_found: 'LoRA 不存在或已删除。',
+  comfy_lora_slice_unsupported: '只有 Anima 底模的 LoRA 支持离线切片去画风。',
+  comfy_lora_slice_failed: 'LoRA 切片失败（文件格式异常或磁盘空间不足）。',
+  comfy_lora_name_taken: '同名 LoRA 文件已存在于本机 LoRA 库中，请更换文件名。',
+  comfy_lora_name_invalid: 'LoRA 文件名须为英文字母或数字开头的 .safetensors 文件名。',
+  comfy_lora_invalid: '上传的文件不是有效的 .safetensors 模型文件。',
+  comfy_lora_too_large: 'LoRA 文件超过 2 GiB 上限。',
   comfy_ssh_command_invalid: '无法识别这条 ssh 命令，请粘贴形如 ssh -p 26130 root@i-2.gpushare.com 的命令。',
   comfy_character_not_found: '角色预设不存在或已删除。',
   comfy_character_name_taken: '角色预设名称已被使用。',
@@ -302,6 +359,7 @@ const MESSAGES: Record<string, string> = {
   comfy_preset_limit: '预设数量已达上限。',
   comfy_scene_preset_missing: '有人物使用的角色预设已被删除，请重新选择。',
   comfy_scene_region_missing: '多人场景中每个人物都需要区域框或至少一个可见关节。',
+  comfy_scene_anima_base_required: 'Anima 多人场景需要先上传底图或开启「NovelAI 自动底图」（无底图模式仅支持单人直出）。',
   comfy_pose_unavailable: '骨架图丢失，无法继续这次作图。',
   comfy_scene_draft_too_large: '场景草稿过大，无法保存到服务器。',
   comfy_scene_draft_conflict: '场景草稿已在其他设备或标签页中修改。',
@@ -334,7 +392,8 @@ const ITEM_CODES: Record<string, string> = {
   provision_base_failed: '安装 ComfyUI 失败', provision_node_failed: '安装节点失败', provision_model_failed: '下载模型失败',
   provision_start_failed: '启动失败', provision_lora_missing: '本机 LoRA 库缺少所选 LoRA',
   provision_lora_failed: '上传 LoRA 失败', comfy_start_timeout: 'ComfyUI 启动后未就绪', provision_internal_error: '内部错误',
-  comfy_trainer_missing: 'GPU 服务器上没有找到 sd-scripts 训练环境', comfy_training_checkpoint_missing: 'GPU 服务器上没有 NoobAI 底模',
+  comfy_trainer_missing: 'GPU 服务器上未找到 sd-scripts 训练环境（Anima 需含 anima_train_network.py）',
+  comfy_training_checkpoint_missing: 'GPU 服务器上缺少对应底模文件（Anima 需 UNet/Qwen3/VAE；SDXL 需 NoobAI 底模）',
   comfy_training_prepare_failed: '准备训练目录失败', comfy_training_remote_disk_full: 'GPU 服务器磁盘空间不足',
   comfy_training_upload_failed: '上传训练集失败', comfy_training_launch_failed: '启动训练失败',
   comfy_training_failed: '训练出错退出', comfy_training_lost: '训练进程消失（服务器可能重启或已退租）',

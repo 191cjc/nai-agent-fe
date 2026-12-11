@@ -257,7 +257,8 @@ class AutoBaseService:
                                   image_index=index, denoise=settings.denoise,
                                   upscale=settings.upscale,
                                   upscale_denoise=settings.upscale_denoise,
-                                  upscale_model=settings.upscale_model)
+                                  upscale_model=settings.upscale_model,
+                                  repaint_mode=settings.repaint_mode)
             figures = chain.scene.figures
             regions = centre_strips(chain.scene) if len(figures) > 1 else [None]
             scene = chain.scene.model_copy(update={

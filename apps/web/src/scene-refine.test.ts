@@ -21,7 +21,7 @@ test('refining a gallery image keeps the figures and boxes them for an inpaint',
   assert.deepEqual(refined.canvas.h, 1248)
   assert.deepEqual(refined.base, {
     generation_id: null, image_index: 0, upload_id: null, comfy_image_id: IMAGE.id, source_run_id: RUN, denoise: DEFAULT_REFINE_DENOISE,
-    upscale: 1, upscale_denoise: 0.5, upscale_model: '4x-AnimeSharp.safetensors', inpaint: true, feather: 0.03,
+    upscale: 1, upscale_denoise: 0.35, upscale_model: '4x-AnimeSharp.safetensors', inpaint: true, feather: 0.03,
   })
   // Every figure gets an explicit box: the skeleton box, or the box it already had.
   assert.ok(refined.figures[0].region && refined.figures[0].region.w > 0)

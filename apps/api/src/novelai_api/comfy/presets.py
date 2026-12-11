@@ -48,8 +48,12 @@ class ComfyCharacterPresetCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(max_length=200)
     lora_name: str | None = Field(None, max_length=160)
+    anima_lora_name: str | None = Field(None, max_length=160)
+    anima_negative_lora: str | None = Field(None, max_length=160)
     trigger: str = Field("", max_length=200)
     strength: float = Field(0.7, ge=-4, le=4)
+    anima_strength: float = Field(1.0, ge=-4, le=4)
+    anima_negative_strength: float = Field(-1.0, ge=-4, le=4)
     positive: str = Field("", max_length=MAX_TEXT)
     negative: str = Field("", max_length=MAX_TEXT)
 
@@ -58,7 +62,7 @@ class ComfyCharacterPresetCreate(BaseModel):
     def check_name(cls, value: str) -> str:
         return _name(value)
 
-    @field_validator("lora_name")
+    @field_validator("lora_name", "anima_lora_name", "anima_negative_lora")
     @classmethod
     def check_lora(cls, value: str | None) -> str | None:
         return _lora_name(value)
@@ -121,8 +125,12 @@ class CharacterPresetStore:
     @staticmethod
     def _view(row) -> ComfyCharacterPresetView:
         return ComfyCharacterPresetView(
-            id=row["id"], name=row["name"], lora_name=row["lora_name"], trigger=row["trigger"],
-            strength=row["strength"], positive=row["positive"], negative=row["negative"],
+            id=row["id"], name=row["name"], lora_name=row["lora_name"],
+            anima_lora_name=row["anima_lora_name"],
+            anima_negative_lora=row["anima_negative_lora"], trigger=row["trigger"],
+            strength=row["strength"], anima_strength=row["anima_strength"],
+            anima_negative_strength=row["anima_negative_strength"],
+            positive=row["positive"], negative=row["negative"],
             created_at=row["created_at"], updated_at=row["updated_at"],
         )
 
@@ -181,8 +189,12 @@ class CharacterPresetStore:
                 + ",".join("?" * len(preset_ids)) + ")", (user_id, *sorted(preset_ids)),
             ).fetchall()
         found = {row["id"]: CharacterPreset(
-            id=row["id"], name=row["name"], lora_name=row["lora_name"], trigger=row["trigger"],
-            strength=row["strength"], positive=row["positive"], negative=row["negative"],
+            id=row["id"], name=row["name"], lora_name=row["lora_name"],
+            anima_lora_name=row["anima_lora_name"],
+            anima_negative_lora=row["anima_negative_lora"], trigger=row["trigger"],
+            strength=row["strength"], anima_strength=row["anima_strength"],
+            anima_negative_strength=row["anima_negative_strength"],
+            positive=row["positive"], negative=row["negative"],
         ) for row in rows}
         if set(found) != preset_ids:
             raise ComfyFailure(422, "comfy_scene_preset_missing",
@@ -195,6 +207,20 @@ class CharacterPresetStore:
                 "SELECT DISTINCT lora_name FROM comfy_character_presets "
                 "WHERE user_id = ? AND lora_name IS NOT NULL ORDER BY lora_name", (user_id,),
             )]
+
+    def anima_lora_names(self, user_id: str) -> list[str]:
+        with self._database.connect() as connection:
+            names = [row[0] for row in connection.execute(
+                "SELECT DISTINCT anima_lora_name FROM comfy_character_presets "
+                "WHERE user_id = ? AND anima_lora_name IS NOT NULL "
+                "ORDER BY anima_lora_name", (user_id,),
+            )]
+            negatives = [row[0] for row in connection.execute(
+                "SELECT DISTINCT anima_negative_lora FROM comfy_character_presets "
+                "WHERE user_id = ? AND anima_negative_lora IS NOT NULL "
+                "ORDER BY anima_negative_lora", (user_id,),
+            )]
+            return list(dict.fromkeys([*names, *negatives]))
 
     def _name_taken(self, connection, user_id: str, name: str, exclude: str = "") -> None:
         if connection.execute(
@@ -214,11 +240,14 @@ class CharacterPresetStore:
                                   "WHERE user_id = ?", (user_id,)).fetchone()[0] >= MAX_PRESETS:
                 raise ComfyFailure(409, "comfy_preset_limit", "Too many presets")
             connection.execute(
-                "INSERT INTO comfy_character_presets (id, user_id, name, lora_name, trigger, "
-                "strength, positive, negative, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (preset_id, user_id, payload.name, payload.lora_name, payload.trigger,
-                 payload.strength, payload.positive, payload.negative, now, now),
+                "INSERT INTO comfy_character_presets (id, user_id, name, lora_name, "
+                "anima_lora_name, anima_negative_lora, trigger, strength, anima_strength, "
+                "anima_negative_strength, positive, negative, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (preset_id, user_id, payload.name, payload.lora_name, payload.anima_lora_name,
+                 payload.anima_negative_lora, payload.trigger, payload.strength,
+                 payload.anima_strength, payload.anima_negative_strength, payload.positive,
+                 payload.negative, now, now),
             )
             return self._view(self._row(connection, user_id, preset_id))
 
@@ -228,11 +257,14 @@ class CharacterPresetStore:
             self._row(connection, user_id, preset_id)
             self._name_taken(connection, user_id, payload.name, preset_id)
             connection.execute(
-                "UPDATE comfy_character_presets SET name = ?, lora_name = ?, trigger = ?, "
-                "strength = ?, positive = ?, negative = ?, updated_at = ? "
-                "WHERE id = ? AND user_id = ?",
-                (payload.name, payload.lora_name, payload.trigger, payload.strength,
-                 payload.positive, payload.negative, int(time.time()), preset_id, user_id),
+                "UPDATE comfy_character_presets SET name = ?, lora_name = ?, "
+                "anima_lora_name = ?, anima_negative_lora = ?, trigger = ?, strength = ?, "
+                "anima_strength = ?, anima_negative_strength = ?, positive = ?, negative = ?, "
+                "updated_at = ? WHERE id = ? AND user_id = ?",
+                (payload.name, payload.lora_name, payload.anima_lora_name,
+                 payload.anima_negative_lora, payload.trigger, payload.strength,
+                 payload.anima_strength, payload.anima_negative_strength, payload.positive,
+                 payload.negative, int(time.time()), preset_id, user_id),
             )
             return self._view(self._row(connection, user_id, preset_id))
 

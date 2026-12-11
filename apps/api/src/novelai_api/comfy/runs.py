@@ -37,8 +37,8 @@ from .scene import (
 from .servers import ComfyFailure, ServerStore, remote_failure
 from .ssh import RemoteConnector, RemoteError
 from .templates import (
+    LOADER_MODEL_INPUTS,
     MODEL_INPUTS,
-    NAMED_MODEL_LOADERS,
     SEED_MAX,
     ComfyBinding,
     ComfyBoundValue,
@@ -773,6 +773,25 @@ class RunService:
         except RemoteError as exception:
             raise remote_failure(exception) from None
 
+    async def check_scene(self, user_id: str, server_id: str,
+                          scene: ComfyScene) -> ComfyRequirementResult:
+        """Compile a scene and verify every referenced node and model on the chosen server."""
+        target = await asyncio.to_thread(self._servers.target, user_id, server_id)
+        presets = await asyncio.to_thread(self.characters.resolve, user_id, {
+            str(figure.character_preset) for figure in scene.figures
+            if figure.character_preset is not None})
+        base = await asyncio.to_thread(self._base_image, user_id, scene)
+        try:
+            compiled = compile_scene(scene, presets, scene.seeds.value or 0,
+                                     base[1] if base else None)
+        except SceneError as exception:
+            raise ComfyFailure(422, exception.code, exception.message) from None
+        try:
+            async with self._connector.session(target) as session:
+                return await check_requirements(session, compiled.graph)
+        except RemoteError as exception:
+            raise remote_failure(exception) from None
+
     # Worker ------------------------------------------------------------------------
     async def _worker(self, server_id: str) -> None:
         delay = self._backoff[0]
@@ -1146,8 +1165,8 @@ async def check_requirements(session, rendered: dict[str, Any]) -> ComfyRequirem
             continue
         inputs = definition.get("input") or {}
         for name, value in node["inputs"].items():
-            if name not in MODEL_INPUTS and not (
-                    name == "model_name" and node["class_type"] in NAMED_MODEL_LOADERS):
+            if name not in MODEL_INPUTS and (
+                    node["class_type"], name) not in LOADER_MODEL_INPUTS:
                 continue
             spec = (inputs.get("required") or {}).get(name) or (inputs.get("optional") or {}).get(
                 name)

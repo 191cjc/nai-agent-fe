@@ -5,14 +5,14 @@ import type { ComfyCharacterPreset, ComfyPosePreset, ComfyPosePresetInput, Comfy
 import { JOINTS, defaultNovelAi, standingJoints, toScene, type Scene } from './scene-geometry.ts'
 import { DRAFT_KEY, SceneStore, type SceneClient } from './scene-store.ts'
 
-const character = (id: string, name: string, lora: string | null, positive: string): ComfyCharacterPreset => ({
-  id, name, lora_name: lora, trigger: name.toLowerCase(), strength: 0.7, positive, negative: '', created_at: 0, updated_at: 0,
+const character = (id: string, name: string, lora: string | null, positive: string, animaLora: string | null = null): ComfyCharacterPreset => ({
+  id, name, lora_name: lora, anima_lora_name: animaLora, anima_negative_lora: null, trigger: name.toLowerCase(), strength: 0.7, anima_strength: 1, anima_negative_strength: -1, positive, negative: '', created_at: 0, updated_at: 0,
 })
 const CHARACTERS = [
-  character('c1', 'Heilong', 'aoqiheilong_v2.safetensors', 'white hair, yellow eyes'),
-  character('c2', 'Bailong', 'aoqibailong_v2.safetensors', 'brown hair, purple eyes'),
-  character('c3', 'Miya', 'aoqimiya_v2.safetensors', 'blonde hair'),
-  character('c4', 'Plain', null, 'red hair'),
+  character('c1', 'Heilong', 'aoqiheilong_v2.safetensors', 'white hair, yellow eyes', 'heilong_anima.safetensors'),
+  character('c2', 'Bailong', 'aoqibailong_v2.safetensors', 'brown hair, purple eyes', 'bailong_anima.safetensors'),
+  character('c3', 'Miya', 'aoqimiya_v2.safetensors', 'blonde hair', null),
+  character('c4', 'Plain', null, 'red hair', null),
 ]
 const POSE: ComfyPosePreset = {
   id: 'p1', key: 'close-duo-stand', builtin: true, name: '近距双人站立', aspect_w: 1216, aspect_h: 832, line_width: 0.015625,
@@ -393,17 +393,27 @@ test('assigning a character fills untouched prompts and asks before overwriting 
   assert.equal(store.draft.figures[0].prompt, '1girl')
 })
 
-test('more than two character LoRAs is a warning, not a block', async () => {
+test('more than two character LoRAs is a warning, not a block (SDXL); Anima checks dual LoRAs & base requirement', async () => {
   const { store, calls } = makeStore()
   await store.loadPresets()
+  store.setArchitecture('sdxl')
   store.addFigure(); store.addFigure(); store.addFigure()
   const ids = store.draft.figures.map(figure => figure.id)
   ;['c1', 'c2', 'c3', 'c4'].forEach((preset, index) => store.assignCharacter(ids[index], preset, true))
   assert.equal(store.characterLoraCount, 3)
   assert.equal(store.warnings.length, 1)
-  assert.deepEqual(store.problems, [])
+  assert.equal(store.problems.length, 0)
   await store.run('server-1')
   assert.ok(calls.some(call => call.method === 'createSceneRun'))
+
+  // Switch back to Anima: counts anima_lora_name (c1 & c2 = 2), warns on c3 (SDXL only), blocks multi-figure without base.
+  store.setArchitecture('anima')
+  assert.equal(store.isAnima, true)
+  assert.equal(store.characterLoraCount, 2)
+  assert.ok(store.warnings.some(text => text.includes('Miya')))
+  assert.ok(store.problems.some(text => text.includes('底图')))
+  store.undo()
+  assert.equal(store.isAnima, false)
 })
 
 test('loading a pose preset keeps characters by index and is undoable', async () => {
@@ -467,10 +477,13 @@ test('run posts the API scene with a fresh id and name, and reports the run', as
   assert.equal(runs.length, 1)
 })
 
-test('run is blocked by multi-figure scenes without regions; server errors are shown', async () => {
+test('run is blocked by Anima multi-figure without base or missing regions; server errors are shown', async () => {
   const failing = fakeClient({ createSceneRun: () => Promise.reject(new Error('boom')) })
   const { store } = makeStore({ client: failing.client })
   store.addFigure()
+  assert.equal(await store.run('server-1'), undefined)
+  assert.match(store.error, /底图/)
+  store.setArchitecture('sdxl')
   const id = store.draft.figures[1].id
   for (let joint = 0; joint < JOINTS; joint += 1) store.toggleJoint(id, joint)
   assert.equal(await store.run('server-1'), undefined)
@@ -578,4 +591,56 @@ test('refining a gallery image is undoable and inpaint boxes every figure', () =
   assert.ok(store.draft.figures[1].region !== null)
   for (let step = 0; step < 4; step++) store.undo()
   assert.equal(store.draft.base, null)
+})
+
+test('checkWorkflow also runs remote checkScene when serverId is given', async () => {
+  const fake = fakeClient({
+    compileScene: () => Promise.resolve({ graph: { 3: {} }, pose_png_sha256: null, outputs: { 9: 'final' as const }, loras: ['x.safetensors'], warnings: [] }),
+    checkScene: () => Promise.resolve({ ready: false, missing_nodes: ['节点 AnimaLLLiteApply'], missing_models: ['模型 a.safetensors'] }),
+  })
+  const { store } = makeStore({ client: fake.client })
+  await store.checkWorkflow('srv-1')
+  assert.equal(store.serverCheck?.ready, false)
+  assert.deepEqual(store.serverCheck?.missing_nodes, ['节点 AnimaLLLiteApply'])
+  assert.equal(store.notice, '')
+  store.update(draft => { draft.count = 2 })
+  assert.equal(store.serverCheck, null)
+})
+
+test('per-character GPT/Gemini negative LoRA precedence and figure slice override', () => {
+  const { store } = makeStore()
+  const pGpt: ComfyCharacterPreset = {
+    id: 'p-gpt', name: 'GptChar', lora_name: null, anima_lora_name: 'gptchar_anima.safetensors',
+    anima_negative_lora: 'gpt_style_anima.safetensors', trigger: 'gptchar',
+    strength: 0.7, anima_strength: 1, anima_negative_strength: -1, positive: 'white hair', negative: '',
+    created_at: 1, updated_at: 1,
+  }
+  const pGem: ComfyCharacterPreset = {
+    id: 'p-gem', name: 'GemChar', lora_name: null, anima_lora_name: 'gemchar_anima.safetensors',
+    anima_negative_lora: 'gemini_style_anima.safetensors', trigger: 'gemchar',
+    strength: 0.7, anima_strength: 1, anima_negative_strength: -0.8, positive: 'black hair', negative: '',
+    created_at: 2, updated_at: 2,
+  }
+  store.characters = [pGpt, pGem]
+  store.addFigure()
+  store.assignCharacter(store.draft.figures[0].id, pGpt.id, true)
+  store.assignCharacter(store.draft.figures[1].id, pGem.id, true)
+  assert.equal(store.figureNegativeLora(store.draft.figures[0]).lora, 'gpt_style_anima.safetensors')
+  assert.equal(store.figureNegativeLora(store.draft.figures[1]).lora, 'gemini_style_anima.safetensors')
+  assert.equal(store.figureNegativeLora(store.draft.figures[1]).strength, -0.8)
+
+  // Override figure 0 to sliced LoRA and explicitly disable negative LoRA
+  store.updateFigure(store.draft.figures[0].id, fig => {
+    fig.lora_name = 'gptchar_anima_combobody.safetensors'
+    fig.negative_lora = ''
+  })
+  assert.equal(store.figureLora(store.draft.figures[0]).name, 'gptchar_anima_combobody.safetensors')
+  assert.equal(store.figureNegativeLora(store.draft.figures[0]).lora, null)
+  assert.equal(store.figureNegativeLora(store.draft.figures[0]).source, 'off')
+
+  // Re-assigning character clears per-figure overrides cleanly
+  store.assignCharacter(store.draft.figures[0].id, pGem.id, true)
+  assert.equal(store.draft.figures[0].lora_name, null)
+  assert.equal(store.draft.figures[0].negative_lora, null)
+  assert.equal(store.figureNegativeLora(store.draft.figures[0]).lora, 'gemini_style_anima.safetensors')
 })

@@ -422,3 +422,119 @@ fi
 [ -f exit_code ] || echo 143 > exit_code
 echo "[train] stopped"
 """
+
+
+# Anima v1.0 LoRA training (sd-scripts anima_train_network.py, networks.lora_anima) ----
+# Usage: bash -s -- <install_dir> <job_id>.
+# Exit 20 = sd-scripts / anima_train_network.py missing, 21 = Anima UNet/Qwen3/VAE missing.
+TRAIN_ANIMA_PREPARE = r"""
+set -u
+dir="$1"; job="$2"
+emit() { printf '%s=%s\n' "$1" "$(printf '%s' "$2" | tr -d '\r\n' | cut -c1-300)"; }
+trainer=""
+for candidate in "$HOME/sd-scripts" /root/sd-scripts "$dir/sd-scripts" /content/tr/sd-scripts; do
+  if [ -f "$candidate/anima_train_network.py" ]; then trainer="$candidate"; break; fi
+done
+[ -n "$trainer" ] || { echo "[train] sd-scripts anima_train_network.py not found"; exit 20; }
+py=""
+for candidate in "$trainer/venv/bin/python" "$dir/venv/bin/python" /content/tr/venv/bin/python \
+    "$HOME/miniconda3/bin/python" /root/miniconda3/bin/python \
+    "$(command -v python3 2>/dev/null || true)"; do
+  if [ -n "$candidate" ] && [ -x "$candidate" ] \
+      && "$candidate" -c 'import torch, accelerate, safetensors' >/dev/null 2>&1; then
+    py="$candidate"; break
+  fi
+done
+[ -n "$py" ] || { echo "[train] no Python with torch/accelerate for Anima sd-scripts"; exit 20; }
+find_file() {
+  for candidate in "$@"; do
+    if [ -f "$candidate" ]; then printf '%s' "$candidate"; return 0; fi
+  done
+  return 1
+}
+unet="$(find_file \
+  "$dir/ComfyUI/models/diffusion_models/anima-base-v1.0.safetensors" \
+  /content/tr/models/anima/diffusion_models/anima-base-v1.0.safetensors || true)"
+qwen3="$(find_file \
+  "$dir/ComfyUI/models/text_encoders/qwen_3_06b_base.safetensors" \
+  /content/tr/models/anima/text_encoders/qwen_3_06b_base.safetensors || true)"
+vae="$(find_file \
+  "$dir/ComfyUI/models/vae/qwen_image_vae.safetensors" \
+  /content/tr/models/anima/vae/qwen_image_vae.safetensors || true)"
+[ -n "$unet" ] && [ -n "$qwen3" ] && [ -n "$vae" ] \
+  || { echo "[train] Anima base models (UNet/Qwen3/VAE) not found"; exit 21; }
+root="$HOME"
+for candidate in /root/autodl-tmp /hy-tmp /content/tr; do
+  if [ -d "$candidate" ] && [ -w "$candidate" ]; then root="$candidate"; break; fi
+done
+work="$root/nai-train/$job"
+mkdir -p "$work/out" "$work/logs"
+emit workdir "$work"
+emit trainer "$trainer"
+emit python "$py"
+emit unet "$unet"
+emit qwen3 "$qwen3"
+emit vae "$vae"
+emit disk_free_kib "$(df -Pk "$work" 2>/dev/null | awk 'NR==2 {print $4}')"
+"""
+
+# Usage: bash -s -- <workdir> <trainer> <python> <unet> <qwen3> <vae> <output_name>
+#   <epochs> <dim> <alpha> <lr> <batch> <resolution> <save_every> <repeats> <seed>
+TRAIN_ANIMA_LAUNCH = r"""
+set -euo pipefail
+work="$1"; trainer="$2"; py="$3"; unet="$4"; qwen3="$5"; vae="$6"; name="$7"
+epochs="$8"; dim="$9"; alpha="${10}"; lr="${11}"; batch="${12}"; reso="${13}"
+every="${14}"; repeats="${15}"; seed="${16}"
+cd "$work"
+if [ -f train.pid ] && kill -0 "$(cat train.pid)" 2>/dev/null; then
+  echo "[train] already running"; exit 0
+fi
+rm -rf img exit_code
+mkdir -p img/data
+tar -xf dataset.tar -C img/data
+rm -f dataset.tar
+count="$(find img/data -maxdepth 1 -name '*.png' | wc -l)"
+[ "$count" -gt 0 ] || { echo "[train] dataset is empty"; exit 22; }
+cat > dataset.toml <<TOML
+[general]
+caption_extension = ".txt"
+keep_tokens = 1
+enable_bucket = true
+min_bucket_reso = 512
+max_bucket_reso = 2048
+bucket_no_upscale = true
+
+[[datasets]]
+resolution = $reso
+batch_size = $batch
+
+  [[datasets.subsets]]
+  image_dir = "$work/img/data"
+  num_repeats = $repeats
+TOML
+cat > run.sh <<RUN
+#!/bin/bash
+cd "$trainer"
+export PYTHONUNBUFFERED=1 OMP_NUM_THREADS=4 HF_ENDPOINT=https://hf-mirror.com
+"$py" anima_train_network.py \
+  --pretrained_model_name_or_path "$unet" \
+  --qwen3 "$qwen3" --vae "$vae" \
+  --dataset_config "$work/dataset.toml" --output_dir "$work/out" --output_name "$name" \
+  --logging_dir "$work/logs" --save_model_as safetensors \
+  --network_module networks.lora_anima --network_dim $dim --network_alpha $alpha \
+  --network_train_unet_only \
+  --learning_rate $lr --optimizer_type AdamW8bit --lr_scheduler cosine --lr_warmup_steps 50 \
+  --timestep_sampling sigmoid --discrete_flow_shift 1.0 \
+  --max_train_epochs $epochs --save_every_n_epochs $every \
+  --mixed_precision bf16 --gradient_checkpointing \
+  --cache_latents --cache_latents_to_disk \
+  --cache_text_encoder_outputs --cache_text_encoder_outputs_to_disk \
+  --vae_chunk_size 64 --vae_disable_cache \
+  --max_data_loader_n_workers 4 --persistent_data_loader_workers \
+  --seed $seed > "$work/train.log" 2>&1
+echo \$? > "$work/exit_code"
+RUN
+setsid nohup bash run.sh > /dev/null 2>&1 < /dev/null &
+printf '%s\n' "$!" > train.pid
+echo "[train] started Anima with $count images"
+"""

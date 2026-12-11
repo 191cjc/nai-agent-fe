@@ -179,6 +179,7 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
   }
   const zoom = scene.zoom
   const brushOn = canBrush && scene.brushMode !== 'off'
+  const paintedCount = figures.filter(figure => Boolean(figure.mask)).length
   return <div className="scene-canvas-wrap">
     {(canBrush || mobile || zoom.s > 1) && <div className="scene-canvas-tools" role="toolbar" aria-label="选区工具">
       {canBrush && <>
@@ -186,9 +187,15 @@ export const SkeletonEditor = observer(({ scene }: { scene: SceneStore }) => {
           {([['off', '方框'], ['paint', '画笔'], ['erase', '橡皮']] as const).map(([mode, label]) => <button key={mode} type="button"
             className={scene.brushMode === mode ? 'active' : ''} aria-pressed={scene.brushMode === mode} onClick={() => scene.setBrush(mode)}>{label}</button>)}
         </div>
-        {brushOn && <label className="scene-tool-size"><span>粗细</span><input type="range" min={1} max={40} value={scene.brushSize} aria-label="笔刷粗细"
+        {brushOn && <label className="scene-tool-size"><span>{scene.brushSize * 16}px</span><input type="range" min={1} max={40} value={scene.brushSize} aria-label="笔刷粗细"
           onChange={event => scene.setBrush(scene.brushMode, Number(event.target.value))} /></label>}
-        {brushOn && <span className="scene-tool-hint">{selected ? `涂人物 ${scene.selectedIndex + 1}` : '先选中一个人物'}</span>}
+        {brushOn && <span className="scene-tool-hint">{selected
+          ? <><span className="scene-dot" style={{ background: figureColor(scene.selectedIndex) }} aria-hidden="true" /> 涂人物 {scene.selectedIndex + 1}（右键擦除）</>
+          : '先选中一个人物'}</span>}
+        {selected?.mask && <button type="button" className="scene-tool-btn" onClick={() => scene.clearMask(selected.id)}>清除当前</button>}
+        {paintedCount > 0 && <button type="button" className="scene-tool-btn danger" onClick={() => {
+          if (window.confirm('清除所有人物的涂抹选区？（可撤销）')) scene.update(draft => { draft.figures.forEach(figure => { figure.mask = null }) })
+        }}>清空涂抹 ({paintedCount})</button>}
       </>}
       <span className="scene-tool-gap" />
       {mobile && <button type="button" className="scene-tool-btn" disabled={!scene.canUndo} onClick={() => scene.undo()}>撤销</button>}

@@ -57,6 +57,8 @@ class ComfyStyleSettings(BaseModel):
     kind: Literal["comfy"] = "comfy"
     lora: str | None = Field(None, max_length=160)
     strength: float = Field(1, ge=-4, le=4)
+    negative_lora: str | None = Field(None, max_length=160)
+    negative_strength: float = Field(0.0, ge=-4, le=4)
     trigger: str = Field("", max_length=200)
     quality: str = Field("", max_length=2000)
     negative: str = Field("", max_length=MAX_TEXT)
@@ -65,7 +67,7 @@ class ComfyStyleSettings(BaseModel):
     sampler: str = Field("euler_ancestral", max_length=80)
     scheduler: str = Field("normal", max_length=80)
 
-    @field_validator("lora")
+    @field_validator("lora", "negative_lora")
     @classmethod
     def check_lora(cls, value: str | None) -> str | None:
         return _lora_name(value)

@@ -17,7 +17,23 @@ from .drafts import (
     SceneDraftStore,
 )
 from .keys import KeyStore
-from .loras import ComfyLoraLabels, ComfyLoraList, ComfyLoraView, LoraLibrary
+from .lora_slice import LoraSliceError
+from .loras import (
+    FILE_NAME as LORA_FILE_NAME,
+)
+from .loras import (
+    MAX_WEB_LORA_BYTES,
+    ComfyLoraLabels,
+    ComfyLoraList,
+    ComfyLoraSliceRequest,
+    ComfyLoraView,
+    LoraArch,
+    LoraImportError,
+    LoraKind,
+    LoraLibrary,
+    LoraStorageFull,
+    LoraUploadTooLarge,
+)
 from .presets import (
     CharacterPresetStore,
     ComfyCharacterPresetCreate,
@@ -214,11 +230,71 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
             raise ComfyFailure(404, "comfy_lora_not_found", "LoRA not found")
         return ComfyLoraView(**vars(item))
 
+    @app.post("/api/comfy/loras/upload", status_code=201, response_model=ComfyLoraView,
+              responses={c: {"model": error_model}
+                         for c in (401, 403, 409, 413, 415, 422, 503)},
+              openapi_extra={"requestBody": {"required": True, "content": {
+                  "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
+              }}})
+    async def comfy_lora_upload(
+        request: Request,
+        _user: Annotated[object, Depends(require_user)],
+        name: Annotated[str, Query(min_length=13, max_length=165)],
+        arch: LoraArch | None = None,
+        kind: LoraKind = "other",
+        display_name: Annotated[str, Query(max_length=80)] = "",
+        note: Annotated[str, Query(max_length=500)] = "",
+    ):
+        cleaned = name.strip()
+        if not LORA_FILE_NAME.match(cleaned):
+            raise ComfyFailure(422, "comfy_lora_name_invalid",
+                               "Name must be a plain *.safetensors file name")
+        content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if content_type not in ("application/octet-stream", ""):
+            raise ComfyFailure(415, "unsupported_media_type",
+                               "Upload raw .safetensors bytes as application/octet-stream")
+        length = request.headers.get("content-length", "")
+        if length.isdigit() and int(length) > MAX_WEB_LORA_BYTES:
+            raise ComfyFailure(413, "comfy_lora_too_large", "The LoRA file exceeds 2 GiB")
+        try:
+            item = await loras.receive_upload(
+                request.stream(), cleaned, arch=arch, kind=kind,
+                display_name=display_name, note=note,
+            )
+        except LoraUploadTooLarge as exception:
+            raise ComfyFailure(413, "comfy_lora_too_large", str(exception)) from None
+        except LoraStorageFull as exception:
+            raise ComfyFailure(503, "result_storage_unavailable", str(exception),
+                               retryable=True) from None
+        except LoraImportError as exception:
+            text = str(exception)
+            if "already uses" in text:
+                raise ComfyFailure(409, "comfy_lora_name_taken", text) from None
+            raise ComfyFailure(422, "comfy_lora_invalid", text) from None
+        return ComfyLoraView(**vars(item))
+
     @app.delete("/api/comfy/loras/{sha256}", status_code=204, responses=write_errors)
     def comfy_lora_delete(sha256: str, _user: Annotated[object, Depends(require_user)]):
         if not loras.remove(sha256):
             raise ComfyFailure(404, "comfy_lora_not_found", "LoRA not found")
         return Response(status_code=204)
+
+    @app.post("/api/comfy/loras/{sha256}/slice", status_code=201, response_model=ComfyLoraView,
+              responses=write_errors)
+    async def comfy_lora_slice(sha256: str, body: ComfyLoraSliceRequest,
+                               _user: Annotated[object, Depends(require_user)]):
+        try:
+            item = await asyncio.to_thread(loras.slice_lora, sha256, body.recipe, body.output_name)
+        except LoraSliceError as exception:
+            raise ComfyFailure(422, "comfy_lora_slice_unsupported", str(exception)) from None
+        except LoraImportError as exception:
+            text = str(exception)
+            if "already uses" in text:
+                raise ComfyFailure(409, "comfy_lora_name_taken", text) from None
+            raise ComfyFailure(422, "comfy_lora_slice_failed", text) from None
+        if item is None:
+            raise ComfyFailure(404, "comfy_lora_not_found", "LoRA not found")
+        return ComfyLoraView(**vars(item))
 
     if training_sets is not None:
         zip_types = ("application/zip", "application/x-zip-compressed",
@@ -575,6 +651,12 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
     async def comfy_server_check(server_id: UUID, payload: ComfyRequirementCheck,
                                  user: Annotated[object, Depends(require_user)]):
         return await runs.check(user.id, str(server_id), payload)
+
+    @app.post("/api/comfy/servers/{server_id}/check-scene", response_model=ComfyRequirementResult,
+              responses=remote_errors)
+    async def comfy_server_check_scene(server_id: UUID, payload: ComfySceneCompileRequest,
+                                       user: Annotated[object, Depends(require_user)]):
+        return await runs.check_scene(user.id, str(server_id), payload.scene)
 
     @app.post("/api/comfy/runs", status_code=202, response_model=ComfyRunDetail,
               responses={c: {"model": error_model} for c in (401, 403, 404, 409, 422, 503)})

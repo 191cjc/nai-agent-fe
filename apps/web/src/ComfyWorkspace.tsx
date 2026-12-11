@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
-import { Download, Plus, Type, RefreshCw, Server, Square, Trash2, Upload, Wand2, X } from 'lucide-react'
+import { ChevronDown, Download, Plus, Type, RefreshCw, Server, Square, Trash2, Upload, Wand2, X } from 'lucide-react'
 import {
   MODEL_FOLDERS, failureText,
-  TRAINING_ACTIVE, type ComfyCustomNode, type ComfyImage, type ComfyLora, type ComfyTrainingStatus, type ComfyLoraKind, type ComfyLoraLabels, type ComfyModelFile, type ComfyProfile,
+  TRAINING_ACTIVE, type ComfyConnectProfile, type ComfyCustomNode, type ComfyImage, type ComfyLora, type ComfyLoraArch,
+  type ComfyTrainingStatus, type ComfyLoraKind, type ComfyLoraLabels, type ComfyModelFile, type ComfyProfile,
   type ComfyProfileDefinition, type ComfyRunDetail, type ComfyServer, type ComfyServerInput, type ComfyTrainingSet, type ComfyTrainingSetStatus,
 } from './comfy-api'
 import { TrainingLauncher } from './TrainingLauncher'
@@ -13,10 +14,11 @@ import { ProvisionJobView, RUN_STATUS, RunLine, time } from './ComfyShared'
 import { LetteringEditor } from './LetteringEditor'
 import { SceneTab } from './SceneBuilder'
 import { CharacterForm } from './ScenePresets'
-import { normalizeDraft } from './scene-geometry'
+import { isAnimaCheckpoint, normalizeDraft } from './scene-geometry'
 import { SkeletonPreview } from './SkeletonEditor'
 
-const TABS: [ComfyTab, string][] = [['scene', '场景'], ['gallery', '图库'], ['training', 'LoRA 训练'], ['servers', '服务器'], ['profiles', '环境配置']]
+const PRIMARY_TABS: [ComfyTab, string][] = [['scene', '场景作图'], ['gallery', '图库']]
+const MANAGE_TABS: [ComfyTab, string][] = [['loras', 'LoRA 库'], ['training', 'LoRA 训练'], ['servers', '服务器'], ['profiles', '环境配置']]
 const ITEM_STATUS: Record<string, string> = { submitting: '提交中', running: '执行中', succeeded: '成功', failed: '失败', outcome_unknown: '结果未知', stopped: '已停止' }
 const gib = (bytes: number | null) => bytes === null ? '—' : `${(bytes / 1024 ** 3).toFixed(1)} GiB`
 const IMPORT_COMMAND = 'sudo /srv/novelai/current/apps/api/.venv/bin/novelai-admin comfy-import-key /home/ubuntu/.ssh/gpushare_ed25519 --name gpushare --state-dir /var/lib/novelai'
@@ -34,29 +36,108 @@ const ComfyImg = observer(({ store, path, alt, className }: { store: ComfyStore;
   return url ? <img className={className} src={url} alt={alt} /> : <div className={`comfy-img-loading ${className ?? ''}`} aria-label="加载中" />
 })
 
+const CONNECT_PROFILES: [ComfyConnectProfile, string][] = [
+  ['anima', 'Anima v1.0（海外 / Colab）'],
+  ['anima-mirror', 'Anima v1.0（国内镜像）'],
+  ['sdxl', 'NoobAI-XL（旧版）'],
+]
+
+/** Compact GPU server selector + one-line SSH connect popover anchored to the workspace header. */
+const GpuConnectPopover = observer(({ store, onClose }: { store: ComfyStore; onClose: () => void }) => {
+  const server = store.servers.find(item => item.id === store.connectServerId)
+  const job = server ? store.provisionJobs[server.id] : null
+  return <section className="comfy-gpu-popover" aria-label="GPU 服务器连接与选择">
+    <div className="comfy-card-head">
+      <strong>GPU 服务器</strong>
+      <button className="text-action" type="button" onClick={() => { store.setTab('servers'); onClose() }}>管理全部</button>
+      <button className="icon-button" type="button" aria-label="收起 GPU 面板" onClick={onClose}><X size={15} aria-hidden="true" /></button>
+    </div>
+    <label className="field"><span>当前作图服务器</span>
+      <select value={store.serverId} onChange={event => store.setServer(event.target.value)}>
+        <option value="">选择已就绪服务器…</option>
+        {store.readyServers.map(item => <option key={item.id} value={item.id}>{item.name}{item.probe?.comfyui_ready ? ' · ComfyUI 就绪' : ' · 未启动'}</option>)}
+      </select></label>
+    <div className="comfy-gpu-divider" />
+    {!store.keys.length && <p className="subtle">⚠ 还没有导入 SSH 密钥，请先按「服务器」页说明导入。</p>}
+    <form className="comfy-gpu-connect" onSubmit={event => { event.preventDefault(); void store.connect() }}>
+      <label className="field"><span>一键连接模板</span>
+        <select value={store.connectProfile} onChange={event => store.setConnectProfile(event.target.value as ComfyConnectProfile)}>
+          {CONNECT_PROFILES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select></label>
+      <div className="scene-connect-form">
+        <input value={store.connectCommand} maxLength={1000} placeholder="粘贴 ssh -p 26130 root@..." aria-label="粘贴 ssh 登录命令"
+          onChange={event => store.setConnectCommand(event.target.value)} />
+        <button className="primary" type="submit" disabled={store.acting || !store.connectCommand.trim()}>连接</button>
+      </div>
+    </form>
+    {store.connectConfirm && <div className="comfy-hostkey">
+      <p>首次连接 {store.connectConfirm.server.host}:{store.connectConfirm.server.port}，请核对指纹：<code>{store.connectConfirm.fingerprint}</code></p>
+      <button className="primary" type="button" disabled={store.acting} onClick={() => void store.connect(true)}>信任并连接</button>
+    </div>}
+    {server && job && <details className="scene-job" open={job.status !== 'succeeded'}>
+      <summary>准备进度 · {server.name} ({job.status === 'running' ? '进行中' : job.status === 'succeeded' ? '已完成' : '异常'})</summary>
+      <ProvisionJobView store={store} serverId={server.id} job={job} />
+    </details>}
+  </section>
+})
+
 /** ``footer``: the phone bottom navigation, rendered inside the modal dialog. */
 export const ComfyWorkspace = observer(({ store, footer }: { store: ComfyStore; footer?: ReactNode }) => {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const [gpuOpen, setGpuOpen] = useState(false)
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const dialog = dialogRef.current; dialog?.showModal()
     return () => { dialog?.close(); if (opener?.isConnected) opener.focus({ preventScroll: true }) }
   }, [])
+  const showGpu = gpuOpen || Boolean(store.connectConfirm)
+  const active = store.activeServer
+  const provJob = store.activeProvisionJob
+  const gpuState = store.connectConfirm || provJob?.status === 'running' ? 'busy' : active?.probe?.comfyui_ready ? 'ok' : 'idle'
+  const gpuLabel = store.connectConfirm ? '待确认主机密钥'
+    : provJob?.status === 'running' ? `${store.servers.find(s => s.id === store.connectServerId)?.name ?? 'GPU'} · 准备中…`
+      : active ? `${active.name}${active.probe?.comfyui_ready ? ' · 就绪' : ''}` : '未连接 GPU'
+  const renderTab = ([tab, label]: [ComfyTab, string]) => (
+    <button key={tab} type="button" className={store.tab === tab ? 'active' : ''}
+      aria-current={store.tab === tab ? 'page' : undefined} onClick={() => store.setTab(tab)}>
+      {label}
+      {tab === 'gallery' && store.activeRuns.length ? ` (${store.activeRuns.length})` : ''}
+      {tab === 'training' && store.activeTrainings.length ? ` (${store.activeTrainings.length})` : ''}
+    </button>
+  )
   return createPortal(<dialog ref={dialogRef} className="snapshot-dialog workflow-dialog comfy-dialog" aria-labelledby="comfy-heading"
     onCancel={event => { if (event.target === event.currentTarget) { event.preventDefault(); store.close() } }}
     onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}>
     <div className="snapshot-dialog-content">
-      <header className="snapshot-dialog-header"><h2 id="comfy-heading"><Server size={17} aria-hidden="true" /> ComfyUI 远程作图</h2>
-        <div className="comfy-header-actions"><button className="icon-button" type="button" aria-label="刷新" disabled={store.loading} onClick={() => void store.refreshAll()}><RefreshCw size={16} aria-hidden="true" /></button>
-          <button className="icon-button" type="button" aria-label="关闭 ComfyUI 页面" onClick={store.close}><X size={18} aria-hidden="true" /></button></div></header>
-      <nav className="workflow-steps comfy-tabs" aria-label="ComfyUI 页面">{TABS.map(([tab, label]) => <button key={tab} type="button" className={store.tab === tab ? 'active' : ''}
-        aria-current={store.tab === tab ? 'page' : undefined} onClick={() => store.setTab(tab)}>{label}{tab === 'gallery' && store.activeRuns.length ? ` (${store.activeRuns.length})` : ''}{tab === 'training' && store.activeTrainings.length ? ` (${store.activeTrainings.length})` : ''}</button>)}</nav>
+      <header className="snapshot-dialog-header">
+        <h2 id="comfy-heading"><Server size={17} aria-hidden="true" /> ComfyUI 远程作图</h2>
+        <div className="comfy-header-actions">
+          <button type="button" className={`comfy-gpu-pill ${gpuState}`} aria-expanded={showGpu}
+            onClick={() => setGpuOpen(open => !open)} title="选择或一键连接 GPU 服务器">
+            <span className="comfy-gpu-dot" aria-hidden="true" />
+            <span>{gpuLabel}</span>
+            <ChevronDown size={14} aria-hidden="true" />
+          </button>
+          <button className="icon-button" type="button" aria-label="刷新" disabled={store.loading} onClick={() => void store.refreshAll()}><RefreshCw size={16} aria-hidden="true" /></button>
+          <button className="icon-button" type="button" aria-label="关闭 ComfyUI 页面" onClick={store.close}><X size={18} aria-hidden="true" /></button>
+        </div>
+      </header>
+      {showGpu && <GpuConnectPopover store={store} onClose={() => setGpuOpen(false)} />}
+      <nav className="workflow-steps comfy-tabs" aria-label="ComfyUI 页面">
+        {PRIMARY_TABS.map(renderTab)}
+        <span className="comfy-tabs-sep" aria-hidden="true" />
+        {MANAGE_TABS.map(renderTab)}
+      </nav>
       <div className="comfy-body">
         {store.error && <p className="alert" role="alert">{store.error}</p>}
         {store.notice && <p className="comfy-notice" role="status">{store.notice}</p>}
         {store.loading && <p className="subtle" role="status">正在读取…</p>}
-        {store.tab === 'scene' ? <SceneTab store={store} /> : store.tab === 'gallery' ? <GalleryTab store={store} /> : store.tab === 'training' ? <TrainingTab store={store} />
-          : store.tab === 'servers' ? <ServersTab store={store} /> : <ProfilesTab store={store} />}
+        {store.tab === 'scene' ? <SceneTab store={store} onOpenGpu={() => setGpuOpen(true)} />
+          : store.tab === 'gallery' ? <GalleryTab store={store} />
+            : store.tab === 'loras' ? <LorasTab store={store} />
+              : store.tab === 'training' ? <TrainingTab store={store} />
+                : store.tab === 'servers' ? <ServersTab store={store} />
+                  : <ProfilesTab store={store} />}
       </div>
       {footer}
     </div>
@@ -109,17 +190,28 @@ const RunDetailView = observer(({ store, run, onView }: { store: ComfyStore; run
   </div>
 })
 
-/** Frozen scene of a scene run: skeleton thumbnail, size, figures and their characters. */
+/** Frozen scene of a scene run: skeleton thumbnail, model badge, size, figures and characters. */
 const SceneSummary = observer(({ store, scene }: { store: ComfyStore; scene: Record<string, unknown> }) => {
   const draft = normalizeDraft(scene)
-  // Runs frozen before the option existed lack the field and repainted style-only.
+  const anima = isAnimaCheckpoint(draft.sampler.checkpoint)
   const rawRepaint = scene.repaint as Record<string, unknown> | undefined
   const keep = typeof rawRepaint?.character_lora_scale === 'number' ? rawRepaint.character_lora_scale : 0
-  const repaint = { t4: `T4 ×${draft.repaint.scale} · ${draft.repaint.passes.join(' / ')}${keep > 0 ? ` · 角色 LoRA ×${keep}` : ''}`, regional: `区域重绘 ×${draft.repaint.scale}`, off: '不修复' }[draft.repaint.mode]
+  const modeText = draft.base
+    ? anima
+      ? `底图重绘 · ${draft.base.inpaint ? '局部精修' : draft.base.repaint_mode === 'seq_inpaint' ? '逐人重绘' : '区域轻锁'} · 强度 ${draft.base.denoise}`
+      : `底图重绘 · 强度 ${draft.base.denoise}`
+    : anima
+      ? '单人直出'
+      : { t4: `T4 ×${draft.repaint.scale} · ${draft.repaint.passes.join(' / ')}${keep > 0 ? ` · 角色 LoRA ×${keep}` : ''}`, regional: `区域重绘 ×${draft.repaint.scale}`, off: '不修复' }[draft.repaint.mode]
   return <div className="scene-summary">
     <SkeletonPreview className="scene-summary-thumb" scene={draft} />
     <div>
-      <p className="subtle">{draft.canvas.w}×{draft.canvas.h} · {draft.figures.length} 人 · {repaint}{draft.style.lora ? ` · 画风 ${draft.style.lora} ${draft.style.strength}` : ''}</p>
+      <p className="subtle">
+        <span className={`lora-arch-badge ${anima ? 'anima' : 'sdxl'}`}>{anima ? 'Anima' : 'NoobAI'}</span>{' '}
+        {draft.canvas.w}×{draft.canvas.h} · {draft.figures.length} 人 · {modeText}
+        {draft.style.lora ? ` · 画风 ${draft.style.lora} ×${draft.style.strength}` : ''}
+        {draft.style.negative_lora ? ` · 负权 ${draft.style.negative_lora} ×${draft.style.negative_strength ?? 0}` : ''}
+      </p>
       {draft.base?.comfy_image_id && <p className="subtle">精修{draft.base.inpaint ? '（只重绘勾选人物）' : ''} · 强度 {draft.base.denoise}
         {draft.base.source_run_id && <> · <button className="text-action" type="button" onClick={() => void store.openRun(draft.base?.source_run_id ?? '').catch(() => undefined)}>查看上一版</button></>}</p>}
       {draft.base_prompt && <p className="comfy-prompt">{draft.base_prompt}</p>}
@@ -159,7 +251,7 @@ const ServersTab = observer(({ store }: { store: ComfyStore }) => {
     {editing && <ServerForm store={store} initial={editing.input} id={editing.id} onDone={() => setEditing(null)} />}
     {store.servers.map(server => <ServerCard key={server.id} store={store} server={server}
       onEdit={() => setEditing({ id: server.id, input: { name: server.name, host: server.host, port: server.port, username: server.username, key_id: server.key_id, install_dir: server.install_dir, comfy_port: server.comfy_port } })} />)}
-    {!store.servers.length && <p className="subtle">租到 GPU 服务器后，把本机公钥加入其 authorized_keys，再在这里添加。</p>}
+    {!store.servers.length && <p className="subtle">租到 GPU 服务器后，把本机公钥加入其 authorized_keys，再在这里添加（或点右上角状态栏直接粘贴 ssh 命令一键连接）。</p>}
   </div>
 })
 
@@ -175,7 +267,7 @@ const ServerForm = observer(({ store, initial, id, onDone }: { store: ComfyStore
     </div>
     <div className="comfy-row">
       <label className="field"><span>SSH 密钥</span><select value={input.key_id} onChange={event => set('key_id', event.target.value)}>{store.keys.map(key => <option key={key.id} value={key.id}>{key.name} · {key.fingerprint.slice(0, 20)}…</option>)}</select></label>
-      <label className="field"><span>安装目录（留空自动：/hy-tmp/comfyui-nai 或 ~/comfyui-nai）</span><input value={input.install_dir ?? ''} placeholder="自动" onChange={event => set('install_dir', event.target.value.trim() || null)} /></label>
+      <label className="field"><span>安装目录（留空自动）</span><input value={input.install_dir ?? ''} placeholder="自动" onChange={event => set('install_dir', event.target.value.trim() || null)} /></label>
       <label className="field"><span>远端 ComfyUI 端口</span><input type="number" min={1} max={65535} value={input.comfy_port} onChange={event => set('comfy_port', Number(event.target.value))} /></label>
     </div>
     <div className="comfy-actions"><button className="primary" type="submit" disabled={store.acting}>{id ? '保存' : '添加并扫描主机密钥'}</button><button className="text-action" type="button" onClick={onDone}>取消</button></div>
@@ -212,9 +304,9 @@ const ServerCard = observer(({ store, server, onEdit }: { store: ComfyStore; ser
     {server.status === 'ready' && <div className="comfy-provision">
       <label className="field"><span>环境配置</span><select value={selectedProfile} onChange={event => setProfileId(event.target.value)}>
         {!store.profiles.length && <option value="">先在「环境配置」创建</option>}{store.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
-      <button className="primary" type="button" disabled={store.acting || running || !selectedProfile} onClick={() => void store.provision(server.id, 'full', selectedProfile)}>初始化（安装缺失项并启动）</button>
-      <button className="secondary" type="button" disabled={store.acting || running} onClick={() => void store.provision(server.id, 'start', null)}>仅启动 ComfyUI</button>
-      <button className="text-action" type="button" disabled={store.acting || running || !probe?.comfyui_running} onClick={() => void store.stopComfy(server.id)}>停止 ComfyUI</button>
+      <button className="primary" type="button" disabled={store.acting || running || !selectedProfile} onClick={() => void store.provision(server.id, 'full', selectedProfile)}>初始化并启动</button>
+      <button className="secondary" type="button" disabled={store.acting || running} onClick={() => void store.provision(server.id, 'start', null)}>仅启动</button>
+      <button className="text-action" type="button" disabled={store.acting || running || !probe?.comfyui_running} onClick={() => void store.stopComfy(server.id)}>停止</button>
     </div>}
     {job && <ProvisionJobView store={store} serverId={server.id} job={job} />}
   </section>
@@ -244,7 +336,7 @@ const TrainingSets = observer(({ store }: { store: ComfyStore }) => {
   }
   return <section className="comfy-card" aria-label="上传的训练集">
     <div className="comfy-card-head"><strong>上传的训练集</strong>
-      <span className="subtle">zip 里放图片（PNG / JPEG / WebP）和同名 .txt 描述词（如 001.png + 001.txt），可以有子文件夹；最大 4 GB、5000 张。图片保持原尺寸（长边超过 4096 的缩到 4096）并去掉元数据；缺描述词会整包拒绝。网页上不预览图片和描述词。</span>
+      <span className="subtle">zip 含图片（PNG/JPEG/WebP）与同名 .txt 描述词，最大 4 GB / 5000 张；网页不预览内容</span>
       <button className="icon-button" type="button" aria-label="刷新训练集" disabled={store.acting} onClick={() => void store.loadTrainingSets()}><RefreshCw size={14} aria-hidden="true" /></button></div>
     <div className="comfy-row">
       <label className="field"><span>名称（留空＝zip 文件名）</span><input maxLength={80} value={name} disabled={!!upload} placeholder="例如 秩序 第二版" onChange={event => setName(event.target.value)} /></label>
@@ -279,21 +371,23 @@ const TrainingSets = observer(({ store }: { store: ComfyStore }) => {
 const TrainingTab = observer(({ store }: { store: ComfyStore }) => {
   const serverName = (id: string) => store.servers.find(server => server.id === id)?.name ?? '已删除的服务器'
   const setName = (id: string) => store.trainingSets.find(item => item.id === id)?.name ?? '已删除'
-  return <><TrainingSets store={store} /><section className="comfy-card" aria-label="LoRA 训练">
-    <div className="comfy-card-head"><strong>LoRA 训练</strong>
-      <span className="subtle">在「训练集」页面打开一个训练集或合集 → 导出 → 「发送到 GPU 服务器训练」，或在上方用上传的训练集训练。训练完成后最终版自动加入本机 LoRA 库（角色 LoRA 同时建角色预设），中间存档可在这里按需入库。</span>
+  return <div className="comfy-servers"><TrainingSets store={store} /><section className="comfy-card" aria-label="LoRA 训练">
+    <div className="comfy-card-head"><strong>训练记录</strong>
+      <span className="subtle">训练完成后最终版自动入库，中间存档可按需入库</span>
       <button className="icon-button" type="button" aria-label="刷新" disabled={store.acting} onClick={() => void store.loadTrainings()}><RefreshCw size={14} aria-hidden="true" /></button></div>
     {!store.trainings.length && <p className="subtle">还没有训练记录。</p>}
     {store.trainings.map(item => {
       const active = TRAINING_ACTIVE.includes(item.status)
       const percent = item.step && item.total_steps ? Math.min(100, Math.round(item.step / item.total_steps * 100)) : null
       return <article key={item.id} className="training-item">
-        <div className="comfy-card-head"><strong>{item.display_name || item.output_name}</strong>
-          <span className="subtle">{item.kind === 'character' ? '角色' : '画风'} · 触发词 <code>{item.trigger}</code> · {item.output_name}.safetensors · {item.image_count} 张{item.training_set_id ? `（上传的训练集「${setName(item.training_set_id)}」）` : ''} · {serverName(item.server_id)} · {time(item.created_at)}</span>
+        <div className="comfy-card-head">
+          <span className={`lora-arch-badge ${item.arch ?? 'sdxl'}`}>{item.arch === 'anima' ? 'Anima' : 'SDXL'}</span>
+          <strong>{item.display_name || item.output_name}</strong>
+          <span className="subtle">{item.kind === 'character' ? '角色' : '画风'} · 触发词 <code>{item.trigger}</code> · {item.output_name}.safetensors · {item.image_count} 张{item.training_set_id ? `（${setName(item.training_set_id)}）` : ''} · {serverName(item.server_id)} · {time(item.created_at)}</span>
           <span className={`comfy-status ${item.status}`}>{TRAINING_STATUS[item.status]}</span>
           {active && <button className="text-action danger" type="button" disabled={store.acting}
             onClick={() => { if (window.confirm('停止这次训练？已保存的阶段存档仍可入库。')) void store.stopTraining(item.id) }}>停止</button>}</div>
-        <p className="subtle">{item.params.epochs} 轮 · dim {item.params.network_dim}/{item.params.network_alpha} · UNet {item.params.unet_lr} · TE {item.params.text_encoder_lr} · batch {item.params.batch_size} · {item.params.resolution}px · 每 {item.params.save_every} 轮存档{item.params.repeats > 1 ? ` · 重复 ${item.params.repeats}` : ''}</p>
+        <p className="subtle">{item.params.epochs} 轮 · dim {item.params.network_dim}/{item.params.network_alpha} · UNet {item.params.unet_lr} · TE {item.params.text_encoder_lr} · batch {item.params.batch_size} · {item.params.resolution}px</p>
         {(item.step !== null || item.status === 'training') && <p>
           {percent !== null ? <><progress max={100} value={percent} /> {item.step} / {item.total_steps} 步（{percent}%）</> : '等待训练开始（缓存潜变量）…'}
           {item.epoch !== null && ` · 第 ${item.epoch} / ${item.params.epochs} 轮`}{item.loss !== null && ` · loss ${item.loss.toFixed(4)}`}</p>}
@@ -301,73 +395,233 @@ const TrainingTab = observer(({ store }: { store: ComfyStore }) => {
         {item.artifacts.length > 0 && <table className="comfy-table"><thead><tr><th>存档</th><th>大小</th><th /></tr></thead><tbody>
           {item.artifacts.map(artifact => <tr key={artifact.file_name}>
             <td>{artifact.final ? '最终版' : `第 ${artifact.epoch} 轮`} · {artifact.file_name}</td><td>{(artifact.bytes / 1024 ** 2).toFixed(0)} MiB</td>
-            <td>{artifact.lora_sha256 ? <span className="subtle">已入库</span>
+            <td>{artifact.lora_sha256 ? <span className="scene-row-actions"><span className="subtle">已入库</span>
+              {item.arch === 'anima' && item.kind === 'character' && <button className="text-action" type="button" disabled={store.acting}
+                onClick={() => { if (window.confirm(`为 ${artifact.file_name} 生成组合切片版（去深层 + cross_attn×0.3）并入库？`)) void store.sliceLora(artifact.lora_sha256!, 'combobody') }}> · 生成组合切片</button>}</span>
               : <button className="text-action" type="button" disabled={store.acting || (artifact.final && active)}
                   onClick={() => void store.importTrainingArtifact(item.id, artifact.file_name)}>下载入库</button>}</td></tr>)}
         </tbody></table>}
       </article>
     })}
-  </section></>
+  </section></div>
 })
 
-// Profiles -----------------------------------------------------------------------------
-const emptyModel = (): ComfyModelFile => ({ folder: 'loras', file_name: '', source: '', sha256: null, size: null })
-const emptyNode = (): ComfyCustomNode => ({ name: '', git_url: '', ref: null })
-
-const LORA_IMPORT = 'sudo /srv/novelai/current/apps/api/.venv/bin/novelai-admin comfy-import-lora <文件.safetensors> --state-dir /var/lib/novelai'
+// LoRA Library (dedicated tab) ---------------------------------------------------------
+const LORA_IMPORT = 'sudo /srv/novelai/current/apps/api/.venv/bin/novelai-admin comfy-import-lora <文件.safetensors> --arch anima --state-dir /var/lib/novelai'
+const LORA_SLICE = 'sudo /srv/novelai/current/apps/api/.venv/bin/novelai-admin comfy-slice-lora <文件.safetensors> --recipe combobody --import-to-library --state-dir /var/lib/novelai'
 
 const LORA_KINDS: Record<ComfyLoraKind, string> = { character: '角色', style: '画风', other: '其他' }
+const LORA_ARCHES: Record<ComfyLoraArch, string> = { anima: 'Anima', sdxl: 'SDXL', other: '其他' }
 
 /** Label fields plus, for character LoRAs, the bound character preset (stored once, in the preset). */
 const LoraEditor = observer(({ store, item, onDone }: { store: ComfyStore; item: ComfyLora; onDone: () => void }) => {
-  const [labels, setLabels] = useState<ComfyLoraLabels>({ display_name: item.display_name, kind: item.kind, note: item.note })
+  const [labels, setLabels] = useState<ComfyLoraLabels>({ display_name: item.display_name, kind: item.kind, arch: item.arch, note: item.note })
   const [presetOpen, setPresetOpen] = useState(false)
   const scene = store.scene
   useEffect(() => { if (!scene.characters.length) void scene.loadPresets().catch(() => undefined) }, [scene])
-  const bound = scene.characters.filter(preset => preset.lora_name === item.file_name)
+  const bound = scene.characters.filter(preset => preset.anima_lora_name === item.file_name || preset.lora_name === item.file_name)
   const preset = bound[0] ?? null
+  const isAnima = (labels.arch ?? item.arch) === 'anima'
   const set = <K extends keyof ComfyLoraLabels>(key: K, value: ComfyLoraLabels[K]) => setLabels(current => ({ ...current, [key]: value }))
   return <div className="lora-editor">
     <form onSubmit={event => { event.preventDefault(); void store.labelLora(item.sha256, labels).then(saved => { if (saved && labels.kind !== 'character') onDone() }) }}>
       <div className="comfy-row">
         <label className="field"><span>中文名 / 显示名</span><input maxLength={80} value={labels.display_name} placeholder={item.file_name} onChange={event => set('display_name', event.target.value)} /></label>
+        <label className="field"><span>底模架构</span><select value={labels.arch ?? 'sdxl'} onChange={event => set('arch', event.target.value as ComfyLoraArch)}>
+          {Object.entries(LORA_ARCHES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
         <label className="field"><span>类型</span><select value={labels.kind} onChange={event => set('kind', event.target.value as ComfyLoraKind)}>
           {Object.entries(LORA_KINDS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
       </div>
       <label className="field comfy-text-field"><span>备注</span><textarea rows={2} maxLength={500} value={labels.note} onChange={event => set('note', event.target.value)} /></label>
       <div className="comfy-actions">
-        <button className="primary" type="submit" disabled={store.acting}>保存备注</button>
+        <button className="primary" type="submit" disabled={store.acting}>保存</button>
         <button className="text-action" type="button" onClick={onDone}>关闭</button>
       </div>
     </form>
+    {isAnima && <div className="lora-editor-preset">
+      <strong>离线去画风切片</strong>
+      <span className="subtle">保留本机原文件，在 LoRA 库生成一份去画风切片副本（推荐「组合切片」：丢弃 18–27 层并将 0–17 层 cross_attn × 0.3）。</span>
+      <div className="comfy-actions">
+        <button className="secondary" type="button" disabled={store.acting}
+          onClick={() => void store.sliceLora(item.sha256, 'combobody')}>生成组合切片版（推荐）</button>
+        <button className="text-action" type="button" disabled={store.acting}
+          onClick={() => void store.sliceLora(item.sha256, 'nostyleleak')}>生成纯降 cross_attn×0.2 版</button>
+      </div>
+    </div>}
     {labels.kind === 'character' && <div className="lora-editor-preset">
-      <strong>基本角色提示词</strong>
-      <span className="subtle">保存在角色预设{preset ? `「${preset.name}」` : '（还没有，保存时新建）'}里，场景页选这个角色时使用。{bound.length > 1 && ` 另有 ${bound.length - 1} 个预设也用这个 LoRA：${bound.slice(1).map(other => `「${other.name}」`).join('')}，请到场景页的角色预设里修改。`}</span>
+      <strong>关联角色预设</strong>
+      <span className="subtle">{preset ? `已绑定「${preset.name}」` : '尚未绑定角色预设'}{bound.length > 1 ? `（另有 ${bound.length - 1} 个预设引用此文件）` : ''}</span>
       {presetOpen
-        ? <CharacterForm key={preset?.id ?? 'new'} scene={scene} loras={store.loras} preset={preset} lockLora
-            defaults={{ name: labels.display_name || item.file_name.replace(/\.safetensors$/, ''), lora_name: item.file_name, strength: 1 }}
+        ? <CharacterForm key={preset?.id ?? 'new'} scene={scene} loras={store.loras} preset={preset} lockLora={isAnima ? 'anima' : 'sdxl'}
+            defaults={isAnima
+              ? { name: labels.display_name || item.file_name.replace(/\.safetensors$/, ''), anima_lora_name: item.file_name, anima_strength: 1 }
+              : { name: labels.display_name || item.file_name.replace(/\.safetensors$/, ''), lora_name: item.file_name, strength: 0.7 }}
             onDone={() => setPresetOpen(false)} />
-        : <><p className="scene-ellipsis" title={preset?.positive}>{preset ? <>触发词 <code>{preset.trigger || '—'}</code> · 强度 {preset.strength} · {preset.positive || '（无特征标签）'}</> : '—'}</p>
-          <button className="secondary" type="button" onClick={() => setPresetOpen(true)}>{preset ? '编辑提示词' : '新建角色预设'}</button></>}
+        : <><p className="scene-ellipsis" title={preset?.positive}>{preset ? <>触发词 <code>{preset.trigger || '—'}</code> · {preset.positive || '（无特征词）'}</> : '—'}</p>
+          <button className="secondary" type="button" onClick={() => setPresetOpen(true)}>{preset ? '编辑角色预设' : '新建角色预设'}</button></>}
     </div>}
   </div>
 })
 
-const LoraLibrary = observer(({ store }: { store: ComfyStore }) => {
-  const [editing, setEditing] = useState('')
-  return <section className="comfy-card" aria-label="本机 LoRA 库">
-    <div className="comfy-card-head"><strong>本机 LoRA 库</strong><span className="subtle">{store.loras.length} 个 · 保存在本服务器，初始化新 GPU 服务器时自动上传并校验</span></div>
-    {store.loras.length ? <table className="comfy-table"><thead><tr><th>名称</th><th>类型</th><th>文件名（ComfyUI 中的 lora_name）</th><th>大小</th><th>备注</th><th /></tr></thead><tbody>
-      {store.loras.map(item => editing === item.sha256
-        ? <tr key={item.sha256}><td colSpan={6}><strong>{item.file_name}</strong> <code>{item.sha256.slice(0, 16)}…</code><LoraEditor store={store} item={item} onDone={() => setEditing('')} /></td></tr>
-        : <tr key={item.sha256}><td>{item.display_name || '—'}</td><td>{LORA_KINDS[item.kind]}</td><td title={item.sha256}>{item.file_name}</td><td>{(item.bytes / 1024 ** 2).toFixed(0)} MiB</td>
-          <td className="scene-ellipsis" title={item.note}>{item.note}</td>
-          <td className="scene-row-actions"><button className="text-action" type="button" onClick={() => setEditing(item.sha256)}>编辑</button>
-            <button className="text-action danger" type="button" disabled={store.acting} onClick={() => { if (window.confirm(`从本机库删除 ${item.file_name}？已上传到 GPU 服务器的副本不受影响。`)) void store.deleteLora(item.sha256) }}>删除</button></td></tr>)}
-    </tbody></table> : <p className="subtle">库为空。训练完成的 LoRA 会自动入库；其他文件可用：</p>}
-    <code className="comfy-code">{LORA_IMPORT}</code>
-  </section>
+const cleanLoraFilename = (raw: string): string => {
+  const base = raw.trim().replace(/^.*[/\\]/, '')
+  const stem = base.replace(/\.safetensors$/i, '').replace(/[^A-Za-z0-9._+-]+/g, '_').replace(/^[^A-Za-z0-9]+/, '')
+  return `${(stem || 'lora').slice(0, 148)}.safetensors`
+}
+
+const LoraUploadPanel = observer(({ store, onDone }: { store: ComfyStore; onDone: () => void }) => {
+  const [file, setFile] = useState<File | null>(null)
+  const [fileName, setFileName] = useState('')
+  const [arch, setArch] = useState<ComfyLoraArch>('anima')
+  const [kind, setKind] = useState<ComfyLoraKind>('style')
+  const [displayName, setDisplayName] = useState('')
+  const [note, setNote] = useState('')
+  const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const abortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => abortRef.current?.abort(), [])
+
+  const pickFile = (picked: File | null) => {
+    setFile(picked)
+    if (!picked) return
+    const cleaned = cleanLoraFilename(picked.name)
+    setFileName(cleaned)
+    const lower = cleaned.toLowerCase()
+    setArch(lower.includes('sdxl') || lower.includes('noob') ? 'sdxl' : 'anima')
+    setKind(lower.includes('style') || lower.includes('gpt') || lower.includes('gemini') ? 'style' : 'character')
+  }
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!file || uploading) return
+    const cleaned = cleanLoraFilename(fileName || file.name)
+    const controller = new AbortController()
+    abortRef.current = controller
+    setUploading(true)
+    setProgress({ loaded: 0, total: file.size })
+    try {
+      const created = await store.uploadLora(
+        file,
+        { name: cleaned, arch, kind, display_name: displayName.trim(), note: note.trim() },
+        { onProgress: (loaded, total) => setProgress({ loaded, total }), signal: controller.signal },
+      )
+      if (created) onDone()
+    } finally {
+      abortRef.current = null
+      setUploading(false)
+      setProgress(null)
+    }
+  }
+
+  const pct = progress && progress.total > 0 ? Math.min(100, Math.round(progress.loaded / progress.total * 100)) : 0
+  return <form className="lora-upload-box" onSubmit={event => void submit(event)}>
+    <div className="comfy-card-head">
+      <strong>上传 LoRA 到本机库（支持 GPT / Gemini 去画风负权、角色或画风权重）</strong>
+      <button className="icon-button" type="button" aria-label="关闭上传" onClick={() => { abortRef.current?.abort(); onDone() }}><X size={15} aria-hidden="true" /></button>
+    </div>
+    <div className="comfy-row">
+      <label className="field"><span>选择 .safetensors 文件（最大 2 GiB）</span>
+        <input type="file" accept=".safetensors" disabled={uploading} onChange={event => pickFile(event.target.files?.[0] ?? null)} /></label>
+      <label className="field"><span>入库文件名（*.safetensors）</span>
+        <input required maxLength={160} disabled={uploading} value={fileName} placeholder="如 gemini_style_anima.safetensors"
+          onChange={event => setFileName(event.target.value)} /></label>
+    </div>
+    <div className="comfy-row">
+      <label className="field"><span>底模架构</span>
+        <select disabled={uploading} value={arch} onChange={event => setArch(event.target.value as ComfyLoraArch)}>
+          {Object.entries(LORA_ARCHES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select></label>
+      <label className="field"><span>类型</span>
+        <select disabled={uploading} value={kind} onChange={event => setKind(event.target.value as ComfyLoraKind)}>
+          <option value="style">画风 / 去画风负权</option>
+          <option value="character">角色</option>
+          <option value="other">其他</option>
+        </select></label>
+      <label className="field"><span>中文显示名（选填）</span>
+        <input maxLength={80} disabled={uploading} value={displayName} placeholder="如 Gemini 去画风负权"
+          onChange={event => setDisplayName(event.target.value)} /></label>
+    </div>
+    <label className="field"><span>备注（选填）</span>
+      <input maxLength={500} disabled={uploading} value={note} placeholder="如：配合 Gemini 训练集角色使用，负权强度 -1.0"
+        onChange={event => setNote(event.target.value)} /></label>
+    {uploading && <div className="comfy-actions">
+      <progress value={pct} max={100} />
+      <span className="subtle">{pct}%（{progress ? `${(progress.loaded / 1024 ** 2).toFixed(1)} / ${(progress.total / 1024 ** 2).toFixed(1)} MiB` : ''}）</span>
+      <button className="text-action danger" type="button" onClick={() => abortRef.current?.abort()}>取消上传</button>
+    </div>}
+    {!uploading && <div className="comfy-actions">
+      <button className="primary" type="submit" disabled={!file || !fileName.trim()}><Upload size={14} aria-hidden="true" /> 开始上传入库</button>
+      <button className="text-action" type="button" onClick={onDone}>取消</button>
+    </div>}
+  </form>
 })
+
+const LorasTab = observer(({ store }: { store: ComfyStore }) => {
+  const [editing, setEditing] = useState('')
+  const [uploadingOpen, setUploadingOpen] = useState(false)
+  const [archFilter, setArchFilter] = useState<'all' | ComfyLoraArch>('all')
+  const [kindFilter, setKindFilter] = useState<'all' | ComfyLoraKind>('all')
+  const filtered = store.loras.filter(item =>
+    (archFilter === 'all' || item.arch === archFilter) && (kindFilter === 'all' || item.kind === kindFilter))
+  const animaCount = store.loras.filter(item => item.arch === 'anima').length
+  const sdxlCount = store.loras.filter(item => item.arch === 'sdxl').length
+  return <div className="comfy-servers">
+    <section className="comfy-card" aria-label="本机 LoRA 库">
+      <div className="comfy-card-head">
+        <strong>本机 LoRA 库</strong>
+        <span className="subtle">共 {store.loras.length} 个（Anima {animaCount} · SDXL {sdxlCount}），一键连接时自动同步角色完整/切片版与负权 LoRA</span>
+        <button className="primary" type="button" onClick={() => setUploadingOpen(v => !v)}><Upload size={14} aria-hidden="true" /> 上传 LoRA</button>
+      </div>
+      {uploadingOpen && <LoraUploadPanel store={store} onDone={() => setUploadingOpen(false)} />}
+      <div className="comfy-filter-bar">
+        <div className="scene-seg" role="group" aria-label="按底模筛选">
+          {([['all', '全部'], ['anima', 'Anima'], ['sdxl', 'SDXL']] as const).map(([key, label]) => (
+            <button key={key} type="button" className={archFilter === key ? 'active' : ''} onClick={() => setArchFilter(key)}>{label}</button>
+          ))}
+        </div>
+        <div className="scene-seg" role="group" aria-label="按类型筛选">
+          {([['all', '全部类型'], ['character', '角色'], ['style', '画风'], ['other', '其他']] as const).map(([key, label]) => (
+            <button key={key} type="button" className={kindFilter === key ? 'active' : ''} onClick={() => setKindFilter(key)}>{label}</button>
+          ))}
+        </div>
+      </div>
+      {filtered.length ? <table className="comfy-table">
+        <thead><tr><th>名称</th><th>底模</th><th>类型</th><th>文件名</th><th>大小</th><th>备注</th><th /></tr></thead>
+        <tbody>
+          {filtered.map(item => editing === item.sha256
+            ? <tr key={item.sha256}><td colSpan={7}><strong>{item.file_name}</strong> <code>{item.sha256.slice(0, 16)}…</code><LoraEditor store={store} item={item} onDone={() => setEditing('')} /></td></tr>
+            : <tr key={item.sha256}>
+                <td><strong>{item.display_name || '—'}</strong></td>
+                <td><span className={`lora-arch-badge ${item.arch}`}>{LORA_ARCHES[item.arch]}</span></td>
+                <td>{LORA_KINDS[item.kind]}</td>
+                <td title={item.sha256}><code>{item.file_name}</code></td>
+                <td>{(item.bytes / 1024 ** 2).toFixed(0)} MiB</td>
+                <td className="scene-ellipsis" title={item.note}>{item.note}</td>
+                <td className="scene-row-actions">
+                  {item.arch === 'anima' && !/_(combobody|nostyleleak)\.safetensors$/i.test(item.file_name) && (
+                    <button className="text-action" type="button" disabled={store.acting} title="生成组合切片去画风版并入库"
+                      onClick={() => { if (window.confirm(`为 ${item.file_name} 生成组合切片版（*_combobody.safetensors）并加入本机 LoRA 库？`)) void store.sliceLora(item.sha256, 'combobody') }}>切片</button>
+                  )}
+                  <button className="text-action" type="button" onClick={() => setEditing(item.sha256)}>编辑</button>
+                  <button className="text-action danger" type="button" disabled={store.acting}
+                    onClick={() => { if (window.confirm(`从本机库删除 ${item.file_name}？已上传到 GPU 服务器的副本不受影响。`)) void store.deleteLora(item.sha256) }}>删除</button>
+                </td></tr>)}
+        </tbody>
+      </table> : <p className="subtle">{store.loras.length ? '当前筛选条件下没有 LoRA。' : '本机 LoRA 库为空。'}</p>}
+      <details className="comfy-cli-details">
+        <summary>命令行导入 / Anima 去画风切片工具</summary>
+        <p className="subtle">导入本机 LoRA（文件名含 anima 自动标为 Anima，也可用 --arch 指定）：</p>
+        <code className="comfy-code">{LORA_IMPORT}</code>
+        <p className="subtle">离线组合切片（去深层 18-27 + 浅层 cross_attn×0.3，生成 *_combobody.safetensors 并可选直接入库）：</p>
+        <code className="comfy-code">{LORA_SLICE}</code>
+      </details>
+    </section>
+  </div>
+})
+
+// Profiles -----------------------------------------------------------------------------
+const emptyModel = (): ComfyModelFile => ({ folder: 'loras', file_name: '', source: '', sha256: null, size: null })
+const emptyNode = (): ComfyCustomNode => ({ name: '', git_url: '', ref: null })
 
 const ProfilesTab = observer(({ store }: { store: ComfyStore }) => {
   const [selected, setSelected] = useState<string>('')
@@ -382,8 +636,8 @@ const ProfilesTab = observer(({ store }: { store: ComfyStore }) => {
       {store.profiles.map(item => <button key={item.id} type="button" className={item.id === selected ? 'workflow-list-item selected' : 'workflow-list-item'} onClick={() => setSelected(item.id)}>
         <strong>{item.name}</strong><span>{item.definition.models.length} 个模型 · {item.definition.custom_nodes.length} 个节点</span></button>)}
     </aside>
-    <div className="workflow-main"><LoraLibrary store={store} />{profile ? <ProfileEditor key={profile.id + profile.updated_at} store={store} profile={profile} onDeleted={() => setSelected('')} />
-      : <div className="workflow-empty"><p>环境配置描述一台新服务器需要准备的东西：ComfyUI、自定义节点、模型和本机 LoRA。大模型由 GPU 服务器自己下载（默认走 hf-mirror）；勾选的本机 LoRA 在初始化时从本服务器上传。</p></div>}</div>
+    <div className="workflow-main">{profile ? <ProfileEditor key={profile.id + profile.updated_at} store={store} profile={profile} onDeleted={() => setSelected('')} />
+      : <div className="workflow-empty"><p>环境配置定义一台新 GPU 服务器需要安装的 ComfyUI、节点、底模与本机 LoRA。从左侧预设新建，或选择已保存的配置进行编辑。</p></div>}</div>
   </div>
 })
 
@@ -403,13 +657,12 @@ const ProfileEditor = observer(({ store, profile, onDeleted }: { store: ComfySto
     <label className="field"><span>名称</span><input value={name} maxLength={80} onChange={event => setName(event.target.value)} /></label>
     <div className="comfy-row">
       <label className="field"><span>HuggingFace 地址</span><input value={definition.hf_endpoint} onChange={event => set('hf_endpoint', event.target.value)} /></label>
-      <label className="field"><span>pip 镜像（留空＝使用服务器自带配置）</span><input value={definition.pip_index_url ?? ''} onChange={event => set('pip_index_url', event.target.value || null)} /></label>
-      <label className="field"><span>PyTorch 源（仅缺少 CUDA 版 torch 时使用）</span><input value={definition.torch_index_url} onChange={event => set('torch_index_url', event.target.value)} /></label>
-      <label className="field"><span>GitHub 加速前缀（可空，以 / 结尾）</span><input value={definition.github_proxy ?? ''} placeholder="https://ghproxy.example/" onChange={event => set('github_proxy', event.target.value || null)} /></label>
-      <label className="field"><span>ComfyUI 版本（分支/标签，可空=最新）</span><input value={definition.comfyui_ref ?? ''} onChange={event => set('comfyui_ref', event.target.value || null)} /></label>
+      <label className="field"><span>pip 镜像（可空）</span><input value={definition.pip_index_url ?? ''} onChange={event => set('pip_index_url', event.target.value || null)} /></label>
+      <label className="field"><span>PyTorch 源</span><input value={definition.torch_index_url} onChange={event => set('torch_index_url', event.target.value)} /></label>
+      <label className="field"><span>GitHub 加速前缀（可空）</span><input value={definition.github_proxy ?? ''} placeholder="https://ghproxy.example/" onChange={event => set('github_proxy', event.target.value || null)} /></label>
+      <label className="field"><span>ComfyUI 版本（可空=最新）</span><input value={definition.comfyui_ref ?? ''} onChange={event => set('comfyui_ref', event.target.value || null)} /></label>
     </div>
     <h3>模型</h3>
-    <p className="subtle">来源写 hf:作者/仓库/文件路径（自动走上面的 HF 地址），或任意 https 直链。填写 SHA-256 和大小可校验并断点续传。</p>
     <table className="comfy-table"><thead><tr><th>目录</th><th>文件名</th><th>来源</th><th>SHA-256</th><th>字节数</th><th /></tr></thead><tbody>
       {definition.models.map((model, index) => <tr key={index}>
         <td><select value={model.folder} aria-label="目录" onChange={event => setModel(index, { folder: event.target.value as ComfyModelFile['folder'] })}>{MODEL_FOLDERS.map(folder => <option key={folder}>{folder}</option>)}</select></td>
@@ -424,7 +677,8 @@ const ProfileEditor = observer(({ store, profile, onDeleted }: { store: ComfySto
     {store.loras.length ? <div className="comfy-lora-picks">{store.loras.map(item => <label key={item.sha256} className="check-field">
       <input type="checkbox" checked={(definition.library_loras ?? []).includes(item.sha256)} onChange={event => set('library_loras', event.target.checked
         ? [...(definition.library_loras ?? []), item.sha256] : (definition.library_loras ?? []).filter(sha => sha !== item.sha256))} />
-      <span>{item.file_name} · {(item.bytes / 1024 ** 2).toFixed(0)} MiB</span></label>)}</div> : <p className="subtle">本机 LoRA 库为空。</p>}
+      <span className={`lora-arch-badge ${item.arch}`}>{LORA_ARCHES[item.arch]}</span>
+      <span>{item.display_name ? `${item.display_name} · ` : ''}{item.file_name} · {(item.bytes / 1024 ** 2).toFixed(0)} MiB</span></label>)}</div> : <p className="subtle">本机 LoRA 库为空。</p>}
     {(definition.library_loras ?? []).some(sha => !store.loras.some(item => item.sha256 === sha)) && <p className="alert">有已勾选的 LoRA 已不在本机库中，初始化会失败；请取消勾选。</p>}
     <h3>自定义节点</h3>
     <table className="comfy-table"><thead><tr><th>目录名</th><th>Git 地址</th><th>分支/标签</th><th /></tr></thead><tbody>

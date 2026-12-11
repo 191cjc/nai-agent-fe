@@ -26,7 +26,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .feature_conflicts import GROUP_TAG as _GROUP_TAG
@@ -45,6 +45,17 @@ DEFAULT_CANNY_CONTROLNET = "noob_sdxl_controlnet_canny.fp16.safetensors"
 # interpolation, 12-01 A/B). CC BY-NC-SA; the site is non-commercial.
 DEFAULT_UPSCALE_MODEL = "4x-AnimeSharp.safetensors"
 DEFAULT_STYLE_LORA = "aoqistyle.safetensors"
+ANIMA_CHECKPOINT = "anima-base-v1.0.safetensors"
+ANIMA_CLIP = "qwen_3_06b_base.safetensors"
+ANIMA_VAE = "qwen_image_vae.safetensors"
+ANIMA_STYLE_LORA = "aoqistyle_anima_1208.safetensors"
+ANIMA_LLLITE_ANY = "anima-lllite-any-test-like-v2.safetensors"
+ANIMA_LLLITE_INPAINT = "anima-lllite-inpainting-v2.safetensors"
+ANIMA_QUALITY = "masterpiece, best quality, score_7, safe"
+ANIMA_NEGATIVE = (
+    "worst quality, low quality, score_1, score_2, score_3, artist name, blurry, "
+    "jpeg artifacts, chromatic aberration, bad hands, extra arms, extra legs, bad anatomy"
+)
 MAX_TEXT = 20_000
 MAX_FIGURES = 16
 JOINTS = 18
@@ -116,6 +127,12 @@ HAND_SEED = 30  # repaint_seed number of the hand detailer (faces use 10 + rank)
 # Inpaint composite: empty canvas mask 4000, scaled base 4001; repainted figure i (0-based
 # among the ticked ones) uses 4010 + 10 * i (+0 box, +1 feather, +2 placed mask, +3 paste).
 INPAINT_ZERO, INPAINT_BASE_SCALE, INPAINT_BASE = "4000", "4001", 4010
+ANIMA_CLIP_NODE, ANIMA_VAE_NODE, ANIMA_INPAINT_PATCH = "4c", "4v", "152"
+SEQ_INPAINT_SAMPLER_BASE = 4500
+
+
+def is_anima_checkpoint(name: str) -> bool:
+    return name.strip().lower().startswith("anima")
 
 
 class SceneError(ValueError):
@@ -166,8 +183,10 @@ class ComfySceneStyle(BaseModel):
     lora: str | None = Field(DEFAULT_STYLE_LORA, max_length=160)
     strength: float = Field(1.0, ge=-4, le=4)
     trigger: str = Field("aoqistyle", max_length=200)
+    negative_lora: str | None = Field(None, max_length=160)
+    negative_strength: float = Field(0.0, ge=-4, le=4)
 
-    @field_validator("lora")
+    @field_validator("lora", "negative_lora")
     @classmethod
     def check_lora(cls, value: str | None) -> str | None:
         return _lora_name(value)
@@ -253,7 +272,13 @@ class ComfySceneFigure(BaseModel):
     joints: list[Joint] = Field(min_length=JOINTS, max_length=JOINTS)
     region: ComfySceneRegion | None = None  # null = automatic from the skeleton
     character_preset: uuid.UUID | None = None
+    # Optional per-figure LoRA override (e.g. switch between full vs _combobody slice).
+    lora_name: str | None = Field(None, max_length=160)
     lora_strength: float | None = Field(None, ge=-4, le=4)  # null = preset default
+    # Per-figure Anima negative style-strip LoRA override:
+    # null = inherit (preset -> scene); "" = explicitly disabled; "*.safetensors" = override.
+    negative_lora: str | None = Field(None, max_length=160)
+    negative_strength: float | None = Field(None, ge=-4, le=4)
     prompt: str = Field("", max_length=MAX_TEXT)
     extra_negative: str = Field("", max_length=MAX_TEXT)
     # Brush region (NovelAI-base repaints): run lengths over the MASK_CELL grid of the
@@ -265,6 +290,20 @@ class ComfySceneFigure(BaseModel):
     @classmethod
     def check_joints(cls, value: list[Joint]) -> list[Joint]:
         return validate_joints(value)
+
+    @field_validator("lora_name")
+    @classmethod
+    def check_lora(cls, value: str | None) -> str | None:
+        return _lora_name(value)
+
+    @field_validator("negative_lora")
+    @classmethod
+    def check_negative_lora(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip():
+            return ""
+        return _lora_name(value)
 
     @field_validator("prompt", "extra_negative")
     @classmethod
@@ -322,6 +361,8 @@ class ComfySceneBase(BaseModel):
     # result is composited back onto the base so everything outside stays identical.
     inpaint: bool = False
     feather: float = Field(0.03, ge=0, le=0.2)  # mask edge, fraction of the shorter side
+    # Anima multi-person repaint route: regional (4_lightlock) or seq_inpaint (5_seq_inpaint).
+    repaint_mode: Literal["regional", "seq_inpaint"] = "regional"
 
     @model_validator(mode="before")
     @classmethod
@@ -368,6 +409,7 @@ class ComfySceneNovelAi(BaseModel):
     upscale: float = Field(1.5, ge=1, le=2)
     upscale_denoise: float = Field(0.5, ge=0.05, le=1)
     upscale_model: str = Field(DEFAULT_UPSCALE_MODEL, max_length=200)
+    repaint_mode: Literal["regional", "seq_inpaint"] = "regional"
 
     @model_validator(mode="before")
     @classmethod
@@ -417,6 +459,8 @@ class ComfySceneStructure(BaseModel):
     model: str = Field(DEFAULT_CANNY_CONTROLNET, max_length=200)
     strength: float = Field(0.25, ge=0, le=2)
     end: float = Field(0.6, ge=0, le=1)  # of the sampling progress; start is always 0
+    upscale_strength: float | None = Field(None, ge=0, le=2)
+    upscale_end: float | None = Field(None, ge=0, le=1)
     low: float = Field(0.4, ge=0.01, le=0.99)  # Canny thresholds (ComfyUI Canny node)
     high: float = Field(0.8, ge=0.01, le=0.99)
 
@@ -495,6 +539,15 @@ class CharacterPreset:
     strength: float
     positive: str
     negative: str
+    anima_lora_name: str | None = None
+    anima_strength: float = 1.0
+    anima_negative_lora: str | None = None
+    anima_negative_strength: float = -1.0
+
+    def lora_for(self, anima: bool) -> tuple[str | None, float]:
+        if anima:
+            return self.anima_lora_name, self.anima_strength
+        return self.lora_name, self.strength
 
 
 @dataclass
@@ -800,11 +853,24 @@ def _preset_for(figure: ComfySceneFigure,
     return preset
 
 
+def _figure_lora(figure: ComfySceneFigure, preset: CharacterPreset | None,
+                 anima: bool) -> tuple[str | None, float]:
+    """Effective (lora_name, strength) for one figure: figure override wins over preset."""
+    default_name, default_strength = preset.lora_for(anima) if preset is not None else (None, 1.0)
+    lora_name = figure.lora_name or default_name
+    strength = figure.lora_strength if figure.lora_strength is not None else default_strength
+    return lora_name, strength
+
+
 def figure_text(scene: ComfyScene, presets: dict[str, CharacterPreset], index: int) -> str:
     """Regional prompt: trigger (only with a LoRA), quality, figure prompt, NegPiP negatives."""
     figure = scene.figures[index]
     preset = _preset_for(figure, presets)
-    trigger = preset.trigger if preset and preset.lora_name else ""
+    anima = is_anima_checkpoint(scene.sampler.checkpoint)
+    lora_name, _ = _figure_lora(figure, preset, anima)
+    trigger = preset.trigger if preset and lora_name else ""
+    if anima:
+        return _join(trigger, scene.quality, figure.prompt)
     return _join(trigger, scene.quality, figure.prompt, negpip_negatives(scene, presets, index))
 
 
@@ -893,6 +959,10 @@ def reseed_repaint(graph: dict[str, Any], seed: int) -> None:
     hand = graph.get(str(HAND_BASE + 4))
     if hand is not None and hand.get("class_type") == "DetailerForEach":
         hand["inputs"]["seed"] = hand_seed(seed)
+    for index in range(MAX_FIGURES):
+        node = graph.get(str(SEQ_INPAINT_SAMPLER_BASE + 10 * index))
+        if node is not None and node.get("class_type") == "KSampler":
+            node["inputs"]["seed"] = repaint_seed(seed, 20 + index)
 
 
 def figure_detail_texts(scene: ComfyScene, presets: dict[str, CharacterPreset],
@@ -900,7 +970,9 @@ def figure_detail_texts(scene: ComfyScene, presets: dict[str, CharacterPreset],
     """One figure's own prompt (img2img / face detailer): LoRA trigger first."""
     figure = scene.figures[index]
     preset = _preset_for(figure, presets)
-    trigger = preset.trigger if preset is not None and preset.lora_name else ""
+    anima = is_anima_checkpoint(scene.sampler.checkpoint)
+    lora_name, _ = _figure_lora(figure, preset, anima)
+    trigger = preset.trigger if preset is not None and lora_name else ""
     base = ", ".join(split_tags(scene.base_prompt.replace(_POSITIONS, "")))
     positive = _join(trigger, scene.style.trigger, scene.quality, figure.prompt, base)
     negative = _join(scene.negative, *(_plain_negative(tag, weight)
@@ -911,7 +983,8 @@ def figure_detail_texts(scene: ComfyScene, presets: dict[str, CharacterPreset],
 def face_detail(graph: _Graph, scene: ComfyScene, seed: int, image: list, clip: list,
                 vae: list, figures: list[tuple[list, list, str, str]],
                 regions: list[ComfySceneRegion | None],
-                masks: list[list] | None = None) -> list:
+                masks: list[list] | None = None, *,
+                force_region_filter: bool = False) -> list:
     """Detect faces once, then re-draw each figure's face with that figure's LoRA/prompt.
 
     ``figures`` holds (model, positive clip, positive, negative) per figure; the positive
@@ -925,7 +998,7 @@ def face_detail(graph: _Graph, scene: ComfyScene, seed: int, image: list, clip: 
     settings = scene.face_detail
     segs = _detect(graph, FACE_DETECTOR, FACE_SEGS, "人脸检测", FACE_MODEL, image,
                    settings.threshold)
-    several = len(figures) > 1
+    several = len(figures) > 1 or force_region_filter
     if several:
         graph.add(FACE_SIZE, "GetImageSize", image=image)
         if not masks:
@@ -1198,15 +1271,13 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
         """(model, clip of the figure's positive text, positive, negative) of one figure."""
         figure, preset = figures[index], resolved[index]
         figure_model, figure_clip = model, clip
-        if preset is not None and preset.lora_name:
-            strength = figure.lora_strength if figure.lora_strength is not None \
-                else preset.strength
+        lora_name, strength = _figure_lora(figure, preset, False)
+        if lora_name:
             figure_model = graph.add(str(1001 + index), "LoraLoaderModelOnly",
-                                     lora_name=preset.lora_name,
+                                     lora_name=lora_name,
                                      strength_model=_round(strength), model=model)
-            figure_clip = _figure_clip(graph, str(1001 + index), preset.lora_name, strength,
-                                       clip)
-            loras.append(preset.lora_name)
+            figure_clip = _figure_clip(graph, str(1001 + index), lora_name, strength, clip)
+            loras.append(lora_name)
         positive, negative = figure_detail_texts(scene, presets, index)
         return figure_model, figure_clip, positive, negative
 
@@ -1332,8 +1403,472 @@ def compile_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], s
                          base_sha256=base_sha256, masks=mask_files)
 
 
+
+def _soft_mask_png(png: bytes, width: int, height: int, feather: float) -> bytes:
+    """Feather a binary brush mask PNG for Anima sequential LLLite inpainting."""
+    radius = max(4.0, round(max(feather, 0.015) * min(width, height)))
+    with Image.open(io.BytesIO(png)) as raw:
+        blurred = raw.convert("L").filter(ImageFilter.GaussianBlur(radius=radius))
+    out = io.BytesIO()
+    blurred.save(out, "PNG")
+    return out.getvalue()
+
+
+def _anima_load(graph: _Graph, scene: ComfyScene) -> tuple[list, list, list, list, list[str]]:
+    """Load Anima UNet + Qwen3 CLIP + Qwen VAE and optional global style LoRA (model-only)."""
+    unet = graph.add(CKPT, "UNETLoader", "Anima 底模",
+                     unet_name=scene.sampler.checkpoint, weight_dtype="default")
+    clip = graph.add(ANIMA_CLIP_NODE, "CLIPLoader", "Qwen3 文本编码",
+                     clip_name=ANIMA_CLIP, type="qwen_image", device="default")
+    vae = graph.add(ANIMA_VAE_NODE, "VAELoader", "Qwen VAE", vae_name=ANIMA_VAE)
+    loras: list[str] = []
+    model = unet
+    if scene.style.lora:
+        model = graph.add(STYLE, "LoraLoaderModelOnly", "画风 LoRA",
+                          model=model, lora_name=scene.style.lora,
+                          strength_model=_round(scene.style.strength))
+        loras.append(scene.style.lora)
+    return model, clip, vae, unet, loras
+
+
+def _anima_figure_negative_lora(
+    scene: ComfyScene, figure: ComfySceneFigure, preset: CharacterPreset | None,
+) -> tuple[str | None, float]:
+    """Precedence: figure override ('' disables) -> preset default -> scene default."""
+    if figure.negative_lora == "":
+        return None, 0.0
+    if figure.negative_lora is not None:
+        strength = figure.negative_strength if figure.negative_strength is not None else -1.0
+        return figure.negative_lora, strength
+    if preset is not None and preset.anima_negative_lora:
+        strength = (figure.negative_strength if figure.negative_strength is not None
+                    else preset.anima_negative_strength)
+        return preset.anima_negative_lora, strength
+    if scene.style.negative_lora:
+        strength = (figure.negative_strength if figure.negative_strength is not None
+                    else scene.style.negative_strength)
+        return scene.style.negative_lora, strength
+    return None, 0.0
+
+
+def _anima_figure_model(graph: _Graph, scene: ComfyScene, base_model: list, index: int,
+                        preset: CharacterPreset | None,
+                        loras: list[str]) -> list:
+    """Chain a figure's Anima LoRA (and optional negative style-strip LoRA) onto ``base_model``."""
+    figure = scene.figures[index]
+    lora_name, strength = _figure_lora(figure, preset, True)
+    if not lora_name:
+        return base_model
+    m = graph.add(str(1001 + index), "LoraLoaderModelOnly", f"角色 LoRA {index + 1}",
+                  model=base_model, lora_name=lora_name, strength_model=_round(strength))
+    loras.append(lora_name)
+    neg_lora, neg_strength = _anima_figure_negative_lora(scene, figure, preset)
+    if neg_lora and abs(neg_strength) > 1e-6:
+        m = graph.add(f"{1001 + index}g", "LoraLoaderModelOnly", f"去画风负权 {index + 1}",
+                      model=m, lora_name=neg_lora, strength_model=_round(neg_strength))
+        loras.append(neg_lora)
+    return m
+
+
+def _anima_canny_inverted(graph: _Graph, canny_id: str, inv_id: str, title: str,
+                          image: list, low: float, high: float) -> list:
+    """Inverted Canny lines (black lines on white background) required by Anima LLLite."""
+    c = graph.add(canny_id, "Canny", title, image=image,
+                  low_threshold=_round(low), high_threshold=_round(high))
+    return graph.add(inv_id, "ImageInvert", image=c)
+
+
+def _anima_lllite_apply(graph: _Graph, node_id: str, model: list, patch: list, image: list,
+                        strength: float, end: float, mask: list | None = None) -> list:
+    inputs: dict[str, Any] = {
+        "model": model, "model_patch": patch, "image": image,
+        "strength": _round(strength), "start_percent": 0.0, "end_percent": _round(end),
+    }
+    if mask is not None:
+        inputs["mask"] = mask
+    return graph.add(node_id, "AnimaLLLiteApply", **inputs)
+
+
+def _anima_patch_name(structure: ComfySceneStructure) -> str:
+    if structure.model == DEFAULT_CANNY_CONTROLNET:
+        return ANIMA_LLLITE_ANY
+    return structure.model
+
+
+def _anima_upscale_params(structure: ComfySceneStructure) -> tuple[float, float]:
+    up_strength = structure.upscale_strength if structure.upscale_strength is not None else 0.45
+    up_end = structure.upscale_end if structure.upscale_end is not None else 0.65
+    return up_strength, up_end
+
+
+def _anima_box_mask(graph: _Graph, canvas: ComfySceneCanvas, zero: list,
+                    region: ComfySceneRegion, node_id: str) -> list:
+    """Core ComfyUI pixel mask for a box region (avoids ComfyUI-ppm LatentToMaskBB)."""
+    x, y, w, h, _edges = box_mask_pixels(canvas, region, 0.0)
+    box = graph.add(f"{node_id}b", "SolidMask", value=1.0, width=w, height=h)
+    return graph.add(node_id, "MaskComposite", destination=zero, source=box,
+                     x=x, y=y, operation="add")
+
+
+def _anima_scale_mask(graph: _Graph, mask: list, size_id: str, prefix: str) -> list:
+    """Resize a base-canvas mask to match an upscaled image's GetImageSize node."""
+    pic = graph.add(f"{prefix}a", "MaskToImage", mask=mask)
+    scaled = graph.add(f"{prefix}b", "ImageScale", image=pic, upscale_method="bilinear",
+                       width=[size_id, 0], height=[size_id, 1], crop="disabled")
+    return graph.add(f"{prefix}c", "ImageToMask", image=scaled, channel="red")
+
+
+def _anima_box_soft_mask(graph: _Graph, canvas: ComfySceneCanvas, zero: list,
+                         region: ComfySceneRegion, feather: float, node_base: int) -> list:
+    x, y, w, h, edges = box_mask_pixels(canvas, region, feather)
+    mask = graph.add(str(node_base), "SolidMask", value=1.0, width=w, height=h)
+    if any(edges):
+        left, top, right, bottom = edges
+        mask = graph.add(str(node_base + 1), "FeatherMask", mask=mask,
+                         left=left, top=top, right=right, bottom=bottom)
+    return graph.add(str(node_base + 2), "MaskComposite", destination=zero,
+                     source=mask, x=x, y=y, operation="add")
+
+
+def compile_anima_base_scene(scene: ComfyScene, presets: dict[str, CharacterPreset], seed: int,
+                             base_sha256: str) -> CompiledScene:
+    """Anima v1.0 base repaint: 4_lightlock (RegionalSampler) or 5_seq_inpaint (LLLite inpaint)."""
+    assert scene.base is not None
+    graph = _Graph()
+    warnings: list[str] = []
+    figures = scene.figures
+    if not figures:
+        raise SceneError("comfy_scene_figures_required", "Add at least one figure")
+    resolved = [_preset_for(figure, presets) for figure in figures]
+    inpaint = scene.base.inpaint
+    seq_inpaint = inpaint or scene.base.repaint_mode == "seq_inpaint"
+    active = [index for index, figure in enumerate(figures) if figure.repaint or not inpaint]
+    if not active:
+        raise SceneError("comfy_scene_inpaint_figures", "Tick at least one figure to repaint")
+    if inpaint and any(figures[index].region is None and not figures[index].mask
+                       for index in active):
+        raise SceneError("comfy_scene_inpaint_region",
+                         "Each repainted figure needs its own region box")
+
+    style_model, clip, vae, _unet, loras = _anima_load(graph, scene)
+    image = graph.add(BASE_IMAGE, "LoadImage",
+                      "NovelAI 底图" if scene.base.comfy_image_id is None else "精修底图",
+                      image=f"base-{base_sha256}.png")
+    base_text_clean = ", ".join(split_tags(scene.base_prompt.replace(_POSITIONS, "")))
+    single_sampler = scene.sampler.name or "er_sde"
+    reg_sampler = "euler"
+    scheduler = scene.sampler.scheduler or "simple"
+
+    parts: list[tuple[list, list, str, str]] = []
+    for index in active:
+        fmodel = _anima_figure_model(graph, scene, style_model, index, resolved[index], loras)
+        positive, negative = figure_detail_texts(scene, presets, index)
+        parts.append((fmodel, clip, positive, negative))
+
+    every_region = base_regions(figures)
+    regions = [every_region[index] for index in active]
+    brushed = brush_masks(scene, every_region) if any(figures[i].mask for i in active) else None
+    masks: list[list] = []
+    soft_masks: list[list] = []
+    mask_files: dict[str, bytes] = {}
+    if brushed is not None:
+        all_pngs, all_boxes = brushed
+        regions = [all_boxes[index] for index in active]
+        for rank, index in enumerate(active):
+            png = all_pngs[index]
+            name = f"mask-{hashlib.sha256(png).hexdigest()}.png"
+            mask_files[name] = png
+            masks.append(graph.add(str(MASK_BASE + rank), "LoadImageMask",
+                                   f"人物 {rank + 1} 画笔选区", image=name, channel="red"))
+            if seq_inpaint:
+                soft_png = _soft_mask_png(png, scene.canvas.w, scene.canvas.h, scene.base.feather)
+                sname = f"mask-{hashlib.sha256(soft_png).hexdigest()}.png"
+                mask_files[sname] = soft_png
+                soft_masks.append(graph.add(f"{MASK_BASE + rank}s", "LoadImageMask",
+                                            f"人物 {rank + 1} 羽化选区", image=sname,
+                                            channel="red"))
+
+    region_masks: list[list] = list(masks)
+    if not region_masks and len(parts) > 1:
+        zero_reg = graph.add("2099", "SolidMask", value=0.0,
+                             width=scene.canvas.w, height=scene.canvas.h)
+        region_masks = [
+            _anima_box_mask(graph, scene.canvas, zero_reg, regions[rank], f"21{rank:02d}m")
+            for rank in range(len(parts))
+        ]
+
+    structure = scene.structure
+    lock_first = structure.enabled and structure.passes == "both" and not seq_inpaint
+    lock_upscale = structure.enabled and scene.base.upscale > 1
+    patch_node: list | None = None
+
+    def ensure_patch() -> list:
+        nonlocal patch_node
+        if patch_node is None:
+            patch_node = graph.add(CN_CANNY, "ModelPatchLoader", "Anima LLLite 线稿补丁",
+                                   name=_anima_patch_name(structure))
+        return patch_node
+
+    def regional_anima(node_id: str, samples: list, denoise: float, node_seed: int,
+                       suffix: str, lock_img: list | None, lock_strength: float,
+                       lock_end: float, base_only_steps: int) -> list:
+        def maybe_lock(nid: str, m: list) -> list:
+            if lock_img is None:
+                return m
+            return _anima_lllite_apply(graph, nid, m, ensure_patch(), lock_img,
+                                       lock_strength, lock_end)
+
+        if len(parts) == 1:
+            fmodel, fclip, pos, neg = parts[0]
+            m1 = maybe_lock(f"1102{suffix}", fmodel)
+            return graph.add(node_id, "KSampler", seed=node_seed, steps=scene.sampler.steps,
+                             cfg=_round(scene.sampler.cfg), sampler_name=single_sampler,
+                             scheduler=scheduler, denoise=_round(denoise), model=m1,
+                             positive=_text(graph, f"1101{suffix}", fclip, pos),
+                             negative=_text(graph, f"1151{suffix}", clip, neg),
+                             latent_image=samples)
+        sm = maybe_lock(f"2002{suffix}", style_model)
+        bp = _text(graph, f"{BASE_TEXT}{suffix}", clip,
+                   _join(scene.style.trigger, scene.quality, base_text_clean))
+        bn = _text(graph, f"{NEGATIVE_TEXT}{suffix}", clip, scene.negative)
+        pipe = graph.add(f"2000{suffix}", "ToBasicPipe", model=sm, clip=clip, vae=vae,
+                         positive=bp, negative=bn)
+        provider = graph.add(f"2001{suffix}", "KSamplerAdvancedProvider",
+                             cfg=_round(scene.sampler.cfg), sampler_name=reg_sampler,
+                             scheduler=scheduler, sigma_factor=1.0, basic_pipe=pipe)
+        combined: dict[str, Any] = {}
+        for rank, (fmodel, fclip, pos, neg) in enumerate(parts):
+            b = 2100 + 10 * rank
+            fm = maybe_lock(f"{b + 7}{suffix}", fmodel)
+            fp = _text(graph, f"{b + 1}{suffix}", fclip, pos)
+            fn = _text(graph, f"{b + 2}{suffix}", clip, neg)
+            fpipe = graph.add(f"{b + 3}{suffix}", "ToBasicPipe", model=fm, clip=clip, vae=vae,
+                              positive=fp, negative=fn)
+            fprov = graph.add(f"{b + 4}{suffix}", "KSamplerAdvancedProvider",
+                              cfg=_round(scene.sampler.cfg), sampler_name=reg_sampler,
+                              scheduler=scheduler, sigma_factor=1.0, basic_pipe=fpipe)
+            mask = region_masks[rank]
+            combined[f"regional_prompts{rank + 1}"] = graph.add(
+                f"{b + 6}{suffix}", "RegionalPrompt", mask=mask,
+                advanced_sampler=fprov, variation_seed=0, variation_strength=0.0,
+                variation_method="linear")
+        rprompts = graph.add(f"2200{suffix}", "CombineRegionalPrompts", **combined)
+        return graph.add(node_id, "RegionalSampler", seed=node_seed, seed_2nd=0,
+                         seed_2nd_mode="ignore", steps=scene.sampler.steps,
+                         base_only_steps=base_only_steps, denoise=_round(denoise),
+                         samples=samples, base_sampler=provider, regional_prompts=rprompts,
+                         overlap_factor=10, restore_latent=True,
+                         additional_mode="ratio between", additional_sampler="AUTO",
+                         additional_sigma_ratio=0.3)
+
+    if seq_inpaint:
+        inpaint_patch = graph.add(ANIMA_INPAINT_PATCH, "ModelPatchLoader",
+                                  "Anima 局部重绘补丁", name=ANIMA_LLLITE_INPAINT)
+        if not soft_masks:
+            zero = graph.add(INPAINT_ZERO, "SolidMask", value=0.0,
+                             width=scene.canvas.w, height=scene.canvas.h)
+            soft_masks = [
+                _anima_box_soft_mask(graph, scene.canvas, zero, regions[rank],
+                                     scene.base.feather, INPAINT_BASE + 10 * rank)
+                for rank in range(len(parts))
+            ]
+        if inpaint:
+            cur = image
+        else:
+            lat0 = graph.add(BASE_ENCODE, "VAEEncode", pixels=image, vae=vae)
+            bp0 = _text(graph, BASE_TEXT, clip,
+                        _join(scene.style.trigger, scene.quality, base_text_clean))
+            bn0 = _text(graph, NEGATIVE_TEXT, clip, scene.negative)
+            s0 = graph.add(FIRST_SAMPLER, "KSampler", seed=seed, steps=scene.sampler.steps,
+                           cfg=_round(scene.sampler.cfg), sampler_name=single_sampler,
+                           scheduler=scheduler, denoise=_round(min(0.40, scene.base.denoise)),
+                           model=style_model, positive=bp0, negative=bn0, latent_image=lat0)
+            cur = graph.add("22", "VAEDecode", samples=s0, vae=vae)
+        for rank, (fmodel, fclip, pos, neg) in enumerate(parts):
+            b = SEQ_INPAINT_SAMPLER_BASE + 10 * rank
+            lat_i = graph.add(f"{b}e", "VAEEncode", pixels=cur, vae=vae)
+            lat_m = graph.add(f"{b}m", "SetLatentNoiseMask", samples=lat_i,
+                              mask=soft_masks[rank])
+            im_i = _anima_lllite_apply(graph, f"{b}l", fmodel, inpaint_patch, cur,
+                                       1.0, 1.0, mask=soft_masks[rank])
+            fp = _text(graph, f"{b}p", fclip, pos)
+            fn = _text(graph, f"{b}n", clip, neg)
+            sampler_id = FIRST_SAMPLER if (inpaint and rank == 0) else str(b)
+            s_seed = seed if sampler_id == FIRST_SAMPLER else repaint_seed(seed, 20 + rank)
+            si = graph.add(sampler_id, "KSampler", f"逐人重绘 {rank + 1}", seed=s_seed,
+                           steps=scene.sampler.steps, cfg=_round(scene.sampler.cfg),
+                           sampler_name=single_sampler, scheduler=scheduler,
+                           denoise=_round(scene.base.denoise), model=im_i,
+                           positive=fp, negative=fn, latent_image=lat_m)
+            rep_i = graph.add(f"{b}d", "VAEDecode", samples=si, vae=vae)
+            cur = graph.add(f"{b}c", "ImageCompositeMasked", f"贴回人物 {rank + 1}",
+                            destination=cur, source=rep_i, x=0, y=0,
+                            resize_source=False, mask=soft_masks[rank])
+        pass1_image = cur
+    else:
+        lat0 = graph.add(BASE_ENCODE, "VAEEncode", pixels=image, vae=vae)
+        lock1 = (
+            _anima_canny_inverted(graph, CANNY, f"{CANNY}i", "底图线稿", image,
+                                  structure.low, structure.high)
+            if lock_first else None
+        )
+        samples = regional_anima(FIRST_SAMPLER, lat0, scene.base.denoise, seed, "",
+                                 lock1, structure.strength, structure.end, 4)
+        pass1_image = graph.add(FIRST_DECODE if scene.base.upscale > 1 else DECODE,
+                                "VAEDecode", samples=samples, vae=vae)
+
+    outputs: dict[str, Literal["final", "first_pass"]] = {SAVE: "final"}
+    if scene.base.upscale > 1:
+        if scene.keep_first_pass:
+            graph.add(FIRST_SAVE, "SaveImage", "第一遍（放大前）",
+                      filename_prefix="nai_scene/first", images=pass1_image)
+            outputs[FIRST_SAVE] = "first_pass"
+        decoded = pass1_image
+        scale = scene.base.upscale
+        if scene.base.upscale_model:
+            graph.add(UPSCALE_LOADER, "UpscaleModelLoader", "AI 放大模型",
+                      model_name=scene.base.upscale_model)
+            decoded = graph.add(UPSCALE_WITH_MODEL, "ImageUpscaleWithModel",
+                                upscale_model=[UPSCALE_LOADER, 0], image=decoded)
+            scale /= 4
+        scaled = graph.add(UPSCALE, "ImageScaleBy", image=decoded,
+                           upscale_method=scene.repaint.upscale_method, scale_by=_round(scale))
+        upscaled = graph.add(ENCODE, "VAEEncode", pixels=scaled, vae=vae)
+        up_strength, up_end = _anima_upscale_params(structure)
+        lock2 = (
+            _anima_canny_inverted(graph, f"{CANNY}u", f"{CANNY}ui", "放大遍线稿", scaled,
+                                  structure.low, structure.high)
+            if lock_upscale else None
+        )
+        s2 = regional_anima(str(REPAINT_SAMPLER_BASE), upscaled, scene.base.upscale_denoise,
+                            repaint_seed(seed, 0), "u", lock2, up_strength, up_end, 2)
+        final = graph.add(DECODE, "VAEDecode", samples=s2, vae=vae)
+    else:
+        final = pass1_image
+
+    if inpaint:
+        # Run detailers before final masked paste so untouched areas remain pixel-identical.
+        if scene.face_detail.enabled:
+            final = face_detail(graph, scene, seed, final, clip, vae, parts, regions,
+                                masks or None, force_region_filter=True)
+        if scene.hand_detail.enabled:
+            final = hand_detail(graph, scene, seed, final, style_model, clip, vae)
+        if scene.base.upscale > 1:
+            dest = graph.add(INPAINT_BASE_SCALE, "ImageScaleBy", "原图放大（贴回用）",
+                             image=image, upscale_method=scene.repaint.upscale_method,
+                             scale_by=_round(scene.base.upscale))
+            graph.add("4002", "GetImageSize", image=dest)
+            for rank, smask in enumerate(soft_masks):
+                scaled_mask = _anima_scale_mask(graph, smask, "4002", f"4005_{rank}")
+                dest = graph.add(f"{INPAINT_BASE + 10 * rank}u", "ImageCompositeMasked",
+                                 f"放大贴回人物 {rank + 1}", destination=dest, source=final,
+                                 x=0, y=0, resize_source=False, mask=scaled_mask)
+            final = dest
+        elif scene.face_detail.enabled or scene.hand_detail.enabled:
+            dest = image
+            for rank, smask in enumerate(soft_masks):
+                dest = graph.add(f"{INPAINT_BASE + 10 * rank}f", "ImageCompositeMasked",
+                                 f"精修贴回人物 {rank + 1}", destination=dest, source=final,
+                                 x=0, y=0, resize_source=False, mask=smask)
+            final = dest
+    else:
+        if scene.face_detail.enabled:
+            final = face_detail(graph, scene, seed, final, clip, vae, parts, regions,
+                                masks or None)
+        if scene.hand_detail.enabled:
+            final = hand_detail(graph, scene, seed, final, style_model, clip, vae)
+    graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=final)
+    return CompiledScene(graph=graph.nodes, pose_png=None, pose_sha256=None,
+                         outputs=outputs, seed_node=FIRST_SAMPLER,
+                         loras=list(dict.fromkeys(loras)), warnings=warnings,
+                         base_sha256=base_sha256, masks=mask_files)
+
+
+def compile_anima_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
+                        seed: int = 0) -> CompiledScene:
+    """Anima v1.0 single/zero-figure txt2img (+ optional 1.5x AnimeSharp upscale & detailers)."""
+    figures = scene.figures
+    if any(figure.mask for figure in figures):
+        raise SceneError("comfy_scene_mask_without_base",
+                         "Brush regions require a base picture")
+    if len(figures) > 1:
+        raise SceneError("comfy_scene_anima_base_required",
+                         "Anima 多人作图需要底图（请上传底图、从图库选图，"
+                         "或开启 NovelAI 自动底图）")
+    graph = _Graph()
+    warnings: list[str] = []
+    resolved = [_preset_for(figure, presets) for figure in figures]
+    style_model, clip, vae, _unet, loras = _anima_load(graph, scene)
+    model = (_anima_figure_model(graph, scene, style_model, 0, resolved[0], loras)
+             if figures else style_model)
+    latent = graph.add(LATENT, "EmptyLatentImage", "画布",
+                       width=scene.canvas.w, height=scene.canvas.h, batch_size=1)
+    if figures:
+        positive_text, negative_text = figure_detail_texts(scene, presets, 0)
+    else:
+        positive_text = base_text(scene, presets)
+        negative_text = scene.negative
+    single_sampler = scene.sampler.name or "er_sde"
+    scheduler = scene.sampler.scheduler or "simple"
+    samples = graph.add(FIRST_SAMPLER, "KSampler", seed=seed, steps=scene.sampler.steps,
+                        cfg=_round(scene.sampler.cfg), sampler_name=single_sampler,
+                        scheduler=scheduler, denoise=1.0, model=model,
+                        positive=_text(graph, BASE_TEXT, clip, positive_text),
+                        negative=_text(graph, NEGATIVE_TEXT, clip, negative_text),
+                        latent_image=latent)
+    outputs = {SAVE: "final"}
+    if scene.repaint.mode != "off" and scene.repaint.scale > 1:
+        first_img = graph.add(FIRST_DECODE, "VAEDecode", samples=samples, vae=vae)
+        if scene.keep_first_pass:
+            graph.add(FIRST_SAVE, "SaveImage", "第一遍（放大前）",
+                      filename_prefix="nai_scene/first", images=first_img)
+            outputs[FIRST_SAVE] = "first_pass"
+        graph.add(UPSCALE_LOADER, "UpscaleModelLoader", "AI 放大模型",
+                  model_name=DEFAULT_UPSCALE_MODEL)
+        up = graph.add(UPSCALE_WITH_MODEL, "ImageUpscaleWithModel",
+                       upscale_model=[UPSCALE_LOADER, 0], image=first_img)
+        scaled = graph.add(UPSCALE, "ImageScaleBy", image=up,
+                           upscale_method=scene.repaint.upscale_method,
+                           scale_by=_round(scene.repaint.scale / 4.0))
+        upscaled = graph.add(ENCODE, "VAEEncode", pixels=scaled, vae=vae)
+        r_model = model
+        if scene.structure.enabled:
+            patch = graph.add(CN_CANNY, "ModelPatchLoader", "Anima LLLite 线稿补丁",
+                              name=_anima_patch_name(scene.structure))
+            ulock = _anima_canny_inverted(graph, f"{CANNY}u", f"{CANNY}ui", "放大遍线稿",
+                                          scaled, scene.structure.low, scene.structure.high)
+            up_strength, up_end = _anima_upscale_params(scene.structure)
+            r_model = _anima_lllite_apply(graph, "1102u", model, patch, ulock,
+                                          up_strength, up_end)
+        r_denoise = scene.repaint.passes[0] if scene.repaint.passes else 0.35
+        samples = graph.add(str(REPAINT_SAMPLER_BASE), "KSampler",
+                            seed=repaint_seed(seed, 0), steps=scene.repaint.steps,
+                            cfg=_round(scene.sampler.cfg), sampler_name=single_sampler,
+                            scheduler=scheduler, denoise=_round(r_denoise), model=r_model,
+                            positive=_text(graph, REPAINT_TEXT, clip, positive_text),
+                            negative=_text(graph, REPAINT_NEGATIVE, clip, negative_text),
+                            latent_image=upscaled)
+    final = graph.add(DECODE, "VAEDecode", samples=samples, vae=vae)
+    if scene.face_detail.enabled and figures:
+        final = face_detail(graph, scene, seed, final, clip, vae,
+                            [(model, clip, positive_text, negative_text)], [None])
+    if scene.hand_detail.enabled:
+        final = hand_detail(graph, scene, seed, final, style_model, clip, vae)
+    graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=final)
+    return CompiledScene(graph=graph.nodes, pose_png=None, pose_sha256=None,
+                         outputs=outputs, seed_node=FIRST_SAMPLER,
+                         loras=list(dict.fromkeys(loras)), warnings=warnings)
+
+
 def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
                   seed: int = 0, base_sha256: str | None = None) -> CompiledScene:
+    if is_anima_checkpoint(scene.sampler.checkpoint):
+        if scene.base is not None:
+            if base_sha256 is None:
+                raise SceneError("comfy_scene_base_unavailable",
+                                 "The base image is unavailable")
+            return compile_anima_base_scene(scene, presets, seed, base_sha256)
+        return compile_anima_scene(scene, presets, seed)
     if scene.base is not None:
         if base_sha256 is None:
             raise SceneError("comfy_scene_base_unavailable", "The base image is unavailable")
@@ -1359,14 +1894,13 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
                   strength_clip=_round(scene.style.strength), model=model, clip=clip)
         model, clip = [STYLE, 0], [STYLE, 1]
 
-    lora_figures: list[tuple[int, CharacterPreset, float]] = []
+    lora_figures: list[tuple[int, CharacterPreset | None, str, float]] = []
     for index, (figure, preset) in enumerate(zip(figures, resolved, strict=True)):
-        if preset is not None and preset.lora_name:
-            strength = figure.lora_strength if figure.lora_strength is not None \
-                else preset.strength
-            lora_figures.append((index, preset, strength))
-    for index, preset, strength in lora_figures:
-        model = graph.add(str(1001 + index), "LoraLoaderModelOnly", lora_name=preset.lora_name,
+        lora_name, strength = _figure_lora(figure, preset, False)
+        if lora_name:
+            lora_figures.append((index, preset, lora_name, strength))
+    for index, _preset, lora_name, strength in lora_figures:
+        model = graph.add(str(1001 + index), "LoraLoaderModelOnly", lora_name=lora_name,
                           strength_model=_round(strength), model=model)
     if len(lora_figures) > 2:
         warnings.append("超过 2 个角色 LoRA 尚未实测，效果可能不稳定")
@@ -1382,8 +1916,8 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
     # Figure i's own prompts: style clip + its LoRA's text encoder ({1001+i}c) + NegPiP
     # ({1001+i}n); figures without a LoRA use the shared clip.
     figure_clips = [clip] * count
-    for index, preset, strength in lora_figures:
-        figure_clips[index] = _figure_clip(graph, str(1001 + index), preset.lora_name, strength,
+    for index, _preset, lora_name, strength in lora_figures:
+        figure_clips[index] = _figure_clip(graph, str(1001 + index), lora_name, strength,
                                            style_clip, negpip=use_negpip)
 
     texts = [figure_text(scene, presets, index) for index in range(count)]
@@ -1391,7 +1925,7 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
     if count == 1:
         # Single figure: one merged prompt, no regional coupling.
         preset = resolved[0]
-        trigger = preset.trigger if preset and preset.lora_name else ""
+        trigger = preset.trigger if preset and _figure_lora(figures[0], preset, False)[0] else ""
         negatives = negpip_negatives(scene, presets, 0)
         base = ", ".join(split_tags(scene.base_prompt.replace(_POSITIONS, "")))
         main_text = _join(trigger, scene.style.trigger, scene.quality, figures[0].prompt, base,
@@ -1459,16 +1993,16 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
         if mode == "t4":
             character_scale = scene.repaint.character_lora_scale
             triggers: list[str] = []
-            kept = [(index, preset, strength * character_scale)
-                    for index, preset, strength in lora_figures
+            kept = [(index, preset, lora_name, strength * character_scale)
+                    for index, preset, lora_name, strength in lora_figures
                     if strength * character_scale > 0] if character_scale > 0 else []
-            for index, preset, strength in kept:
+            for index, preset, lora_name, strength in kept:
                 r_model = graph.add(str(REPAINT_LORA_BASE + index), "LoraLoader",
-                                    "重绘角色 LoRA", lora_name=preset.lora_name,
+                                    "重绘角色 LoRA", lora_name=lora_name,
                                     strength_model=_round(strength),
                                     strength_clip=_round(strength), model=r_model, clip=r_clip)
                 r_clip = [r_model[0], 1]
-                if preset.trigger:
+                if preset and preset.trigger:
                     triggers.append(preset.trigger)
             if len(kept) > 1:
                 warnings.append("T4 重绘时多个角色 LoRA 作用于整张图，可能串特征；"
@@ -1476,9 +2010,9 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
             r_positive = _text(graph, REPAINT_TEXT, r_clip, _join(*triggers, repaint_text))
             r_negative = _text(graph, REPAINT_NEGATIVE, r_clip, scene.negative)
         else:
-            for index, preset, strength in lora_figures:
+            for index, _preset, lora_name, strength in lora_figures:
                 r_model = graph.add(str(1301 + index), "LoraLoaderModelOnly",
-                                    lora_name=preset.lora_name,
+                                    lora_name=lora_name,
                                     strength_model=_round(
                                         strength * scene.repaint.regional_lora_scale),
                                     model=r_model)
@@ -1487,9 +2021,9 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
             # figure strength ({1301+i}c, NegPiP {1301+i}n); regional_lora_scale only
             # scales the model half.
             r_figure_clips = [[R_NEGPIP, 1]] * count
-            for index, preset, strength in lora_figures:
+            for index, _preset, lora_name, strength in lora_figures:
                 r_figure_clips[index] = _figure_clip(graph, str(1301 + index),
-                                                     preset.lora_name, strength, r_clip,
+                                                     lora_name, strength, r_clip,
                                                      negpip=True)
             r_model, r_clip = [R_NEGPIP, 0], [R_NEGPIP, 1]
             r_positive = _text(graph, R_TEXT, r_figure_clips[0] if count == 1 else r_clip,
@@ -1521,11 +2055,10 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
         detail_figures = []
         for index, figure in enumerate(figures):
             preset, figure_model, figure_clip = resolved[index], detail_model, detail_clip
-            if preset is not None and preset.lora_name:
-                strength = figure.lora_strength if figure.lora_strength is not None \
-                    else preset.strength
+            lora_name, strength = _figure_lora(figure, preset, False)
+            if lora_name:
                 figure_model = graph.add(str(FACE_BASE + 10 * index + 5), "LoraLoaderModelOnly",
-                                         lora_name=preset.lora_name,
+                                         lora_name=lora_name,
                                          strength_model=_round(strength), model=detail_model)
                 # The first pass's text-encoder LoRA sits on the same style clip (no NegPiP).
                 figure_clip = [str(1001 + index) + "c", 1]
@@ -1537,7 +2070,7 @@ def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
     if scene.hand_detail.enabled:
         final = hand_detail(graph, scene, seed, final, detail_model, detail_clip, vae)
     graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=final)
-    loras = [name for name in [scene.style.lora, *(p.lora_name for _i, p, _s in lora_figures)]
+    loras = [name for name in [scene.style.lora, *(name for _i, _p, name, _s in lora_figures)]
              if name]
     return CompiledScene(graph=graph.nodes, pose_png=pose_png, pose_sha256=pose_sha,
                          outputs=outputs, seed_node=FIRST_SAMPLER,

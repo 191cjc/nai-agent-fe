@@ -1245,6 +1245,44 @@
       "ComfyCharacterPresetCreate": {
         "additionalProperties": false,
         "properties": {
+          "anima_lora_name": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anima Lora Name"
+          },
+          "anima_negative_lora": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anima Negative Lora"
+          },
+          "anima_negative_strength": {
+            "default": -1.0,
+            "maximum": 4.0,
+            "minimum": -4.0,
+            "title": "Anima Negative Strength",
+            "type": "number"
+          },
+          "anima_strength": {
+            "default": 1.0,
+            "maximum": 4.0,
+            "minimum": -4.0,
+            "title": "Anima Strength",
+            "type": "number"
+          },
           "lora_name": {
             "anyOf": [
               {
@@ -1313,6 +1351,44 @@
       "ComfyCharacterPresetView": {
         "additionalProperties": false,
         "properties": {
+          "anima_lora_name": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anima Lora Name"
+          },
+          "anima_negative_lora": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anima Negative Lora"
+          },
+          "anima_negative_strength": {
+            "default": -1.0,
+            "maximum": 4.0,
+            "minimum": -4.0,
+            "title": "Anima Negative Strength",
+            "type": "number"
+          },
+          "anima_strength": {
+            "default": 1.0,
+            "maximum": 4.0,
+            "minimum": -4.0,
+            "title": "Anima Strength",
+            "type": "number"
+          },
           "created_at": {
             "title": "Created At",
             "type": "integer"
@@ -1398,6 +1474,14 @@
             ],
             "title": "Confirm Fingerprint"
           },
+          "extra_loras": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 40,
+            "title": "Extra Loras",
+            "type": "array"
+          },
           "name": {
             "anyOf": [
               {
@@ -1409,6 +1493,28 @@
               }
             ],
             "title": "Name"
+          },
+          "negative_lora": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Negative Lora"
+          },
+          "profile": {
+            "default": "sdxl",
+            "enum": [
+              "sdxl",
+              "anima",
+              "anima-mirror"
+            ],
+            "title": "Profile",
+            "type": "string"
           },
           "style_lora": {
             "anyOf": [
@@ -1749,6 +1855,16 @@
       },
       "ComfyLoraLabels": {
         "properties": {
+          "arch": {
+            "default": "sdxl",
+            "enum": [
+              "sdxl",
+              "anima",
+              "other"
+            ],
+            "title": "Arch",
+            "type": "string"
+          },
           "display_name": {
             "default": "",
             "maxLength": 80,
@@ -1791,8 +1907,45 @@
         "title": "ComfyLoraList",
         "type": "object"
       },
+      "ComfyLoraSliceRequest": {
+        "properties": {
+          "output_name": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Name"
+          },
+          "recipe": {
+            "default": "combobody",
+            "enum": [
+              "combobody",
+              "nostyleleak"
+            ],
+            "title": "Recipe",
+            "type": "string"
+          }
+        },
+        "title": "ComfyLoraSliceRequest",
+        "type": "object"
+      },
       "ComfyLoraView": {
         "properties": {
+          "arch": {
+            "default": "sdxl",
+            "enum": [
+              "sdxl",
+              "anima",
+              "other"
+            ],
+            "title": "Arch",
+            "type": "string"
+          },
           "bytes": {
             "title": "Bytes",
             "type": "integer"
@@ -1860,6 +2013,7 @@
               "unet",
               "diffusion_models",
               "text_encoders",
+              "model_patches",
               "ultralytics/bbox"
             ],
             "title": "Folder",
@@ -3470,6 +3624,15 @@
             "title": "Inpaint",
             "type": "boolean"
           },
+          "repaint_mode": {
+            "default": "regional",
+            "enum": [
+              "regional",
+              "seq_inpaint"
+            ],
+            "title": "Repaint Mode",
+            "type": "string"
+          },
           "source_run_id": {
             "anyOf": [
               {
@@ -3840,6 +4003,18 @@
             "title": "Joints",
             "type": "array"
           },
+          "lora_name": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lora Name"
+          },
           "lora_strength": {
             "anyOf": [
               {
@@ -3865,6 +4040,31 @@
               }
             ],
             "title": "Mask"
+          },
+          "negative_lora": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Negative Lora"
+          },
+          "negative_strength": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": -4.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Negative Strength"
           },
           "prompt": {
             "default": "",
@@ -3967,6 +4167,15 @@
             "default": true,
             "title": "Quality",
             "type": "boolean"
+          },
+          "repaint_mode": {
+            "default": "regional",
+            "enum": [
+              "regional",
+              "seq_inpaint"
+            ],
+            "title": "Repaint Mode",
+            "type": "string"
           },
           "sample_count": {
             "default": 1,
@@ -4278,6 +4487,32 @@
             "minimum": 0.0,
             "title": "Strength",
             "type": "number"
+          },
+          "upscale_end": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upscale End"
+          },
+          "upscale_strength": {
+            "anyOf": [
+              {
+                "maximum": 2.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upscale Strength"
           }
         },
         "title": "ComfySceneStructure",
@@ -4298,6 +4533,25 @@
             ],
             "default": "aoqistyle.safetensors",
             "title": "Lora"
+          },
+          "negative_lora": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Negative Lora"
+          },
+          "negative_strength": {
+            "default": 0.0,
+            "maximum": 4.0,
+            "minimum": -4.0,
+            "title": "Negative Strength",
+            "type": "number"
           },
           "strength": {
             "default": 1.0,
@@ -4728,6 +4982,25 @@
             "title": "Negative",
             "type": "string"
           },
+          "negative_lora": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Negative Lora"
+          },
+          "negative_strength": {
+            "default": 0.0,
+            "maximum": 4.0,
+            "minimum": -4.0,
+            "title": "Negative Strength",
+            "type": "number"
+          },
           "quality": {
             "default": "",
             "maxLength": 2000,
@@ -5019,6 +5292,15 @@
       "ComfyTrainingCreate": {
         "additionalProperties": false,
         "properties": {
+          "arch": {
+            "default": "sdxl",
+            "enum": [
+              "sdxl",
+              "anima"
+            ],
+            "title": "Arch",
+            "type": "string"
+          },
           "display_name": {
             "default": "",
             "maxLength": 80,
@@ -5333,6 +5615,15 @@
       },
       "ComfyTrainingView": {
         "properties": {
+          "arch": {
+            "default": "sdxl",
+            "enum": [
+              "sdxl",
+              "anima"
+            ],
+            "title": "Arch",
+            "type": "string"
+          },
           "artifacts": {
             "items": {
               "$ref": "#/components/schemas/ComfyTrainingArtifact"
@@ -15057,6 +15348,192 @@
         "summary": "Comfy Loras"
       }
     },
+    "/api/comfy/loras/upload": {
+      "post": {
+        "operationId": "comfy_lora_upload_api_comfy_loras_upload_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "maxLength": 165,
+              "minLength": 13,
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "arch",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "sdxl",
+                    "anima",
+                    "other"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Arch"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "default": "other",
+              "enum": [
+                "character",
+                "style",
+                "other"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "display_name",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 80,
+              "title": "Display Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "note",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 500,
+              "title": "Note",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyLoraView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Lora Upload"
+      }
+    },
     "/api/comfy/loras/{sha256}": {
       "delete": {
         "operationId": "comfy_lora_delete_api_comfy_loras__sha256__delete",
@@ -15266,6 +15743,121 @@
           }
         },
         "summary": "Comfy Lora Label"
+      }
+    },
+    "/api/comfy/loras/{sha256}/slice": {
+      "post": {
+        "operationId": "comfy_lora_slice_api_comfy_loras__sha256__slice_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "title": "Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComfyLoraSliceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyLoraView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Lora Slice"
       }
     },
     "/api/comfy/pose-presets": {
@@ -18138,6 +18730,142 @@
           }
         },
         "summary": "Comfy Server Check"
+      }
+    },
+    "/api/comfy/servers/{server_id}/check-scene": {
+      "post": {
+        "operationId": "comfy_server_check_scene_api_comfy_servers__server_id__check_scene_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Server Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComfySceneCompileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComfyRequirementResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "summary": "Comfy Server Check Scene"
       }
     },
     "/api/comfy/servers/{server_id}/comfyui/stop": {

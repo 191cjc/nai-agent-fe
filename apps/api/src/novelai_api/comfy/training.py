@@ -84,9 +84,13 @@ class ComfyTrainingItem(BaseModel):
         return value
 
 
+TrainingArch = Literal["sdxl", "anima"]
+
+
 class ComfyTrainingCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     server_id: str = Field(max_length=36)
+    arch: TrainingArch = "sdxl"
     kind: Literal["character", "style"]
     trigger: str
     output_name: str
@@ -146,6 +150,7 @@ class ComfyTrainingArtifact(BaseModel):
 class ComfyTrainingView(BaseModel):
     id: str
     server_id: str
+    arch: TrainingArch = "sdxl"
     kind: Literal["character", "style"]
     trigger: str
     output_name: str
@@ -275,8 +280,10 @@ class TrainingService:
     # Reads ---------------------------------------------------------------------
     @staticmethod
     def _view(row: sqlite3.Row) -> ComfyTrainingView:
+        arch = row["arch"] if "arch" in row.keys() and row["arch"] in ("sdxl", "anima") else "sdxl"
         return ComfyTrainingView(
-            id=row["id"], server_id=row["server_id"], kind=row["kind"], trigger=row["trigger"],
+            id=row["id"], server_id=row["server_id"], arch=arch, kind=row["kind"],
+            trigger=row["trigger"],
             output_name=row["output_name"], display_name=row["display_name"],
             params=ComfyTrainingParams.model_validate_json(row["params_json"]),
             image_count=row["image_count"], status=row["status"], step=row["step"],
@@ -360,12 +367,12 @@ class TrainingService:
                     raise ComfyFailure(409, "comfy_training_name_taken",
                                        "Another training uses this output name")
                 connection.execute(
-                    "INSERT INTO comfy_trainings (id, user_id, server_id, kind, trigger, "
+                    "INSERT INTO comfy_trainings (id, user_id, server_id, arch, kind, trigger, "
                     "output_name, display_name, params_json, image_count, status, created_at, "
                     "updated_at, training_set_id) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'preparing', ?, ?, ?)",
-                    (training_id, user_id, request.server_id, request.kind, request.trigger,
-                     request.output_name, request.display_name,
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'preparing', ?, ?, ?)",
+                    (training_id, user_id, request.server_id, request.arch, request.kind,
+                     request.trigger, request.output_name, request.display_name,
                      request.params.model_dump_json(), image_count, now, now,
                      request.training_set_id),
                 )
@@ -503,9 +510,11 @@ class TrainingService:
                 await self._provisioning.stop_comfyui(user_id, request.server_id)
             async with self._connector.session(target) as session:
                 probe = await run_probe(session, install_dir)
+                prep_script = (scripts.TRAIN_ANIMA_PREPARE if request.arch == "anima"
+                               else scripts.TRAIN_PREPARE)
                 prepared = await session.run(
                     ["bash", "-s", "--", probe.install_dir, training_id],
-                    stdin=scripts.TRAIN_PREPARE, timeout=120)
+                    stdin=prep_script, timeout=120)
                 if prepared.exit_status == 20:
                     raise _Failed("comfy_trainer_missing")
                 if prepared.exit_status == 21:
@@ -527,13 +536,29 @@ class TrainingService:
                     raise _Failed("comfy_training_upload_failed") from None
                 await asyncio.to_thread(shutil.rmtree, path.parent, True)
                 params = request.params
-                launched = await session.run(["bash", "-s", "--", work,
-                    _first(values, "trainer") or "", _first(values, "python") or "",
-                    _first(values, "checkpoint") or "", request.output_name, str(params.epochs),
-                    str(params.network_dim), str(params.network_alpha), f"{params.unet_lr:g}",
-                    f"{params.text_encoder_lr:g}", str(params.batch_size),
-                    str(params.resolution), str(params.save_every), str(params.repeats),
-                    str(params.seed)], stdin=scripts.TRAIN_LAUNCH, timeout=600)
+                if request.arch == "anima":
+                    launch_args = [
+                        "bash", "-s", "--", work,
+                        _first(values, "trainer") or "", _first(values, "python") or "",
+                        _first(values, "unet") or "", _first(values, "qwen3") or "",
+                        _first(values, "vae") or "", request.output_name, str(params.epochs),
+                        str(params.network_dim), str(params.network_alpha), f"{params.unet_lr:g}",
+                        str(params.batch_size), str(params.resolution), str(params.save_every),
+                        str(params.repeats), str(params.seed),
+                    ]
+                    launch_script = scripts.TRAIN_ANIMA_LAUNCH
+                else:
+                    launch_args = [
+                        "bash", "-s", "--", work,
+                        _first(values, "trainer") or "", _first(values, "python") or "",
+                        _first(values, "checkpoint") or "", request.output_name, str(params.epochs),
+                        str(params.network_dim), str(params.network_alpha), f"{params.unet_lr:g}",
+                        f"{params.text_encoder_lr:g}", str(params.batch_size),
+                        str(params.resolution), str(params.save_every), str(params.repeats),
+                        str(params.seed),
+                    ]
+                    launch_script = scripts.TRAIN_LAUNCH
+                launched = await session.run(launch_args, stdin=launch_script, timeout=600)
                 if launched.exit_status != 0:
                     raise _Failed("comfy_training_launch_failed")
             await asyncio.to_thread(self._update, training_id, status="training")
@@ -655,18 +680,20 @@ class TrainingService:
                 raise _Failed("comfy_training_download_failed") from None
             if local.stat().st_size != artifact.bytes:
                 raise _Failed("comfy_training_download_failed")
+            arch = (row["arch"] if "arch" in row.keys()
+                    and row["arch"] in ("sdxl", "anima") else "sdxl")
             try:
                 info = await asyncio.to_thread(self._loras.import_file, local,
-                                               artifact.file_name)
+                                               artifact.file_name, arch=arch)
             except LoraImportError:
                 raise _Failed("comfy_training_import_failed") from None
             name = row["display_name"] or row["output_name"]
             if artifact.epoch is not None:
                 name = f"{name} 第{artifact.epoch}轮"[:80]
             labels = ComfyLoraLabels(
-                display_name=name, kind=row["kind"],
+                display_name=name, kind=row["kind"], arch=arch,
                 note=f"训练 {time.strftime('%Y-%m-%d', time.localtime(row['created_at']))}"
-                     f" · 触发词 {row['trigger']} · {row['image_count']} 张")
+                     f" · {arch.upper()} · 触发词 {row['trigger']} · {row['image_count']} 张")
             await asyncio.to_thread(self._loras.label, info.sha256, labels)
             return info.sha256
         finally:
@@ -693,13 +720,40 @@ class TrainingService:
 
     def _create_preset(self, user_id: str, row: sqlite3.Row,
                        final: ComfyTrainingArtifact) -> str | None:
+        arch = row["arch"] if "arch" in row.keys() and row["arch"] in ("sdxl", "anima") else "sdxl"
+        if arch == "anima":
+            trigger_key = row["trigger"].strip().lower()
+            existing = next(
+                (item for item in self._characters.list(user_id)
+                 if item.trigger.strip().lower() == trigger_key),
+                None,
+            )
+            if existing is not None:
+                try:
+                    return self._characters.update(user_id, existing.id, ComfyCharacterPresetCreate(
+                        name=existing.name, lora_name=existing.lora_name,
+                        anima_lora_name=final.file_name,
+                        anima_negative_lora=existing.anima_negative_lora,
+                        trigger=existing.trigger, strength=existing.strength, anima_strength=1.0,
+                        anima_negative_strength=existing.anima_negative_strength,
+                        positive=existing.positive, negative=existing.negative,
+                    )).id
+                except ComfyFailure as exception:
+                    logger.warning("Training %s preset not updated: %s", row["id"], exception.code)
         base = (row["display_name"] or row["output_name"])[:190]
         for attempt in range(1, 20):
             name = base if attempt == 1 else f"{base} ({attempt})"
             try:
-                return self._characters.create(user_id, ComfyCharacterPresetCreate(
-                    name=name, lora_name=final.file_name, trigger=row["trigger"],
-                    strength=1.0)).id
+                payload = (
+                    ComfyCharacterPresetCreate(
+                        name=name, lora_name=None, anima_lora_name=final.file_name,
+                        trigger=row["trigger"], strength=0.7, anima_strength=1.0)
+                    if arch == "anima" else
+                    ComfyCharacterPresetCreate(
+                        name=name, lora_name=final.file_name, trigger=row["trigger"],
+                        strength=1.0)
+                )
+                return self._characters.create(user_id, payload).id
             except ComfyFailure as exception:
                 if exception.code != "comfy_character_name_taken":
                     logger.warning("Training %s preset not created: %s", row["id"],

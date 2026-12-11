@@ -124,22 +124,30 @@ def test_profile_validation_presets_and_url_resolution(database: Database) -> No
         login(client, database, "alice")
         presets = client.get("/api/comfy/profile-presets").json()["items"]
         assert [preset["key"] for preset in presets] == [
+            "anima-colab", "anima-mirror",
             "noobai-eps-1.1", "noobai-eps-vpred", "noobai-multi", "custom-image"]
-        custom = presets[3]["definition"]
+        by_key = {preset["key"]: preset["definition"] for preset in presets}
+        anima = by_key["anima-colab"]
+        assert [n["name"] for n in anima["custom_nodes"]] == [
+            "ComfyUI-Impact-Pack", "ComfyUI-Impact-Subpack", "ComfyUI-Anima-LLLite"]
+        assert {"diffusion_models", "text_encoders", "vae", "model_patches",
+                "ultralytics/bbox", "upscale_models"}.issubset(
+                    {m["folder"] for m in anima["models"]})
+        custom = by_key["custom-image"]
         assert [n["name"] for n in custom["custom_nodes"]] == [
             "ComfyUI-ppm", "ComfyUI-Impact-Pack", "ComfyUI-Impact-Subpack"]
         assert [(m["folder"], m["file_name"]) for m in custom["models"][-4:]] == [
             ("controlnet", "noob_sdxl_controlnet_canny.fp16.safetensors"),
             ("ultralytics/bbox", "face_yolov8m.pt"), ("ultralytics/bbox", "hand_yolov8s.pt"),
             ("upscale_models", "4x-AnimeSharp.safetensors")]
-        multi = presets[2]["definition"]
+        multi = by_key["noobai-multi"]
         assert [n["name"] for n in multi["custom_nodes"]] == ["ComfyUI-ppm"]
         assert {m["folder"] for m in multi["models"]} == {"checkpoints", "controlnet"}
-        eps = presets[0]["definition"]["models"][0]
+        eps = by_key["noobai-eps-1.1"]["models"][0]
         assert eps["file_name"] == "NoobAI-XL-v1.1.safetensors" and eps["size"] == 7105349958
 
         created = client.post("/api/comfy/profiles", headers=ORIGIN, json={
-            "name": "NoobAI", "definition": presets[0]["definition"]})
+            "name": "NoobAI", "definition": by_key["noobai-eps-1.1"]})
         assert created.status_code == 201
         profile = created.json()
         assert client.get("/api/comfy/profiles").json()["items"] == [profile]
@@ -171,8 +179,9 @@ def test_profile_validation_presets_and_url_resolution(database: Database) -> No
         login(client, database, "bob")
         assert client.get(f"/api/comfy/profiles/{profile['id']}").status_code == 404
 
+    noob_eps = next(p for p in PRESETS if p.key == "noobai-eps-1.1")
     definition = ComfyProfileDefinition(github_proxy="https://ghproxy.example/",
-                                   models=PRESETS[0].definition.models)
+                                        models=noob_eps.definition.models)
     assert definition.model_url(definition.models[0]) == (
         "https://hf-mirror.com/Laxhar/noobai-XL-1.1/resolve/main/NoobAI-XL-v1.1.safetensors")
     assert definition.github("https://github.com/a/b") == "https://ghproxy.example/https://github.com/a/b"
@@ -186,7 +195,8 @@ def test_full_provision_runs_steps_in_order_and_records_probe(
     with client_for(database, connector) as client:
         login(client, database, "alice")
         server_id = ready_server(client, database, connector, private_key)
-        definition = {**PRESETS[0].definition.model_dump(), "custom_nodes": [
+        noob_eps = next(p for p in PRESETS if p.key == "noobai-eps-1.1")
+        definition = {**noob_eps.definition.model_dump(), "custom_nodes": [
             {"name": "ComfyUI-Impact-Pack", "git_url": "https://github.com/ltdrdata/x",
              "ref": "main"}], "github_proxy": "https://ghproxy.example/"}
         profile = client.post("/api/comfy/profiles", headers=ORIGIN,
@@ -242,8 +252,9 @@ def test_failures_stop_concurrency_restart_and_isolation(
     with client_for(database, connector) as client:
         login(client, database, "alice")
         server_id = ready_server(client, database, connector, private_key)
+        noob_both = next(p for p in PRESETS if p.key == "noobai-eps-vpred")
         profile = client.post("/api/comfy/profiles", headers=ORIGIN, json={
-            "name": "p", "definition": PRESETS[1].definition.model_dump()}).json()
+            "name": "p", "definition": noob_both.definition.model_dump()}).json()
         url = f"/api/comfy/servers/{server_id}/provision"
         body = {"mode": "full", "profile_id": profile["id"]}
 
@@ -542,7 +553,7 @@ def test_lora_labels_patch_and_legacy_sidecar(
         assert response.json() == {
             "sha256": item.sha256, "file_name": item.file_name, "bytes": item.bytes,
             "created_at": item.created_at, "display_name": "合成角色", "kind": "character",
-            "note": "第 12 轮"}
+            "arch": "sdxl", "note": "第 12 轮"}
         assert client.get("/api/comfy/loras").json()["items"][0]["display_name"] == "合成角色"
         assert sidecar.stat().st_mode & 0o777 == 0o600
         assert not list(library.root.glob(".*.tmp"))
@@ -592,7 +603,8 @@ def test_provisioning_uploads_missing_library_loras_once(
             server_id = ready_server(client, database, connector, private_key)
             assert client.get("/api/comfy/loras").json()["items"] == [{
                 "sha256": item.sha256, "file_name": item.file_name, "bytes": item.bytes,
-                "created_at": item.created_at, "display_name": "", "kind": "other", "note": ""}]
+                "created_at": item.created_at, "display_name": "", "kind": "other",
+                "arch": "sdxl", "note": ""}]
             profile = client.post("/api/comfy/profiles", headers=ORIGIN, json={
                 "name": "p", "definition": {"library_loras": [item.sha256]}}).json()
             assert client.post("/api/comfy/profiles", headers=ORIGIN, json={

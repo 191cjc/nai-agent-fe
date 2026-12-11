@@ -41,6 +41,11 @@ MODEL_INPUTS = {
 # Loaders whose generic ``model_name`` input names a file in a fixed folder.
 NAMED_MODEL_LOADERS = {"UpscaleModelLoader": "upscale_models",
                        "UltralyticsDetectorProvider": "ultralytics"}
+LOADER_MODEL_INPUTS = {
+    ("UpscaleModelLoader", "model_name"): "upscale_models",
+    ("UltralyticsDetectorProvider", "model_name"): "ultralytics",
+    ("ModelPatchLoader", "name"): "model_patches",
+}
 _SAMPLERS = {
     "KSampler": {"seed": "seed", "steps": "steps", "cfg": "cfg", "sampler_name": "sampler",
                  "scheduler": "scheduler", "denoise": "denoise"},
@@ -373,9 +378,9 @@ def requirements(workflow: dict[str, Any]) -> tuple[list[str], list[tuple[str, s
     models = set()
     for node in workflow.values():
         for name, value in node["inputs"].items():
-            folder = MODEL_INPUTS.get(name)
-            if name == "model_name" and node["class_type"] in NAMED_MODEL_LOADERS:
-                folder = NAMED_MODEL_LOADERS[node["class_type"]]
+            folder = MODEL_INPUTS.get(name) or LOADER_MODEL_INPUTS.get(
+                (node["class_type"], name)
+            )
             if folder and isinstance(value, str):
                 models.add((folder, value))
     return classes, sorted(models)

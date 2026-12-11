@@ -62,7 +62,7 @@ export const TasksPage = observer(({ store }: { store: AppStore }) => {
       return <article key={item.id} className="task-card">
         <div className="task-row"><strong>LoRA 训练 · {item.display_name || item.output_name}</strong>
           <span className={`task-status ${active ? 'run' : item.status === 'succeeded' ? 'ok' : 'bad'}`}>{item.status === 'training' && item.epoch !== null ? `第 ${item.epoch}/${item.params.epochs} 轮` : TRAINING_TEXT[item.status] ?? item.status}</span></div>
-        <p className="subtle">{item.kind === 'character' ? '角色' : '画风'} · {item.image_count} 张图 · {ago(item.created_at)}{active ? ' · 可关闭页面' : ''}</p>
+        <p className="subtle">{item.arch === 'anima' ? 'Anima' : 'SDXL'} · {item.kind === 'character' ? '角色' : '画风'} · {item.image_count} 张图 · {ago(item.created_at)}{active ? ' · 可关闭页面' : ''}</p>
         {active && item.total_steps ? <Progress value={pct(item.step ?? 0, item.total_steps)} /> : null}
       </article>
     })}

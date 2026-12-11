@@ -72,8 +72,7 @@ export function StylePresetBar<Settings extends StyleSettings>({ client, target,
       <button className="text-action" type="button" disabled={busy || !selected} onClick={() => void overwrite()}>覆盖所选</button>
       <button className="text-action danger" type="button" disabled={busy || !selected} onClick={() => void remove()}>删除</button>
     </div>
-    <p className="prompt-hint">{target === 'novelai' ? '保存画风、负面提示词、步数、CFG、采样器和质量标签开关。' : '保存画风 LoRA、强度、触发词、质量词、负向词和采样设置。'}
-      预设按模型分开{others > 0 ? `，其他模型还有 ${others} 个` : ''}。</p>
+    {others > 0 && <p className="prompt-hint">按模型分组：当前 {mine.length} 个（其他模型 {others} 个）</p>}
     {message && <p className="prompt-hint" role="status">{message}</p>}
     {error && <p className="alert" role="alert">{error}</p>}
   </div>
