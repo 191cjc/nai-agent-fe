@@ -104,7 +104,9 @@ workflow revisions add `origin: 'workflow'` and use retained generation bytes.
   `inlineData` plus the same `gpt_prompt` text; key/avoid traits apply, no
   `gpt_quality`. Gemini always answers JPEG; the adapter re-encodes to PNG.
   The request snapshot records model, prompt, aspect ratio, image size, n and
-  image digests only — never bytes or the relay token. Mapping: 401/403 →
+  image digests only — never bytes or the relay token. Connect errors and connect
+  timeouts (20 s handshake cap) map to unpaid `provider_unavailable`; HTTP 200
+  blocked/empty image responses log safe `blockReason`/`finishReason` enums only. Mapping: 401/403 →
   `provider_auth_error`; 429 with `limit: 0` (no billing) →
   `insufficient_balance`, other 429 → `provider_rate_limited`; 400 with
   safety/policy wording, `promptFeedback.blockReason` or an image-safety

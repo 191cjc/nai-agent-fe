@@ -680,6 +680,7 @@ export function errorText(error: unknown): string {
       gpt_image_unavailable: 'GPT 生图未配置（服务器缺少 NAI_GPT_IMAGE_API_KEY）。',
       gemini_image_unavailable: 'Gemini 图像服务未配置或不可用（服务器缺少 NAI_GEMINI_RELAY_URL / NAI_GEMINI_RELAY_TOKEN）。',
       content_policy: '被图像服务内容审核拒绝，本条已跳过。',
+      invalid_result: '图像服务未返回有效图片，请稍后重试。',
       not_ready: '服务暂不可用，请稍后重试。',
     }
     const detail = messages[error.code] ?? error.message

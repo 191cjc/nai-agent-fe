@@ -98,6 +98,36 @@ export function parseParallelismInput(text: string, max: number | null): { value
   return { value, error: '' }
 }
 
+/** Human-readable workflow failure reason including the exact backend error code. */
+export function workflowErrorText(code: string, kind: 'preparation' | 'advice'): string {
+  const shared: Record<string, string> = {
+    content_policy: '被图像服务内容审核拒绝（content_policy）。可调整参考图或说明，或切换另一生图服务后重试。',
+    provider_unavailable: '连接图像服务失败或建连超时（provider_unavailable），本次未扣费，请稍后重新生成。',
+    provider_rate_limited: '图像服务触发限流（provider_rate_limited），请稍等片刻后重新生成。',
+    insufficient_balance: '图像服务余额或配额不足（insufficient_balance），请检查账户额度或联系管理员。',
+    provider_auth_error: '图像服务认证失败（provider_auth_error），请联系管理员。',
+    invalid_request: '图像服务拒绝了本次请求参数（invalid_request），请检查尺寸、参考图或说明后重试。',
+    invalid_result: '图像服务未返回有效图片（invalid_result），可能是模型未出图或响应异常，可重新生成。',
+    gpt_image_unavailable: 'GPT 生图服务未配置（gpt_image_unavailable）。',
+    gemini_image_unavailable: 'Gemini 生图服务未配置或不可用（gemini_image_unavailable）。',
+    reference_unavailable: '所依赖的参考图或正面视图不可用（reference_unavailable），请检查参考图后重试。',
+    advice_timeout: '特征建议请求超时（advice_timeout），请手动重试。',
+    advice_busy: '建议服务繁忙（advice_busy），请稍后重试。',
+    advice_unavailable: '建议服务暂不可用（advice_unavailable），请检查服务后重试。',
+    advice_image_unsupported: '当前 AI 模型不支持读取图片（advice_image_unsupported），请更换支持图片的模型。',
+    advice_failed: '特征建议生成失败（advice_failed），请手动重试。',
+  }
+  if (code === 'outcome_unknown') {
+    return kind === 'advice'
+      ? '上次建议结果未知（outcome_unknown），可能响应超时或上游异常；可手动发起新的建议。'
+      : '上次执行结果未知（outcome_unknown），可能响应超时或上游异常；需要手动重新生成才会重试。'
+  }
+  if (shared[code]) return shared[code]
+  return kind === 'advice'
+    ? `建议未成功（${code}），请检查服务后手动重试。`
+    : `本次未生成成功（${code}），可重新生成。`
+}
+
 export function externalImageParameters(mode: ExternalImageMode, options: {
   model?: string | null; style: string; width: number; height: number; samples: number
 }): GenerationRequest {

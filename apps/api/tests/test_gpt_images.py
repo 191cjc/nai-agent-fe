@@ -195,10 +195,17 @@ def test_transport_failures_distinguish_unsent_from_uncertain() -> None:
     def refuse(_request):
         raise httpx.ConnectError("refused")
 
+    def connect_timeout(_request):
+        raise httpx.ConnectTimeout("handshake-slow")
+
     def hang(_request):
         raise httpx.ReadTimeout("slow")
 
-    for handler, code in ((refuse, "provider_unavailable"), (hang, "outcome_unknown")):
+    for handler, code in (
+        (refuse, "provider_unavailable"),
+        (connect_timeout, "provider_unavailable"),
+        (hang, "outcome_unknown"),
+    ):
         provider = GptImageProvider("https://relay.example/v1", "k", "m",
                                     transport=httpx.MockTransport(handler))
         with pytest.raises(ProviderFailure) as failure:

@@ -13,7 +13,7 @@ import { DEFAULT_NOVELAI_NEGATIVE_PROMPT } from './generation-defaults'
 import { defaultCharacterStyles, characterStylePresets } from './style-presets'
 import { characterCategories, type CharacterMode } from './character-prompts'
 import { datasetItems, GPT_SIZES, NAI_SHAPE_SIZES, MAX_STYLE_POOL, MAX_TRAITS_LENGTH, type DatasetEntry } from './dataset-run'
-import { EXTERNAL_IMAGE, GEMINI_SIZES, MAX_EXTERNAL_CONCURRENCY, isExternalImageMode, laneConcurrencyMax, sizeForShape, supportedSize, type ExternalImageMode } from './image-providers'
+import { EXTERNAL_IMAGE, GEMINI_SIZES, MAX_EXTERNAL_CONCURRENCY, isExternalImageMode, laneConcurrencyMax, sizeForShape, supportedSize, workflowErrorText, type ExternalImageMode } from './image-providers'
 import { appendTag, presetPrompts, MAX_AVOID_TRAITS_LENGTH, MAX_KEY_TRAITS_LENGTH } from './character-key-traits'
 import type { ComfyLora } from './comfy-api'
 import { VIEW_LABELS, workflowActive, type SimilarWorkflow, type WorkflowAdvice, type WorkflowDraft, type WorkflowProviderConfig, type WorkflowView } from './character-workflow-types'
@@ -364,6 +364,9 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
     <ImportReferencePicker app={app} view={view} />
     </>}
     {active && <p className="subtle" role="status">此视图正在排队或执行，可继续编辑其他步骤。</p>}
+    {selected && revisions[0]?.status === 'failed' && revisions[0].error_code && (
+      <p className="alert" role="alert">最近一次生成失败（{time(revisions[0].created_at)}）：{workflowErrorText(revisions[0].error_code, 'preparation')}</p>
+    )}
     <details className="workflow-versions" open={!selected}><summary>版本记录（{revisions.length}）</summary>
       {!revisions.length && <p className="subtle">生成或导入的结果会保存在这里，请手动确认一个版本。</p>}
       {revisions.map(item => <article key={item.id} className={selected === item.id ? 'workflow-revision selected' : 'workflow-revision'}>
@@ -371,7 +374,7 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
         <div><span className="subtle">{time(item.created_at)} · {STATUS[item.status]}{item.parent_revision_id ? ' · 派生' : ''}</span>
           {item.instruction && <p>{item.instruction}</p>}
           {item.status === 'succeeded' && store.viewIssue(view, item) && <p className="prompt-hint">{store.viewIssue(view, item)}</p>}
-          {item.error_code && <p className="alert">{item.error_code === 'outcome_unknown' ? '上次执行结果未知；需要新的明确操作才会重试。' : '本次未生成成功，可明确重新生成。'}</p>}
+          {item.error_code && <p className="alert" role="alert">{workflowErrorText(item.error_code, 'preparation')}</p>}
           {item.status === 'succeeded' && <div className="workflow-rev-actions">
             {!historical && <button type="button" className="text-action" disabled={store.acting || selected === item.id || Boolean(store.viewIssue(view, item))}
               onClick={() => store.update(current => ({ ...current, selected_views: { ...current.selected_views, [view]: item.id } }))}>
@@ -468,7 +471,7 @@ const AdviceResult = observer(({ app, item }: { app: AppStore; item: WorkflowAdv
   }
   return <article className="workflow-advice-result">
     <p className="subtle">{time(item.created_at)} · {STATUS[item.status]}{!current ? ' · 来自先前的视图选择' : ''}</p>
-    {item.error_code && <p className="alert">{item.error_code === 'outcome_unknown' ? '上次建议结果未知，可手动发起新的建议。' : '建议未成功，请检查服务后手动重试。'}</p>}
+    {item.error_code && <p className="alert" role="alert">{workflowErrorText(item.error_code, 'advice')}</p>}
     {item.result && <>
       <label className="field"><span>英文建议（可修改）</span><textarea rows={3} maxLength={MAX_TRAITS_LENGTH} value={text} spellCheck={false} onChange={event => setText(event.target.value)} /></label>
       {!edited && item.result.translations.length > 0 && <div className="trait-translations"><strong>中文逐项对照</strong><dl>{item.result.translations.map((entry, index) => <div key={index}><dt>{entry.tag}</dt><dd>{entry.translation}</dd></div>)}</dl></div>}

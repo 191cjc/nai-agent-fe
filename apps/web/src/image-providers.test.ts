@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { EXTERNAL_IMAGE, GEMINI_SIZES, GPT_SIZES, externalImageParameters, isExternalImageMode, laneConcurrencyMax, parallelismLabel, parseParallelismInput, sizeForShape, supportedSize } from './image-providers.ts'
+import { EXTERNAL_IMAGE, GEMINI_SIZES, GPT_SIZES, externalImageParameters, isExternalImageMode, laneConcurrencyMax, parallelismLabel, parseParallelismInput, sizeForShape, supportedSize, workflowErrorText } from './image-providers.ts'
 import { characterCategories, characterPrompts } from './character-prompts.ts'
 import { characterStylePresets, defaultCharacterStyles } from './style-presets.ts'
 
@@ -122,4 +122,17 @@ test('lane concurrency helpers read per-lane server limits and validate inputs a
   assert.deepEqual(parseParallelismInput('17', null), { value: null, error: '请输入 1–16 的整数。' })
   assert.deepEqual(parseParallelismInput('2', 1), { value: null, error: '当前服务器上限为 1 条。' })
   assert.deepEqual(parseParallelismInput('1e1', 15), { value: null, error: '请输入 1–15 的整数。' })
+})
+
+test('workflowErrorText explains concrete provider failure codes and falls back with raw code', () => {
+  assert.match(workflowErrorText('content_policy', 'preparation'), /内容审核.*content_policy/)
+  assert.match(workflowErrorText('provider_unavailable', 'preparation'), /provider_unavailable.*未扣费/)
+  assert.match(workflowErrorText('provider_rate_limited', 'preparation'), /限流.*provider_rate_limited/)
+  assert.match(workflowErrorText('insufficient_balance', 'preparation'), /余额或配额不足.*insufficient_balance/)
+  assert.match(workflowErrorText('invalid_result', 'preparation'), /未返回有效图片.*invalid_result/)
+  assert.match(workflowErrorText('outcome_unknown', 'preparation'), /结果未知.*outcome_unknown/)
+  assert.match(workflowErrorText('outcome_unknown', 'advice'), /建议结果未知.*outcome_unknown/)
+  assert.match(workflowErrorText('advice_timeout', 'advice'), /超时.*advice_timeout/)
+  assert.equal(workflowErrorText('custom_err', 'preparation'), '本次未生成成功（custom_err），可重新生成。')
+  assert.equal(workflowErrorText('custom_err', 'advice'), '建议未成功（custom_err），请检查服务后手动重试。')
 })

@@ -211,10 +211,17 @@ def test_transport_failures_distinguish_unsent_from_uncertain() -> None:
     def refuse(request):
         raise httpx.ConnectError("refused", request=request)
 
+    def connect_timeout(request):
+        raise httpx.ConnectTimeout("handshake-slow", request=request)
+
     def stall(request):
         raise httpx.ReadTimeout("slow", request=request)
 
-    for handler, code in ((refuse, "provider_unavailable"), (stall, "outcome_unknown")):
+    for handler, code in (
+        (refuse, "provider_unavailable"),
+        (connect_timeout, "provider_unavailable"),
+        (stall, "outcome_unknown"),
+    ):
         with pytest.raises(ProviderFailure) as raised:
             provider(httpx.MockTransport(handler)).generate_with_request(
                 gemini_group(), lambda _a: None, references=[real_png()],
@@ -866,3 +873,24 @@ def test_preparation_prompts_use_arms_down_profiles_and_front_back_a_pose() -> N
             if view == "back":
                 assert "LEFT half of the back view" in g_text
                 assert "LEFT half of the back view" in gpt_text
+
+
+def test_gemini_policy_and_empty_responses_log_safe_enum_reasons(caplog) -> None:
+    caplog.set_level("WARNING", logger="novelai_api.gemini_images")
+    for payload, expected_code, expected_log in (
+        ({"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}}, "content_policy",
+         "blockReason=PROHIBITED_CONTENT"),
+        ({"candidates": [{"finishReason": "IMAGE_SAFETY", "content": {"parts": []}}]},
+         "content_policy", "finishReason=IMAGE_SAFETY"),
+        ({"candidates": [{"finishReason": "NO_IMAGE", "content": {"parts": [{"text": "secret"}]}}]},
+         "invalid_result", "finishReason=NO_IMAGE"),
+    ):
+        caplog.clear()
+        transport = httpx.MockTransport(lambda _r, body=payload: httpx.Response(200, json=body))
+        with pytest.raises(ProviderFailure) as raised:
+            provider(transport).generate_with_request(
+                gemini_group(), lambda _a: None, references=[real_png()],
+            )
+        assert raised.value.code == expected_code
+        assert expected_log in caplog.text
+        assert "secret" not in caplog.text

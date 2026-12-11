@@ -30,6 +30,7 @@ from .prompt_weights import strip_prompt_weights
 logger = logging.getLogger(__name__)
 
 MAX_RESPONSE_BYTES = 96 * 1024 * 1024
+CONNECT_TIMEOUT = 20.0
 POLICY_WORDS = re.compile(r"safety|moderation|content[ _-]?policy|policy", re.IGNORECASE)
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -293,7 +294,8 @@ class GptImageProvider:
         deadline = time.monotonic() + self.timeout
         try:
             with httpx.Client(
-                transport=self.transport, timeout=httpx.Timeout(self.timeout, connect=10.0),
+                transport=self.transport,
+                timeout=httpx.Timeout(self.timeout, connect=CONNECT_TIMEOUT),
                 follow_redirects=False,
             ) as client, client.stream(
                 "POST", self.url, data=fields, files=files,
@@ -305,8 +307,9 @@ class GptImageProvider:
                 )
                 status = response.status_code
             check_deadline(deadline, time.monotonic)
-        except httpx.ConnectError as exception:
-            # Nothing reached the relay: a definite, unpaid failure.
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exception:
+            # Nothing reached the relay (TCP/TLS connect failed or timed out): unpaid failure.
+            logger.warning("GPT image connect failed (%s)", type(exception).__name__)
             raise ProviderFailure("provider_unavailable") from exception
         except (
             httpx.TimeoutException, httpx.RequestError, ResponseDeadlineExceeded,

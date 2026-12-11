@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 # The image part carries a large thoughtSignature (~1.4 MB response for a 250 KB JPEG).
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+CONNECT_TIMEOUT = 20.0
 MAX_SIDE = 4096
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 JPEG_SIGNATURE = b"\xff\xd8\xff"
@@ -51,6 +52,11 @@ POLICY_REASONS = frozenset({
 })
 # All supported canvases are Gemini's 1K sizes (GEMINI_IMAGE_SIZES).
 IMAGE_SIZE = "1K"
+
+
+def _safe_enum(value: Any) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "", str(value))[:64] if value is not None else ""
+    return cleaned or "none"
 
 
 def _png(data: bytes) -> bytes:
@@ -408,7 +414,8 @@ class GeminiImageProvider:
         deadline = time.monotonic() + self.timeout
         try:
             with httpx.Client(
-                transport=self.transport, timeout=httpx.Timeout(self.timeout, connect=10.0),
+                transport=self.transport,
+                timeout=httpx.Timeout(self.timeout, connect=CONNECT_TIMEOUT),
                 follow_redirects=False,
             ) as client, client.stream(
                 "POST", self.url, content=body,
@@ -423,8 +430,9 @@ class GeminiImageProvider:
                 )
                 status = response.status_code
             check_deadline(deadline, time.monotonic)
-        except httpx.ConnectError as exception:
-            # Nothing reached the relay: a definite, unpaid failure.
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exception:
+            # Nothing reached the relay (TCP/TLS connect failed or timed out): unpaid failure.
+            logger.warning("Gemini image connect failed (%s)", type(exception).__name__)
             raise ProviderFailure("provider_unavailable") from exception
         except (
             httpx.TimeoutException, httpx.RequestError, ResponseDeadlineExceeded,
@@ -447,9 +455,14 @@ class GeminiImageProvider:
             raise ProviderFailure("invalid_result")
         feedback = payload.get("promptFeedback")
         if isinstance(feedback, dict) and feedback.get("blockReason"):
+            logger.warning(
+                "Gemini image response blocked (blockReason=%s)",
+                _safe_enum(feedback.get("blockReason")),
+            )
             raise ProviderFailure("content_policy")
         candidates = payload.get("candidates")
         if not isinstance(candidates, list) or not candidates:
+            logger.warning("Gemini image response had no candidates")
             raise ProviderFailure("invalid_result")
         candidate = candidates[0]
         if not isinstance(candidate, dict):
@@ -467,7 +480,12 @@ class GeminiImageProvider:
                 return base64.b64decode(encoded, validate=True)
             except (ValueError, binascii.Error) as exception:
                 raise ProviderFailure("invalid_result") from exception
-        if candidate.get("finishReason") in POLICY_REASONS:
+        finish_reason = candidate.get("finishReason")
+        logger.warning(
+            "Gemini image response had no image (finishReason=%s)",
+            _safe_enum(finish_reason),
+        )
+        if finish_reason in POLICY_REASONS:
             raise ProviderFailure("content_policy")
         raise ProviderFailure("invalid_result")
 
