@@ -311,7 +311,8 @@ def test_four_view_multipart_preserves_six_attachment_order_and_structure(view, 
         assert f"anatomical {side} side".encode() in body and facing.encode() in body
         for clause in ("Never mirror, swap sides, duplicate or relocate", "Respect occlusion",
                        "front-facing ornament", "front/back hem lengths", "side-only panels",
-                       "arms point into and out of the image plane", "Attached image 5",
+                       "near-side arm hangs straight and relaxed naturally down",
+                       "Never use a T-pose or A-pose in side view", "Attached image 5",
                        "last attached image", NOTES):
             assert clause.encode() in body
         return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(png()).decode()}]})

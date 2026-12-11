@@ -793,6 +793,13 @@ def test_gemini_preparation_interleaves_labels_prioritizes_instructions_and_thin
     assert "Confirmed FRONT view anchor" in parts[3]["text"] and "inlineData" in parts[4]
     assert "BASE VERSION TO REVISE" in parts[5]["text"] and "inlineData" in parts[6]
     # Final part repeats user instruction & design notes for recency focus.
+    assert "LEFT SIDE PROFILE facing image-left" in parts[0]["text"]
+    assert "near arm hanging straight down at the side" in parts[0]["text"]
+    assert "RIGHT half of this front view = NEAR side facing camera" in parts[3]["text"]
+    assert "SIDE PROFILE ARMS & HANDS (CRITICAL)" in parts[7]["text"]
+    assert "NEVER draw a T-pose or A-pose in side view" in parts[7]["text"]
+    assert "NEVER draw floating, detached or extra hands" in parts[7]["text"]
+    assert "standing T-pose" not in parts[0]["text"] and "standing T-pose" not in parts[7]["text"]
     assert "FINAL MANDATORY CHECK" in parts[7]["text"]
     assert "Remove the cape completely and shorten the boots." in parts[7]["text"]
     assert "Gold brooch on anatomical left lapel; no sword." in parts[7]["text"]
@@ -814,3 +821,48 @@ def test_gemini_preparation_interleaves_labels_prioritizes_instructions_and_thin
     assert "thinkingConfig" not in pro_body["generationConfig"]
     assert pro_body["generationConfig"]["responseModalities"] == ["IMAGE"]
     assert "thinking_level" not in pro_recorded[0]
+
+
+def test_preparation_prompts_use_arms_down_profiles_and_front_back_a_pose() -> None:
+    from novelai_api.gemini_images import gemini_preparation_parts
+    from novelai_api.gpt_images import preparation_prompt
+
+    src, front_id = str(uuid4()), str(uuid4())
+    for view in ("front", "left", "right", "back"):
+        prep = {
+            "workflow_id": str(uuid4()),
+            "revision_id": str(uuid4()),
+            "view": view,
+            "provider": "gemini",
+            "source_references": [{"id": src, "sha256": "1" * 64}],
+            **(
+                {"front_reference": {"id": front_id, "sha256": "2" * 64, "origin": "workflow"}}
+                if view != "front" else {}
+            ),
+        }
+        req = GenerationRequest.model_validate({
+            **GEMINI_INPUT, "positive_prompt": "Character reference preparation",
+            "style_prompt": "", "preparation": prep,
+        })
+        refs = [real_png()] if view == "front" else [real_png(), real_png()]
+        parts, g_text = gemini_preparation_parts(req, refs)
+        gpt_text = preparation_prompt(req)
+        assert "standing T-pose" not in g_text and "standing T-pose" not in gpt_text
+        assert "horizontally at shoulder height" not in g_text
+        assert "horizontally at shoulder height" not in gpt_text
+        if view in ("left", "right"):
+            expected_dir = "image-left" if view == "left" else "image-right"
+            expected_front_half = "RIGHT half" if view == "left" else "LEFT half"
+            assert expected_dir in parts[0]["text"] and expected_dir in gpt_text
+            assert expected_front_half in g_text and expected_front_half in gpt_text
+            assert "hangs straight and relaxed naturally down" in g_text
+            assert "hangs straight and relaxed naturally down" in gpt_text
+            assert "floating, detached or extra hands" in g_text
+            assert "floating, detached or extra hands" in gpt_text
+            assert "FINAL MANDATORY CHECK" in parts[-1]["text"]
+        else:
+            assert "standing A-pose" in parts[0]["text"] and "standing A-pose" in gpt_text
+            assert "30 to 45 degrees" in g_text and "30 to 45 degrees" in gpt_text
+            if view == "back":
+                assert "LEFT half of the back view" in g_text
+                assert "LEFT half of the back view" in gpt_text

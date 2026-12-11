@@ -76,24 +76,60 @@ def _png(data: bytes) -> bytes:
 
 
 
-_GEMINI_VIEW_DIRECTIONS = {
+_SIDE_VIEWS = frozenset({"left", "right", "side"})
+
+_GEMINI_VIEW_TASK_SUMMARY = {
     "front": (
-        "Strict front view: head, torso, pelvis and feet face directly toward the camera."
+        "strict orthographic FRONT view facing directly toward the camera, in a neutral "
+        "standing A-pose"
     ),
     "left": (
-        "Strict 90-degree left profile showing the character's anatomical LEFT side, "
-        "face pointing image-left, head aligned with the torso."
+        "strict 90-degree orthographic LEFT SIDE PROFILE facing image-left (←), showing the "
+        "character's anatomical LEFT side, with the near arm hanging straight down at the side"
     ),
     "right": (
-        "Strict 90-degree right profile showing the character's anatomical RIGHT side, "
-        "face pointing image-right, head aligned with the torso."
+        "strict 90-degree orthographic RIGHT SIDE PROFILE facing image-right (→), showing the "
+        "character's anatomical RIGHT side, with the near arm hanging straight down at the side"
     ),
     "side": (
-        "Strict 90-degree side profile facing image-left, head aligned with the torso."
+        "strict 90-degree orthographic SIDE PROFILE facing image-left (←), showing the "
+        "character's anatomical LEFT side, with the near arm hanging straight down at the side"
     ),
     "back": (
-        "Strict 180-degree back view: head and body face directly away from the camera, "
-        "no looking over the shoulder."
+        "strict 180-degree orthographic BACK view facing directly away from the camera, in a "
+        "neutral standing A-pose"
+    ),
+}
+
+_GEMINI_VIEW_DIRECTIONS = {
+    "front": (
+        "Strict front view: head, torso, pelvis, legs and feet face directly toward the camera."
+    ),
+    "left": (
+        "Strict 90-degree left side profile facing image-left (nose, gaze, chest, hips, knees "
+        "and toes all point straight toward the left edge of the image). Show the character's "
+        "anatomical LEFT side facing the camera: features on the RIGHT half of the confirmed "
+        "front view appear on the NEAR side facing the camera; features on the left half of "
+        "the front view are on the far side and naturally occluded."
+    ),
+    "right": (
+        "Strict 90-degree right side profile facing image-right (nose, gaze, chest, hips, knees "
+        "and toes all point straight toward the right edge of the image). Show the character's "
+        "anatomical RIGHT side facing the camera: features on the LEFT half of the confirmed "
+        "front view appear on the NEAR side facing the camera; features on the right half of "
+        "the front view are on the far side and naturally occluded."
+    ),
+    "side": (
+        "Strict 90-degree side profile facing image-left (nose, gaze, chest, hips, knees and "
+        "toes all point straight toward the left edge of the image), showing the character's "
+        "anatomical LEFT side facing the camera."
+    ),
+    "back": (
+        "Strict 180-degree back view: head, torso, pelvis, legs and feet face directly away "
+        "from the camera, with no head turn or looking over the shoulder. Keep anatomical "
+        "sides consistent: details on the right half of the front view (anatomical left) "
+        "appear on the LEFT half of the back view, and details on the left half of the front "
+        "view (anatomical right) appear on the RIGHT half of the back view."
     ),
 }
 
@@ -124,22 +160,27 @@ def gemini_preparation_parts(
     source_count = len(purpose.source_references)
     has_front = purpose.front_reference is not None
     has_base = purpose.base_reference is not None
+    is_side = purpose.view in _SIDE_VIEWS
+    task_view = _GEMINI_VIEW_TASK_SUMMARY[purpose.view]
+    pose_brief = (
+        "strict 90-degree side profile with arms hanging straight down at the sides"
+        if is_side else "standing A-pose"
+    )
 
     lead_lines = [
         (
             f"TASK: Edit the BASE VERSION image below into one clean, flat-color, completely "
-            f"unshaded anime character design sheet showing a full-body orthographic "
-            f"{purpose.view} view in a standing T-pose on a solid pure-white background. "
-            "Replace any shading, shadows, gradients or painterly rendering with crisp uniform "
-            "lineart and pure flat local base colors."
+            f"unshaded anime character design sheet showing a full-body {task_view}, on a "
+            "solid pure-white background. Replace any shading, shadows, gradients or painterly "
+            "rendering with crisp uniform lineart and pure flat local base colors."
             if has_base
             else (
                 f"TASK: Create one brand-new, clean, flat-color, completely unshaded anime "
-                f"character design sheet showing a full-body orthographic {purpose.view} view "
-                "in a standing T-pose on a solid pure-white background. Take only the "
-                "character's design, proportions and true local base colors from the "
-                "references; completely discard the references' art/rendering style, brushwork, "
-                "shading, shadows, lighting, pose, camera angle, expression and background."
+                f"character design sheet showing a full-body {task_view}, on a solid pure-white "
+                "background. Take only the character's design, proportions and true local base "
+                "colors from the references; completely discard the references' art/rendering "
+                "style, brushwork, shading, shadows, lighting, pose, camera angle, expression "
+                "and background."
             )
         ),
     ]
@@ -173,10 +214,27 @@ def gemini_preparation_parts(
         index += 1
 
     if has_front:
-        label = (
-            "Confirmed FRONT view anchor (keep identical proportions, anatomical left/right "
-            f"attachment sides and garment construction; rotate to {purpose.view} view):"
-        )
+        if is_side:
+            facing = "image-right (→)" if purpose.view == "right" else "image-left (←)"
+            side_map = (
+                "LEFT half of this front view = NEAR side facing camera"
+                if purpose.view == "right"
+                else "RIGHT half of this front view = NEAR side facing camera"
+            )
+            label = (
+                "Confirmed FRONT view anchor (use ONLY for character proportions, outfit/hair "
+                f"design and anatomical left/right attachment layout — {side_map}; rotate the "
+                "ENTIRE head, torso, hips, legs and feet 90 degrees into a strict side profile "
+                f"facing {facing} with the near arm hanging straight down at the side; do NOT "
+                "copy the front view's open A-pose arms, floating hands or front-facing legs):"
+            )
+        else:
+            label = (
+                "Confirmed FRONT view anchor (keep identical proportions, anatomical left/right "
+                f"attachment sides and garment construction; rotate to {purpose.view} view in a "
+                "standing A-pose, placing details from the right half of this front view on the "
+                "LEFT half of the back view):"
+            )
         parts.append({"text": label})
         parts.append(_image_part(references[index]))
         text_log.append(label)
@@ -185,7 +243,7 @@ def gemini_preparation_parts(
     if has_base:
         label = (
             "BASE VERSION TO REVISE (apply the HIGHEST PRIORITY USER REVISION INSTRUCTION "
-            "above directly to this image while ensuring the exact view, standing T-pose, "
+            f"above directly to this image while ensuring the exact view, {pose_brief}, "
             "crisp uniform lineart and flat completely unshaded coloring on pure white):"
         )
         parts.append({"text": label})
@@ -195,33 +253,63 @@ def gemini_preparation_parts(
 
     tail_lines = [
         f"VIEW ANGLE: {_GEMINI_VIEW_DIRECTIONS[purpose.view]}",
-        "POSE & FRAMING: Neutral standing T-pose — head and torso upright, both arms "
-        "straight and extended horizontally at shoulder height, straight legs, planted "
-        "feet, neutral expression, eye-level orthographic camera, centered full body with "
-        "entire head, hands and feet inside clear margins. Single character, single view "
-        "only, no turnaround grid, text or watermark.",
+        (
+            "POSE & FRAMING: Neutral upright standing 90-degree side profile — head, neck, "
+            "torso, pelvis, straight legs and planted feet all aligned strictly sideways "
+            "(zero chest/hip twist, zero front-facing legs; feet standing together in pure "
+            "profile pointing in the facing direction). Neutral expression, eye-level "
+            "orthographic camera, centered full body with entire head, hands and feet inside "
+            "clear margins. Single character, single view only, no turnaround grid, text or "
+            "watermark."
+            if is_side else
+            "POSE & FRAMING: Neutral standing A-pose — head and torso upright, both arms "
+            "straight and angled downward away from the torso at roughly 30 to 45 degrees "
+            "(arms and relaxed open empty hands clearly separated from hips and thighs, palms "
+            "facing inward, straight relaxed fingers), straight legs, planted feet, neutral "
+            "expression, eye-level orthographic camera, centered full body with entire head, "
+            "hands and feet inside clear margins. Single character, single view only, no "
+            "turnaround grid, text or watermark."
+        ),
+    ]
+    if is_side:
+        tail_lines.append(
+            "SIDE PROFILE ARMS & HANDS (CRITICAL): The near-side arm hangs straight and "
+            "relaxed naturally down along the side of the body, with the empty relaxed hand "
+            "resting beside the outer thigh (palm facing inward toward the leg, fingers "
+            "pointing straight down). The far-side arm hangs straight down behind the torso "
+            "and is naturally occluded. NEVER draw a T-pose or A-pose in side view; NEVER "
+            "raise or extend either arm forward in front of the chest, backward behind the "
+            "back, or horizontally outward; NEVER draw floating, detached or extra hands or "
+            "cuffs anywhere in the frame."
+        )
+    tail_lines.extend([
         "ANATOMY & GARMENTS: Left and right always mean the character's anatomical left "
         "and right. Keep asymmetric features on their true anatomical side with natural "
         "occlusion; preserve consistent front/back garment hems, openings and layers. "
-        "Keep worn accessories and keep hands empty in T-pose unless the user instruction "
-        "explicitly specifies otherwise.",
+        "Keep worn accessories and keep hands empty unless the user instruction explicitly "
+        "specifies otherwise.",
         "STYLE, LIGHTING & BACKGROUND: Clean anime production character-sheet style with "
         "crisp uniform thin lineart and pure flat local base colors (albedo-style flat fill, "
         "completely unshaded). Zero shadows, zero shading, zero directional highlights, zero "
         "ambient occlusion, and zero floor shadow — clean shadow-free skin, hair, clothing "
         "and a solid pure-white background.",
-    ]
-    if purpose.view in ("left", "right", "side"):
-        tail_lines.append(
-            "SIDE PROFILE ARMS: In a pure 90-degree side profile, the T-pose arms project "
-            "into and out of the image plane and naturally overlap; keep the torso strictly "
-            "sideways without twisting the chest toward the camera."
-        )
-    if instruction or notes:
-        checks = [
-            "FINAL MANDATORY CHECK: Before rendering, verify every requirement from the "
-            "user's instructions above is visibly applied in the output:"
-        ]
+    ])
+    if is_side or instruction or notes:
+        checks = ["FINAL MANDATORY CHECK: Before rendering, verify every requirement below:"]
+        if is_side:
+            facing_dir = (
+                "image-right (→) with anatomical RIGHT side near camera"
+                if purpose.view == "right"
+                else "image-left (←) with anatomical LEFT side near camera"
+            )
+            checks.append(
+                f"- Facing & anatomy: Entire body (nose, chest, hips, legs, toes) faces strictly "
+                f"{facing_dir}."
+            )
+            checks.append(
+                "- Arms & hands: Near arm hangs straight down naturally beside the thigh; NO "
+                "arms extended forward or backward, NO T-pose, NO floating or detached hands."
+            )
         if instruction:
             checks.append(f"- Revision instruction: {instruction}")
         if notes:

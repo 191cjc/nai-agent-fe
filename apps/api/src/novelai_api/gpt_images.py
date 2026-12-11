@@ -82,25 +82,76 @@ def gpt_prompt(parameters: GenerationRequest) -> str:
     return "\n".join(lines)
 
 
+_SIDE_VIEWS = frozenset({"left", "right", "side"})
+
+
 def preparation_prompt(parameters: GenerationRequest) -> str:
     purpose = parameters.preparation
     if purpose is None:
         raise ValueError("Preparation metadata is required")
+    is_side = purpose.view in _SIDE_VIEWS
     direction = {
-        "front": "Strict front view: head, torso, pelvis and feet face directly toward the camera.",
-        "left": "Strict 90-degree left view: show the character's anatomical LEFT side, "
-                "with the face pointing image-left and the head aligned with the torso.",
-        "right": "Strict 90-degree right view: show the character's anatomical RIGHT side, "
-                 "with the face pointing image-right and the head aligned with the torso.",
-        "side": "Strict 90-degree side profile facing image-left, with the head aligned with "
-                "the torso. The T-pose arms may naturally overlap in this projection; "
-                "do not twist the body or move the arms to reveal both hands.",
-        "back": "Strict back view: head and body face 180 degrees away from the camera. "
-                "Do not turn the head or look over the shoulder.",
+        "front": (
+            "Strict front view: head, torso, pelvis, legs and feet face directly toward "
+            "the camera."
+        ),
+        "left": (
+            "Strict 90-degree left side profile facing image-left (nose, gaze, chest, hips, "
+            "knees and toes all point straight toward the left edge of the image). Show the "
+            "character's anatomical LEFT side facing the camera — features on the RIGHT half "
+            "of the confirmed front view are on the NEAR side facing the camera, while features "
+            "on the left half of the front view are on the far side and naturally occluded."
+        ),
+        "right": (
+            "Strict 90-degree right side profile facing image-right (nose, gaze, chest, hips, "
+            "knees and toes all point straight toward the right edge of the image). Show the "
+            "character's anatomical RIGHT side facing the camera — features on the LEFT half "
+            "of the confirmed front view are on the NEAR side facing the camera, while features "
+            "on the right half of the front view are on the far side and naturally occluded."
+        ),
+        "side": (
+            "Strict 90-degree side profile facing image-left (nose, gaze, chest, hips, knees "
+            "and toes all point straight toward the left edge of the image), showing the "
+            "character's anatomical LEFT side facing the camera."
+        ),
+        "back": (
+            "Strict 180-degree back view: head, torso, pelvis, legs and feet face directly "
+            "away from the camera. Do not turn the head or look over the shoulder. Keep "
+            "anatomical sides consistent: details on the right half of the front view "
+            "(the character's anatomical left) appear on the LEFT half of the back view, "
+            "and details on the left half of the front view (the character's anatomical "
+            "right) appear on the RIGHT half of the back view."
+        ),
     }[purpose.view]
+    pose_label = (
+        "upright standing side-profile pose with arms hanging straight down at the sides"
+        if is_side else "standing A-pose"
+    )
+    pose_instruction = (
+        "Use a neutral upright standing side-profile pose: head, neck, torso, pelvis, straight "
+        "legs and planted feet all aligned strictly sideways at 90 degrees (zero torso twist "
+        "and zero front-facing legs; feet stand together in pure profile pointing in the facing "
+        "direction). The near-side arm hangs straight and relaxed naturally down along the side "
+        "of the body, with the relaxed empty hand resting beside the outer thigh (palm facing "
+        "inward toward the leg, fingers pointing straight down). The far-side arm hangs "
+        "straight down on the opposite side of the torso and is naturally occluded behind the "
+        "body. Never use a T-pose or A-pose in side view; never extend either arm forward in "
+        "front of the chest, backward behind the back, or horizontally outward; never draw "
+        "floating, detached or extra hands or cuffs anywhere in the frame. Use a neutral "
+        "expression and keep the head aligned with the body."
+        if is_side else
+        "Use a neutral standing A-pose: body and head upright, both arms straight and angled "
+        "downward away from the torso at roughly 30 to 45 degrees so the arms and relaxed open "
+        "empty hands stay clearly separated from the hips and thighs (palms facing inward, "
+        "fingers straight and relaxed), legs straight and feet planted naturally side by side. "
+        "Use a neutral expression and keep the head aligned with the body."
+    )
     lines = [
         "Render this character as a clean, unshaded, flat-color anime character design sheet "
         "with crisp uniform lineart and pure flat local base colours.",
+        f"Draw exactly one full-body {purpose.view} view as an orthographic character reference.",
+        direction,
+        pose_instruction,
         "Preserve only the character's identity, facial features, proportions, hair, eyes, "
         "outfit construction, accessories, patterns and exact base (local) colours from the "
         "attached source images.",
@@ -122,51 +173,56 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
         "repeat a front opening on the back, turn a rear train into side-only panels, "
         "or invent symmetry or unseen garment details unsupported by the references "
         "and confirmed design notes.",
-        f"Draw exactly one full-body {purpose.view} view as an orthographic character reference.",
-        "Use a neutral standing T-pose: body and head upright, both arms straight and extended "
-        "horizontally at shoulder height, legs straight and feet planted naturally. "
-        "Use a neutral expression and keep the head aligned with the body.",
-        direction,
         "Use an eye-level orthographic camera, with no three-quarter view, perspective "
         "distortion, body twist or action pose.",
         "Keep the character centred with consistent anatomical proportions. Fit the entire "
-        "head, feet and extended hands inside the frame with clear margins; do not crop them.",
+        "head, hands and feet inside the frame with clear margins; do not crop them.",
         "Use completely flat, unshaded albedo-style colouring (zero shading, zero shadows, "
         "zero directional highlights, zero ambient occlusion) under uniform neutral white light "
         "so every base colour, pattern and outfit seam reads cleanly without any dark patches. "
         "Do not draw cast shadows, shading, gradients or ground shadow on the face, hair, skin, "
         "clothing or floor so shadows can never be mistaken for markings, patterns or extra "
         "colours. Use a solid pure-white plain background with no gradients or vignette.",
-        "Keep worn accessories. If a handheld prop would change the T-pose or hide the body, "
-        "place it beside the character instead of reproducing the reference action.",
+        f"Keep worn accessories. If a handheld prop would change the {pose_label} or hide the "
+        "body, place it beside the character instead of reproducing the reference action.",
         "No turnaround sheet, multiple panels, text, watermark, signature or extra characters.",
     ]
-    if purpose.view in ("left", "right", "side"):
-        lines.append("In a pure side projection the T-pose arms point into and out of the "
-                     "image plane; the arms may naturally overlap and hands may be occluded "
-                     "or foreshortened. Do not spread both arms sideways across the image "
-                     "or rotate the chest toward the camera to show both hands.")
     if purpose.front_reference is not None:
-        lines.append(
-            f"Attached image {len(purpose.source_references) + 1} is the confirmed front view. "
-            "Use it together with the original references to keep identity, proportions, "
-            "anatomical attachment sides and garment construction consistent. Rotate this "
-            "same design to the requested view; do not copy its front-facing pose or camera."
-        )
+        if is_side:
+            lines.append(
+                f"Attached image {len(purpose.source_references) + 1} is the confirmed front "
+                "view. Use it together with the original references to keep identity, "
+                "proportions, anatomical attachment sides and garment construction consistent. "
+                "Rotate the ENTIRE character 90 degrees into the requested pure side profile "
+                "with arms hanging straight down at the sides; do not copy the front view's "
+                "open A-pose arms, floating hands or front-facing torso and legs."
+            )
+        else:
+            lines.append(
+                f"Attached image {len(purpose.source_references) + 1} is the confirmed front "
+                "view. Use it together with the original references to keep identity, "
+                "proportions, anatomical attachment sides and garment construction consistent. "
+                "Rotate this same design to the requested view; do not copy its front-facing "
+                "pose or camera."
+            )
     if purpose.design_notes:
         lines.append(f"Confirmed shared design notes: {purpose.design_notes}")
     if purpose.base_reference is not None:
-        lines.append("The last attached image is the selected base version to correct; "
-                     "the preceding images are the original character design references "
-                     "and the confirmed front view when provided above. "
-                     "Correct any pose or view errors in the base to match the required "
-                     "standing T-pose and exact view above, and flatten away any shadows, "
-                     "shading, gradients, painterly rendering, colored lighting or ground "
-                     "shadow present in the base.")
+        lines.append(
+            "The last attached image is the selected base version to correct; "
+            "the preceding images are the original character design references "
+            "and the confirmed front view when provided above. "
+            "Correct any pose or view errors in the base to match the required "
+            f"{pose_label} and exact view above, and flatten away any shadows, "
+            "shading, gradients, painterly rendering, colored lighting or ground "
+            "shadow present in the base."
+        )
     if purpose.instruction.strip():
         lines.append(f"Requested correction: {purpose.instruction.strip()}")
-        lines.append("Apply requested appearance corrections while preserving the required "
-                     "standing T-pose, exact view and full-body framing above.")
+        lines.append(
+            "Apply requested appearance corrections while preserving the required "
+            f"{pose_label}, exact view and full-body framing above."
+        )
         lines.append("Corrections must also preserve the shared anatomical attachment sides, "
                      "occlusion rules, confirmed garment construction and flat unshaded "
                      "character-sheet colouring above.")

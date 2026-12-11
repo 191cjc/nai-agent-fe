@@ -228,18 +228,24 @@ def test_three_independent_views_retry_correction_and_old_selection(state):
         assert "flat-color anime character design sheet" in prompt and "full-body" in prompt
         assert "original art style" not in prompt
         assert f"{parameters.preparation.view} view" in prompt
-        assert "standing T-pose" in prompt and "horizontally at shoulder height" in prompt
+        if parameters.preparation.view == "side":
+            assert "arms hanging straight down" in prompt
+            assert "Never use a T-pose or A-pose in side view" in prompt
+            assert "floating, detached or extra hands" in prompt
+        else:
+            assert "standing A-pose" in prompt and "30 to 45 degrees" in prompt
+            assert "standing T-pose" not in prompt
         assert "do not copy their pose" in prompt and "orthographic" in prompt
-        assert "head, feet and extended hands inside the frame" in prompt
+        assert "head, hands and feet inside the frame" in prompt
         assert "zero shading, zero shadows" in prompt
         assert "Do not draw cast shadows" in prompt
         assert {
             "front": "face directly toward the camera",
             "side": "Strict 90-degree side profile facing image-left",
-            "back": "face 180 degrees away from the camera",
+            "back": "Strict 180-degree back view",
         }[parameters.preparation.view] in prompt
         if parameters.preparation.view == "side":
-            assert "arms may naturally overlap" in prompt
+            assert "naturally occluded behind the body" in prompt
         assert parameters.preparation.quality == "high"
         assert "No turnaround sheet" in prompt and parameters.sample_count == 1
         assert len(images) == 1
@@ -274,7 +280,7 @@ def test_three_independent_views_retry_correction_and_old_selection(state):
     corrected_prompt = preparation_prompt(fake.calls[-1][0])
     assert "Adjust the sleeves" in corrected_prompt
     assert "Correct any pose or view errors in the base" in corrected_prompt
-    assert "standing T-pose, exact view and full-body framing" in corrected_prompt
+    assert "standing A-pose, exact view and full-body framing" in corrected_prompt
     assert "face directly toward the camera" in corrected_prompt
     draft = detail.draft.model_copy(deep=True)
     draft.selected_views.front = UUID(front.id)
@@ -1245,7 +1251,7 @@ def test_gpt_preparation_transport_accepts_four_sources_and_one_base(quality):
         assert body.count(b'name="image[]"') == 5
         assert b"flat-color anime character design sheet" in body and b"back view" in body
         assert b"Adjust sleeves" in body
-        assert b"standing T-pose" in body
+        assert b"standing A-pose" in body
         assert f'name="quality"\r\n\r\n{quality}\r\n'.encode() in body
         return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(png()).decode()}]})
 

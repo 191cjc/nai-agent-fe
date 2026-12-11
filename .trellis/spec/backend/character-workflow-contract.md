@@ -97,17 +97,15 @@ existing batch behavior. New browser drafts use
 Saved explicit quality choices remain authoritative; opening an existing
 workflow must not silently replace its settings.
 
-Preparation uses a canonical standing T-pose: upright head/body, straight arms
-held horizontally at shoulder height, straight legs and planted feet. Source
-images identify the character and rendering style; their action, expression,
-gaze, camera and composition do not determine the reference pose. Use neutral
-expression, plain background, even lighting and orthographic views: direct
-front, pure 90-degree character-left profile facing image-left, character-right
-profile facing image-right, and direct back without looking over the shoulder.
-`side` retains the old image-left profile for legacy operations. A side view may naturally overlap the arms; do not
-twist the body to expose them. Keep head, hands and feet inside the image with
-clear margins. Worn accessories retain their design; handheld props must not
-force an action pose or obscure the character silhouette.
+Preparation uses canonical orthographic reference poses matched to each view:
+- `front` and `back`: neutral standing **A-pose** (upright head/body, straight arms angled downward away from the torso at ~30–45° with relaxed empty hands clearly separated from hips/thighs, straight legs and planted feet).
+- `left`, `right`, and legacy `side`: strict 90-degree **side profile with arms hanging straight down at the sides** (head, torso, pelvis, legs and feet aligned strictly sideways with zero torso twist or front-facing legs; near arm hangs straight and relaxed beside the outer thigh with empty hand pointing straight down, far arm occluded behind the torso; never T-pose/A-pose, never arms extended forward/backward, and never floating/detached hands).
+
+Source images identify only character design, proportions and true local base colours; their rendering style, shading, action, expression, gaze, camera and composition do not determine the output. Use neutral expression, solid pure-white background, flat completely unshaded anime character-sheet colouring, and explicit front-to-side/back anatomical side mapping:
+- `left`: facing image-left (←), anatomical LEFT side near camera (matches the RIGHT half of the confirmed front view).
+- `right`: facing image-right (→), anatomical RIGHT side near camera (matches the LEFT half of the confirmed front view).
+- `back`: 180-degree rear view without looking over the shoulder (anatomical left from the right half of the front view appears on the LEFT half of the back view).
+Keep head, hands and feet inside the image with clear margins. Worn accessories retain their design; handheld props must not force an action pose or obscure the character silhouette.
 
 Use character anatomical left/right consistently across rotations: accessories
 retain attachment side, without mirroring, duplication or relocation merely
@@ -115,8 +113,7 @@ to make them visible. Far-side details may be occluded. A ring/band may wrap
 around a limb while a front-mounted ornament remains on its front. Preserve
 reference-established garment attachment points, front/back hem lengths and
 layers; never copy a front opening onto the rear or invent symmetric details.
-These are general constraints, not a hardcoded character design. Pure profiles
-project T-pose arms into/out of the image; overlapping/hidden hands are valid.
+These are general constraints, not a hardcoded character design.
 
 Each dependent four-mode operation freezes `front_reference` and `design_notes`.
 Attachment order is original references (1..4), confirmed front when present,
@@ -332,7 +329,7 @@ offline HTTP boundaries. Never inspect real database/media/export content.
   advice history and run links; stale saves and foreign-owner ids fail safely.
 - Atomic batch/idempotency and per-view active limits; correction affects only
   its requested view and never auto-selects a result.
-- Initial and corrected preparation prompts enforce the standing T-pose,
+- Initial and corrected preparation prompts enforce the view-specific pose (standing A-pose for front/back, upright arms-down 90° side profile for left/right/side),
   anatomical left/right, true occlusion, garment front/back structure and
   each strict view. Frozen original/front/base ordering and later draft
   front/notes edits cannot alter queued or accepted operations. Fake transport verifies the selected preparation quality
