@@ -256,6 +256,42 @@ def test_run_renders_edited_prompts_downloads_images_and_serves_them(
         assert client.get(images[1]["url"]).status_code == 404
 
 
+def test_missing_library_lora_synced_before_submission(database, private_key, monkeypatch):  # noqa: F811
+    from novelai_api.comfy.loras import LoraLibrary, lora_root
+
+    comfy = FakeComfy()
+    comfy.models["loras"].clear()
+    connector = ComfyConnector(comfy)
+    weights = database.path.parent / "style.safetensors"
+    weights.write_bytes(b"synthetic weights")
+    item = LoraLibrary(lora_root(database.path)).import_file(weights)
+    uploads = []
+
+    async def put_file(self, local, remote):
+        assert Path(local).read_bytes() == weights.read_bytes()
+        uploads.append(remote)
+
+    async def stream(self, argv, *, timeout, on_line, stdin):
+        if stdin == scripts.LORA_CHECK:
+            return 10
+        assert stdin == scripts.LORA_FINALIZE and argv[-2] == item.sha256
+        comfy.models["loras"].append(item.file_name)
+        return 0
+
+    monkeypatch.setattr(ComfySession, "put_file", put_file, raising=False)
+    monkeypatch.setattr(ComfySession, "stream", stream, raising=False)
+    with make_client(database, connector) as client:
+        login(client, database, "alice")
+        server_id, template_id = setup(client, database, connector, private_key)
+        with database.connect() as connection:
+            connection.execute("UPDATE comfy_servers SET install_dir = ? WHERE id = ?",
+                               ("/gpu", server_id))
+        for _ in range(2):
+            run = wait_run(client, submit(client, server_id, template_id)["id"])
+            assert run["status"] == "completed"
+        assert uploads == ["/gpu/ComfyUI/models/loras/style.safetensors.part"]
+
+
 def test_missing_models_rejections_errors_and_failure_continuation(
     database: Database, private_key: Path,  # noqa: F811
 ) -> None:

@@ -284,6 +284,7 @@ def create_app(
         database, RunStore(database, comfy_servers.store, comfy_templates), comfy_servers.store,
         comfy_connector, ComfyImageStore(database.path.parent / IMAGE_DIRECTORY),
         characters=comfy_characters, base_reader=read_owner_image, uploads=comfy_uploads,
+        sync_missing_loras=comfy_provisioning.sync_missing_loras,
     )
     comfy_connect = ConnectService(comfy_servers, comfy_keys, comfy_provisioning,
                                    comfy_characters, comfy_loras)

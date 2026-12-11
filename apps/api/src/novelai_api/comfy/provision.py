@@ -14,6 +14,7 @@ import time
 import uuid
 from collections import deque
 from typing import Literal
+from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -105,6 +106,7 @@ class ProvisionService:
         self._verify_interval = verify_interval
         self._flush_interval = flush_interval
         self._jobs: dict[str, _Job] = {}
+        self._lora_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     # Lifecycle -----------------------------------------------------------------
     def start(self) -> None:
@@ -361,7 +363,32 @@ class ProvisionService:
             if error_code:
                 logger.warning("Provision job %s ended: %s", job.id, error_code)
 
+    async def sync_missing_loras(self, session, user_id: str, server_id: str,
+                                 names: set[str]) -> bool:
+        if not self._loras or not names:
+            return False
+        items = [item for item in await asyncio.to_thread(self._loras.list)
+                 if item.file_name in names]
+        if not items:
+            return False
+        server = await asyncio.to_thread(self._servers.get, user_id, server_id)
+        directory = server.install_dir or (server.probe and server.probe.install_dir)
+        if not directory:
+            directory = (await run_probe(session, server.install_dir)).install_dir
+        job = _Job(server_id)
+        for item in items:
+            try:
+                await self._library_lora(session, job, directory, item.sha256)
+            except _StepFailed:
+                continue
+        return True
+
     async def _library_lora(self, session, job: _Job, directory: str, sha: str) -> None:
+        lock = self._lora_locks.setdefault(sha, asyncio.Lock())
+        async with lock:
+            await self._transfer_library_lora(session, job, directory, sha)
+
+    async def _transfer_library_lora(self, session, job: _Job, directory: str, sha: str) -> None:
         item = self._loras.get(sha) if self._loras is not None else None
         if item is None:
             job.log(f"[lora] library entry {sha[:12]} is missing on this server")

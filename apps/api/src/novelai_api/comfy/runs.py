@@ -599,7 +599,7 @@ class RunStore:
 class RunService:
     def __init__(self, database: Database, store: RunStore, servers: ServerStore,
                  connector: RemoteConnector, images: ComfyImageStore, *, characters=None,
-                 base_reader=None, uploads=None,
+                 base_reader=None, uploads=None, sync_missing_loras=None,
                  poll_interval: float = 2, tick: float = 1, item_timeout: float = 1800,
                  backoff: tuple[float, float] = (15, 120), missing_checks: int = 3):
         self._database = database
@@ -611,6 +611,7 @@ class RunService:
         # (user_id, generation_id, image_index) -> stored NovelAI PNG bytes or None
         self._base_reader = base_reader
         self._uploads = uploads  # BaseUploadStore: owner-uploaded bases
+        self._sync_missing_loras = sync_missing_loras
         self._poll = poll_interval
         self._tick = tick
         self._item_timeout = item_timeout
@@ -788,7 +789,7 @@ class RunService:
             raise ComfyFailure(422, exception.code, exception.message) from None
         try:
             async with self._connector.session(target) as session:
-                return await check_requirements(session, compiled.graph)
+                return await self._check_with_loras(session, user_id, server_id, compiled.graph)
         except RemoteError as exception:
             raise remote_failure(exception) from None
 
@@ -911,6 +912,15 @@ class RunService:
             return "comfy_base_upload_failed"
         return None
 
+    async def _check_with_loras(self, session, user_id: str, server_id: str,
+                                graph: dict[str, Any]) -> ComfyRequirementResult:
+        missing_loras: set[str] = set()
+        result = await check_requirements(session, graph, missing_loras=missing_loras)
+        if missing_loras and self._sync_missing_loras and await self._sync_missing_loras(
+                session, user_id, server_id, missing_loras):
+            return await check_requirements(session, graph)
+        return result
+
     async def _drive(self, session, server_id: str) -> None:
         checked: set[str] = set()
         uploaded: set[str] = set()
@@ -932,7 +942,8 @@ class RunService:
                 continue
             if run["id"] not in checked and item is None and run["next_ordinal"] == 1:
                 self._live[run["id"]] = {"phase": "checking"}
-                result = await check_requirements(session, render(workflow, bindings, values))
+                result = await self._check_with_loras(
+                    session, run["user_id"], server_id, render(workflow, bindings, values))
                 if not result.ready:
                     missing = result.missing_nodes + result.missing_models
                     await asyncio.to_thread(
@@ -1147,7 +1158,8 @@ def _execution_error(status: dict[str, Any]) -> str | None:
     return None
 
 
-async def check_requirements(session, rendered: dict[str, Any]) -> ComfyRequirementResult:
+async def check_requirements(session, rendered: dict[str, Any], *,
+                             missing_loras: set[str] | None = None) -> ComfyRequirementResult:
     classes, _models = requirements(rendered)
     missing_nodes, missing_models = [], []
     info: dict[str, Any] = {}
@@ -1173,6 +1185,8 @@ async def check_requirements(session, rendered: dict[str, Any]) -> ComfyRequirem
             choices = spec[0] if isinstance(spec, list) and spec else None
             if isinstance(choices, list) and isinstance(value, str) and value not in choices:
                 missing_models.append(f"模型 {value}")
+                if name == "lora_name" and missing_loras is not None:
+                    missing_loras.add(value)
     return ComfyRequirementResult(ready=not missing_nodes and not missing_models,
                              missing_nodes=sorted(set(missing_nodes)),
                              missing_models=sorted(set(missing_models)))
