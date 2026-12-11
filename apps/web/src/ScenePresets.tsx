@@ -61,6 +61,18 @@ const loraShortName = (fileName: string | null | undefined, loras: ComfyLora[]) 
   return loras.find(item => item.file_name === fileName)?.display_name || fileName
 }
 
+const stripModels = [
+  ['gpt_style_anima_1210.safetensors', 'GPT 去画风'],
+  ['gemini_style_anima_1211.safetensors', 'Gemini 去画风'],
+] as const
+
+export function StripModelOptions({ current }: { current?: string | null }) {
+  return <>
+    {current && !stripModels.some(([name]) => name === current) && <option disabled value={current}>原设置 · {current}</option>}
+    {stripModels.map(([name, label]) => <option key={name} value={name}>{label}</option>)}
+  </>
+}
+
 export function CharacterForm({ scene, loras, preset, defaults, lockLora = false, onSaved, onDone }: {
   scene: SceneStore; loras: ComfyLora[]; preset: ComfyCharacterPreset | null
   defaults?: Partial<ComfyCharacterPresetInput>; lockLora?: boolean | 'anima' | 'sdxl'
@@ -77,7 +89,6 @@ export function CharacterForm({ scene, loras, preset, defaults, lockLora = false
     : { ...EMPTY_CHARACTER, ...defaults })
   const set = <K extends keyof ComfyCharacterPresetInput>(key: K, value: ComfyCharacterPresetInput[K]) => setInput(current => ({ ...current, [key]: value }))
   const animaLoras = loras.filter(item => item.arch === 'anima')
-  const animaStyleLoras = animaLoras.filter(item => item.kind === 'style')
   const sdxlLoras = loras.filter(item => item.arch !== 'anima')
   const siblings = loraSiblingVariants(input.anima_lora_name, loras)
   const missingAnima = input.anima_lora_name && loras.length > 0 && !loras.some(item => item.file_name === input.anima_lora_name)
@@ -115,11 +126,11 @@ export function CharacterForm({ scene, loras, preset, defaults, lockLora = false
     </div>}
     <div className="comfy-row">
       <label className="field"><span>Anima 专属去画风负权 LoRA（GPT / Gemini，留空＝不用）</span>
-        <input list="scene-anima-neg-loras" maxLength={160} value={input.anima_negative_lora ?? ''} placeholder="如 gpt_style / gemini_style（用组合切片可留空）"
+        <select value={input.anima_negative_lora ?? ''}
           onChange={event => {
             const val = event.target.value.trim() || null
             setInput(cur => ({ ...cur, anima_negative_lora: val, ...(val && !cur.anima_negative_strength ? { anima_negative_strength: -1 } : {}) }))
-          }} /></label>
+          }}><option value="">无</option><StripModelOptions current={input.anima_negative_lora} /></select></label>
       <label className="field"><span>负权强度</span><input type="number" min={-4} max={4} step={0.1}
         disabled={!input.anima_negative_lora} value={input.anima_negative_strength ?? -1}
         onChange={event => { const value = Number(event.target.value); if (event.target.value !== '' && Number.isFinite(value)) set('anima_negative_strength', value) }} /></label>
@@ -132,7 +143,6 @@ export function CharacterForm({ scene, loras, preset, defaults, lockLora = false
         onChange={event => { const value = Number(event.target.value); if (event.target.value !== '' && Number.isFinite(value)) set('strength', value) }} /></label>
     </div>
     <datalist id="scene-anima-loras">{(animaLoras.length ? animaLoras : loras).map(item => <option key={item.sha256} value={item.file_name} label={loraLabel(item)} />)}</datalist>
-    <datalist id="scene-anima-neg-loras">{(animaStyleLoras.length ? animaStyleLoras : animaLoras).map(item => <option key={item.sha256} value={item.file_name} label={loraLabel(item)} />)}</datalist>
     <datalist id="scene-sdxl-loras">{(sdxlLoras.length ? sdxlLoras : loras).map(item => <option key={item.sha256} value={item.file_name} label={loraLabel(item)} />)}</datalist>
     {(missingAnima || missingNeg || missingSdxl) && <p className="subtle">⚠ {[missingAnima && input.anima_lora_name, missingNeg && input.anima_negative_lora, missingSdxl && input.lora_name].filter(Boolean).join('、')} 不在本机 LoRA 库中；仅当远端 GPU 已有该文件时可用。</p>}
     <label className="field comfy-text-field"><span>外观特征词（Anima / NoobAI 共用，只写外貌服装，动作写在人物栏）</span>

@@ -14,7 +14,7 @@ import {
   type AnimaRepaintMode, type DraftFigure, type SceneNovelAi,
 } from './scene-geometry'
 import type { SceneStore } from './scene-store'
-import { CharacterPresetManager, PosePresetDrawer, loraLabel } from './ScenePresets'
+import { CharacterPresetManager, PosePresetDrawer, StripModelOptions, loraLabel } from './ScenePresets'
 import { SkeletonEditor, figureColor } from './SkeletonEditor'
 import { StylePresetBar } from './StylePresetBar'
 import type { ComfySceneAuto, ComfyStyleSettings, NovelAiStyleSettings } from './comfy-api'
@@ -243,7 +243,6 @@ const FigurePanel = observer(({ store, scene, figure, index, onCharacters }: {
   const variants = scene.isAnima ? loraSiblingVariants(activeLora.name, store.loras) : []
   const fullVariant = variants.find(opt => opt.kind === 'full' && opt.inLibrary && opt.sha256)
   const hasCombo = variants.some(opt => opt.kind === 'combobody')
-  const animaStyleLoras = store.loras.filter(item => item.arch === 'anima' && item.kind === 'style')
   const otherAnimaLoras = store.loras.filter(item => item.arch === 'anima' && item.kind !== 'style')
   const negSelectValue = figure.negative_lora === '' ? '__off__' : (figure.negative_lora ?? '__inherit__')
   const negDisplayName = (file: string | null) => {
@@ -330,15 +329,7 @@ const FigurePanel = observer(({ store, scene, figure, index, onCharacters }: {
         }}>
           <option value="__inherit__">跟随默认（{inheritedText}）</option>
           <option value="__off__">不使用（如已用切片版）</option>
-          {animaStyleLoras.length > 0 && <optgroup label="画风 / 去画风负权 LoRA">
-            {animaStyleLoras.map(item => <option key={item.sha256} value={item.file_name}>{item.display_name || item.file_name}</option>)}
-          </optgroup>}
-          {otherAnimaLoras.length > 0 && <optgroup label="其他 Anima LoRA">
-            {otherAnimaLoras.map(item => <option key={item.sha256} value={item.file_name}>{item.display_name || item.file_name}</option>)}
-          </optgroup>}
-          {figure.negative_lora && !store.loras.some(item => item.file_name === figure.negative_lora) && (
-            <option value={figure.negative_lora}>{figure.negative_lora}（未入库）</option>
-          )}
+          <StripModelOptions current={figure.negative_lora} />
         </select></label>
       <NumberField label="负权强度" value={negInfo.lora ? (figure.negative_strength ?? negInfo.strength) : null}
         min={-4} max={4} step={0.1} allowEmpty placeholder={negInfo.lora ? String(negInfo.strength) : '—'}
@@ -638,7 +629,6 @@ const StyleAndSamplerPanel = observer(({ store, scene }: { store: ComfyStore; sc
   const set = scene.update
   const isAnima = scene.isAnima
   const matchingLoras = store.loras.filter(item => isAnima ? item.arch === 'anima' : item.arch !== 'anima')
-  const loraOptions = matchingLoras.length ? matchingLoras : store.loras
   const styleOptions = matchingLoras.filter(item => item.kind !== 'character')
   const styleTrigger = (name: string | null) => /^aoqistyle(?:[_.-]|$)/i.test(name ?? '') ? 'aoqistyle' : ''
   const suggestedTrigger = styleTrigger(d.style.lora)
@@ -669,12 +659,11 @@ const StyleAndSamplerPanel = observer(({ store, scene }: { store: ComfyStore; sc
       </select></label>
       <NumberField label="画风强度" value={d.style.strength} min={-4} max={4} step={0.05} onChange={value => set(draft => { draft.style.strength = value ?? 1 }, 'style-strength')} />
     </div>
-    <datalist id="scene-style-loras">{loraOptions.map(item => <option key={item.sha256} value={item.file_name} label={loraLabel(item)} />)}</datalist>
     <label className="field"><span>画风触发词</span><input value={d.style.trigger} maxLength={200} onChange={event => { const value = event.target.value; set(draft => { draft.style.trigger = value }, 'trigger') }} /></label>
     {d.style.lora && <small className="subtle" aria-live="polite">{suggestedTrigger ? `推荐触发词：${suggestedTrigger}（可修改）` : '触发词未登记，可按模型说明填写。'}</small>}
     {isAnima && <div className="scene-grid2">
       <label className="field"><span>全局默认去画风负权（可选，角色未单独设时生效）</span>
-        <input list="scene-style-loras" value={d.style.negative_lora ?? ''} maxLength={160} placeholder="如 gpt_style（留空＝不用）"
+        <select value={d.style.negative_lora ?? ''}
           onChange={event => {
             const value = event.target.value.trim() || null
             set(draft => {
@@ -682,7 +671,7 @@ const StyleAndSamplerPanel = observer(({ store, scene }: { store: ComfyStore; sc
               if (value && !draft.style.negative_strength) draft.style.negative_strength = -1
               if (!value) draft.style.negative_strength = 0
             }, 'neg-lora')
-          }} /></label>
+          }}><option value="">无</option><StripModelOptions current={d.style.negative_lora} /></select></label>
       <NumberField label="负权强度" value={d.style.negative_strength ?? 0} min={-4} max={4} step={0.1} disabled={!d.style.negative_lora}
         onChange={value => set(draft => { draft.style.negative_strength = value ?? 0 }, 'neg-strength')} />
     </div>}
