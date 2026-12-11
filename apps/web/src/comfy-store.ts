@@ -55,7 +55,7 @@ export class ComfyStore {
   constructor(api: WorkspaceApi, storage: ServerStorage | null = localServerStorage()) {
     this.client = new ComfyApi(api)
     this.storage = storage
-    this.scene = new SceneStore({ client: this.client, errorText: comfyErrorText, legacyStorage: localDraftStorage(), onRun: run => this.addRun(run) })
+    this.scene = new SceneStore({ client: this.client, library: () => this.loras, errorText: comfyErrorText, legacyStorage: localDraftStorage(), onRun: run => this.addRun(run) })
     makeAutoObservable<ComfyStore, 'client' | 'epoch' | 'timer' | 'images' | 'storage' | 'uploadController'>(this,
       { client: false, epoch: false, timer: false, images: false, scene: false, storage: false, uploadController: false }, { autoBind: true })
   }

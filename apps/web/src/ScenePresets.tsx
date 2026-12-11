@@ -169,7 +169,7 @@ export const CharacterPresetManager = observer(({ scene, loras, onClose }: { sce
                   {loraVariantKind(preset.anima_lora_name) !== 'full' && <> <span className="scene-fig-tag ok">{loraVariantKind(preset.anima_lora_name) === 'combobody' ? '切片' : '×0.2'}</span></>}
                   {preset.anima_negative_lora && <div className="subtle">负权 {loraShortName(preset.anima_negative_lora, loras)} {preset.anima_negative_strength ?? -1}</div>}
                 </>
-              : <span className="subtle">—</span>}</td>
+              : <span className="subtle">{scene.animaLoraFor(preset) || '—'}</span>}</td>
             <td title={preset.lora_name ?? undefined}>{preset.lora_name ? <>{loraShortName(preset.lora_name, loras)} <small className="subtle">×{preset.strength}</small></> : <span className="subtle">—</span>}</td>
             <td><code>{preset.trigger || '—'}</code></td>
             <td className="scene-ellipsis" title={preset.positive}>{splitActionTags(preset.positive).actions.length > 0 && <span className="alert-inline">⚠ </span>}{preset.positive}</td>

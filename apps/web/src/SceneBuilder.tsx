@@ -286,8 +286,8 @@ const FigurePanel = observer(({ store, scene, figure, index, onCharacters }: {
       }}>
         <option value="">无 LoRA</option>
         {scene.characters.map(item => {
-          const hasLora = scene.isAnima ? Boolean(item.anima_lora_name) : Boolean(item.lora_name)
-          return <option key={item.id} value={item.id}>{item.name}{hasLora ? '' : (scene.isAnima ? '（预设未绑定 Anima）' : '（无 LoRA）')}</option>
+          const hasLora = scene.characterLora(item).name
+          return <option key={item.id} value={item.id}>{item.name}{scene.isAnima ? (hasLora ? '（有 Anima LoRA）' : '（无 Anima LoRA）') : (hasLora ? '' : '（无 LoRA）')}</option>
         })}
         {figure.character_preset && !preset && <option value={figure.character_preset}>（已删除的预设）</option>}
       </select></label>
@@ -299,7 +299,7 @@ const FigurePanel = observer(({ store, scene, figure, index, onCharacters }: {
         const name = event.target.value || null
         scene.updateFigure(figure.id, item => { item.lora_name = name })
       }}>
-        <option value="">{preset.anima_lora_name ? `使用预设 · ${preset.anima_lora_name}` : '仅使用角色特征词'}</option>
+        <option value="">{activeLora.presetName ? `默认 · ${activeLora.presetName}` : '仅使用角色特征词'}</option>
         {figure.lora_name && !otherAnimaLoras.some(item => item.file_name === figure.lora_name) && <option>{figure.lora_name}</option>}
         {otherAnimaLoras.map(item => <option key={item.sha256} value={item.file_name}>{loraLabel(item)}</option>)}
       </select></label>}

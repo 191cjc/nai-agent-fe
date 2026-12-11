@@ -1,7 +1,7 @@
 import { makeAutoObservable, reaction, runInAction } from 'mobx'
 import type {
   ComfyApi, ComfyCharacterPreset, ComfyCharacterPresetInput, ComfyPosePreset, ComfyPosePresetInput, ComfyRequirementResult, ComfyRunDetail,
-  ComfyBaseUpload, ComfySceneAuto, ComfySceneCompileResult, ComfySceneDraft,
+  ComfyBaseUpload, ComfyLora, ComfySceneAuto, ComfySceneCompileResult, ComfySceneDraft,
 } from './comfy-api'
 import {
   MAX_FIGURES, applyPosePreset, dragJointPose, isAnimaCheckpoint, splitActionTags, switchArchitecture, type JointDragMode, type SceneArchitecture, autoRegion, defaultDraft, featurePrompt, dragRegion, freeSlot, mirrorFigure, newFigure,
@@ -21,6 +21,7 @@ export type RegionHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' 
 
 export interface SceneStoreOptions {
   client: SceneClient
+  library?: () => ComfyLora[]
   errorText: (error: unknown) => string
   /** Where older builds kept the draft; read once to migrate it to the server, then cleared. */
   legacyStorage?: DraftStorage | null
@@ -120,7 +121,34 @@ export class SceneStore {
   }
 
   // Derived -------------------------------------------------------------------------------
-  get scene(): Scene { return toScene(this.draft) }
+  get scene(): Scene {
+    const scene = toScene(this.draft)
+    if (this.isAnima) for (const figure of scene.figures) {
+      const preset = this.character(figure.character_preset)
+      if (!figure.lora_name && preset && !preset.anima_lora_name) {
+        const matched = this.animaLoraFor(preset)
+        if (matched) figure.lora_name = matched
+      }
+    }
+    return scene
+  }
+
+  get animaFinals() {
+    const finals = new Map<string, string | null>()
+    for (const item of this.options.library?.() ?? []) {
+      if (item.arch !== 'anima' || item.kind === 'style') continue
+      const stem = /^(.+)_anima_\d+\.safetensors$/i.exec(item.file_name)?.[1]?.toLowerCase()
+      if (stem) finals.set(stem, finals.has(stem) ? null : item.file_name)
+    }
+    return finals
+  }
+
+  animaLoraFor(preset: ComfyCharacterPreset) {
+    if (preset.anima_lora_name) return preset.anima_lora_name
+    const trigger = preset.trigger.trim().toLowerCase()
+    const legacy = preset.lora_name?.replace(/(?:_v\d+[a-z]?)?\.safetensors$/i, '').toLowerCase()
+    return this.animaFinals.get(trigger) ?? (legacy && this.animaFinals.get(legacy)) ?? null
+  }
   get aspect(): number { return this.draft.canvas.w / this.draft.canvas.h }
   get selectedIndex(): number { return this.draft.figures.findIndex(figure => figure.id === this.selectedId) }
   get selected(): DraftFigure | null { return this.draft.figures.find(figure => figure.id === this.selectedId) ?? null }
@@ -137,7 +165,7 @@ export class SceneStore {
   characterLora(preset: ComfyCharacterPreset | null | undefined): { name: string | null; strength: number } {
     if (!preset) return { name: null, strength: this.isAnima ? 1 : 0.7 }
     return this.isAnima
-      ? { name: preset.anima_lora_name ?? null, strength: preset.anima_strength ?? 1 }
+      ? { name: this.animaLoraFor(preset), strength: preset.anima_strength ?? 1 }
       : { name: preset.lora_name ?? null, strength: preset.strength }
   }
 
