@@ -270,6 +270,7 @@ def create_app(
     comfy_loras = LoraLibrary(lora_root(database.path))
     comfy_provisioning = ProvisionService(
         database, comfy_servers.store, comfy_profiles, comfy_connector, loras=comfy_loras,
+        lora_drive=settings.comfy_lora_drive,
     )
     comfy_templates = TemplateStore(database)
     comfy_characters = CharacterPresetStore(database)

@@ -33,6 +33,19 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 STEP_TIMEOUTS = {"base": 3600, "node": 1800, "model": 6 * 3600, "lora": 300, "start": 60,
                  "stop": 60}
 LORA_UPLOAD_TIMEOUT = 4 * 3600
+# The rented host's own rclone copy (LORA_FETCH_DRIVE) stops itself after this long.
+LORA_FETCH_TIMEOUT = 1800
+# rclone "remote:path" of the library mirror (<sha256>.safetensors), e.g. gdrive:nai-colab/loras.
+LORA_DRIVE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}:[A-Za-z0-9_][A-Za-z0-9_./-]{0,255}")
+
+
+def validate_lora_drive(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not LORA_DRIVE.fullmatch(value) or ".." in value.split(":", 1)[1].split("/"):
+        raise ValueError("NAI_COMFY_LORA_DRIVE must be an rclone remote:path such as "
+                         "gdrive:nai-colab/loras")
+    return value.rstrip("/")
 
 
 class ComfyProvisionRequest(BaseModel):
@@ -95,13 +108,16 @@ class _Job:
 class ProvisionService:
     def __init__(self, database: Database, servers: ServerStore, profiles: ProfileStore,
                  connector: RemoteConnector, *, loras: LoraLibrary | None = None,
-                 verify_timeout: float = 180,
+                 lora_drive: str | None = None, verify_timeout: float = 180,
                  verify_interval: float = 3, flush_interval: float = 1):
         self._database = database
         self._servers = servers
         self._profiles = profiles
         self._connector = connector
         self._loras = loras
+        # Optional rclone source the rented host copies library LoRAs from before falling
+        # back to an SFTP upload from this server (slow uplink).
+        self._lora_drive = validate_lora_drive(lora_drive)
         self._verify_timeout = verify_timeout
         self._verify_interval = verify_interval
         self._flush_interval = flush_interval
@@ -403,6 +419,9 @@ class ProvisionService:
         if status != 10:
             raise _StepFailed("provision_lora_failed")
         job.log(f"[lora {item.file_name}] {item.bytes / 1024**2:.0f} MiB")
+        if self._lora_drive and await self._fetch_from_drive(session, job, args):
+            return
+        job.log(f"[lora {item.file_name}] uploading from this server")
         remote = f"{directory}/ComfyUI/models/loras/{item.file_name}.part"
         try:
             await asyncio.wait_for(session.put_file(self._loras.path(sha), remote),
@@ -411,6 +430,24 @@ class ProvisionService:
             raise _StepFailed("provision_lora_failed") from None
         await self._script(session, job, f"lora:{item.file_name}", scripts.LORA_FINALIZE, args,
                            "provision_lora_failed")
+
+    async def _fetch_from_drive(self, session, job: _Job, args: list[str]) -> bool:
+        """Let the rented host copy the LoRA from the Drive mirror; False = upload instead."""
+        try:
+            status = await session.stream(
+                ["bash", "-s", "--", *args, self._lora_drive], stdin=scripts.LORA_FETCH_DRIVE,
+                on_line=job.log, timeout=LORA_FETCH_TIMEOUT + 120)
+            if status != 0:
+                return False
+            status = await session.stream(
+                ["bash", "-s", "--", *args, "drive"], stdin=scripts.LORA_FINALIZE, on_line=job.log,
+                timeout=STEP_TIMEOUTS["lora"])
+        except RemoteError as exception:
+            if exception.code != "remote_timeout":
+                raise
+            job.log(f"[lora {args[1]}] fetch from the mirror timed out")
+            return False
+        return status == 0
 
     async def _verify(self, session, job: _Job) -> bool:
         deadline = time.monotonic() + self._verify_timeout

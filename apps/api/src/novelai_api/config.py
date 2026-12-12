@@ -82,8 +82,14 @@ class Settings:
     gemini_relay_token: str | None = field(default=None, repr=False)
     gemini_image_model: str = field(default="gemini-3.1-flash-image", repr=False)
     gemini_image_concurrency: int = 4
+    # rclone "remote:path" of the ComfyUI LoRA library mirror (<sha256>.safetensors) that
+    # rented hosts with their own rclone config (the Colab bridge) copy missing LoRAs from.
+    comfy_lora_drive: str | None = None
 
     def __post_init__(self) -> None:
+        from .comfy.provision import validate_lora_drive
+
+        validate_lora_drive(self.comfy_lora_drive)
         validate_codex_base_url(self.codex_base_url)
         validate_codex_model(self.codex_model)
         validate_codex_base_url(self.gpt_image_base_url)
@@ -181,6 +187,7 @@ class Settings:
             gpt_image_model=os.environ.get("NAI_GPT_IMAGE_MODEL") or "gpt-image-2.6-sunburst",
             gpt_image_concurrency=_concurrency(os.environ.get("NAI_GPT_IMAGE_CONCURRENCY")),
             gemini_relay_url=os.environ.get("NAI_GEMINI_RELAY_URL") or None,
+            comfy_lora_drive=os.environ.get("NAI_COMFY_LORA_DRIVE") or None,
             gemini_relay_token=os.environ.get("NAI_GEMINI_RELAY_TOKEN") or None,
             gemini_image_model=(
                 os.environ.get("NAI_GEMINI_IMAGE_MODEL") or "gemini-3.1-flash-image"

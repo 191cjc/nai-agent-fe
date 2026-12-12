@@ -272,7 +272,7 @@ if [ -f "$file" ] && [ "$(stat -c %s "$file")" = "$size" ]; then
   fi
 fi
 rm -f "$file.part"
-echo "[lora $file] uploading from this server"
+echo "[lora $file] missing on this host"
 exit 10
 """
 
@@ -281,15 +281,49 @@ LORA_FINALIZE = r"""
 set -euo pipefail
 dir="$1"; file="$2"; sha="$3"; size="$4"
 cd "$dir/ComfyUI/models/loras"
-if [ "$(stat -c %s "$file.part" 2>/dev/null || echo 0)" != "$size" ] \
-    || [ "$(sha256sum "$file.part" | cut -d' ' -f1)" != "$sha" ]; then
-  rm -f "$file.part"
+part="$file.part"
+if [ "${5:-}" = drive ]; then part="$file.drive.part"; fi
+if [ "$(stat -c %s "$part" 2>/dev/null || echo 0)" != "$size" ] \
+    || [ "$(sha256sum "$part" | cut -d' ' -f1)" != "$sha" ]; then
+  rm -f "$part"
   echo "[lora $file] verification failed"
   exit 33
 fi
-mv -f "$file.part" "$file"
+mv -f "$part" "$file"
 printf '%s\n' "$sha" > ".$file.sha256"
 echo "[lora $file] done"
+"""
+
+# Usage: bash -s -- <dir> <file> <sha256> <size> <rclone source>. The rented host copies
+# <source>/<sha256>.safetensors (the library's storage name, mirrored on Google Drive)
+# into <file>.drive.part; LORA_FINALIZE then verifies and publishes it.
+# Exit 11 = no rclone / remote not configured here, 12 = copy failed or wrong size; both
+# mean "upload from this server instead". The copy has its own deadline, so no rclone
+# process is left writing <file>.part when the caller falls back.
+LORA_FETCH_DRIVE = r"""
+set -uo pipefail
+dir="$1"; file="$2"; sha="$3"; size="$4"; source="$5"
+cd "$dir/ComfyUI/models/loras" || exit 12
+if ! command -v rclone >/dev/null 2>&1; then
+  echo "[lora $file] rclone not installed on this host"
+  exit 11
+fi
+if ! rclone listremotes 2>/dev/null | grep -Fxq "${source%%:*}:"; then
+  echo "[lora $file] rclone remote ${source%%:*}: not configured on this host"
+  exit 11
+fi
+part="$file.drive.part"
+rm -f "$part"
+echo "[lora $file] fetching from ${source%%:*}: on the rented host"
+timeout -k 10 "${NAI_LORA_FETCH_TIMEOUT:-1800}" rclone copyto "$source/$sha.safetensors" "$part" \
+  --retries 2 --low-level-retries 3 --log-level ERROR >/dev/null 2>&1
+status=$?
+if [ "$status" -ne 0 ] || [ "$(stat -c %s "$part" 2>/dev/null || echo 0)" != "$size" ]; then
+  rm -f "$part"
+  echo "[lora $file] not available from ${source%%:*}: (status $status)"
+  exit 12
+fi
+echo "[lora $file] fetched"
 """
 
 # LoRA training ------------------------------------------------------------------------

@@ -7,6 +7,7 @@ shell scripts run under local bash with fake git/curl/python commands on PATH.
 import asyncio
 import hashlib
 import os
+import shutil
 import subprocess
 import time
 from contextlib import asynccontextmanager
@@ -21,7 +22,7 @@ from novelai_api.app import create_app
 from novelai_api.comfy import scripts
 from novelai_api.comfy.keys import KeyStore, key_root
 from novelai_api.comfy.profiles import PRESETS, ComfyProfileDefinition
-from novelai_api.comfy.ssh import CommandResult, HttpResult
+from novelai_api.comfy.ssh import CommandResult, HttpResult, RemoteError
 from novelai_api.config import Settings
 from novelai_api.db import Database
 
@@ -645,6 +646,153 @@ def test_lora_scripts_detect_present_and_verify_uploads(shell) -> None:
     assert run(scripts.LORA_FINALIZE, *args).returncode == 0
     assert (folder / "a.safetensors").read_bytes() == data
     assert "already present" in run(scripts.LORA_CHECK, *args).stdout
+
+
+SHIM_RCLONE = r"""#!/bin/bash
+echo "rclone $*" >> "$SHIM_LOG"
+case "$1" in
+  listremotes) printf '%s\n' "${SHIM_RCLONE_REMOTES:-gdrive:}" ;;
+  copyto) cp "$FAKE_REMOTE/${2##*/}" "$3" 2>/dev/null \
+      || { echo "ERROR : object not found" >&2; exit 3; } ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+def test_lora_fetch_drive_script_copies_from_the_mirror(shell, tmp_path: Path) -> None:
+    run, calls, remote, directory = shell
+    data = b"synthetic mirrored lora"
+    sha = hashlib.sha256(data).hexdigest()
+    args = (str(directory), "a.safetensors", sha, str(len(data)), "gdrive:nai-colab/loras")
+    folder = directory / "ComfyUI" / "models" / "loras"
+    assert run(scripts.LORA_CHECK, *args[:4]).returncode == 10
+    calls()
+    # No rclone binary at all (PATH holds only the basic tools the script needs).
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    for tool in ("bash", "grep", "rm", "mktemp", "timeout", "tail", "cut", "stat", "cat"):
+        (bare / tool).symlink_to(shutil.which(tool))
+    result = run(scripts.LORA_FETCH_DRIVE, *args, PATH=str(bare))
+    assert result.returncode == 11 and "rclone not installed" in result.stdout
+    shim = tmp_path / "shims" / "rclone"
+    shim.write_text(SHIM_RCLONE)
+    shim.chmod(0o755)
+    # rclone present but the remote is not configured on this host.
+    result = run(scripts.LORA_FETCH_DRIVE, *args, SHIM_RCLONE_REMOTES="other:")
+    assert result.returncode == 11 and "not configured" in result.stdout
+    # Not on the mirror: no partial file is left behind.
+    result = run(scripts.LORA_FETCH_DRIVE, *args)
+    assert result.returncode == 12 and not (folder / "a.safetensors.drive.part").exists()
+    assert "object not found" not in result.stdout + result.stderr
+    assert f"rclone copyto gdrive:nai-colab/loras/{sha}.safetensors a.safetensors.drive.part" in \
+        " ".join(calls())
+    # Wrong size on the mirror is rejected as well.
+    (remote / f"{sha}.safetensors").write_bytes(data + b"!")
+    assert run(scripts.LORA_FETCH_DRIVE, *args).returncode == 12
+    assert not (folder / "a.safetensors.drive.part").exists()
+    upload = folder / "a.safetensors.part"
+    upload.write_bytes(b"independent upload")
+    (remote / f"{sha}.safetensors").write_bytes(b"x" * len(data))
+    assert run(scripts.LORA_FETCH_DRIVE, *args).returncode == 0
+    assert run(scripts.LORA_FINALIZE, *args[:4], "drive").returncode == 33
+    assert upload.read_bytes() == b"independent upload"
+    (remote / f"{sha}.safetensors").write_bytes(data)
+    result = run(scripts.LORA_FETCH_DRIVE, *args)
+    assert result.returncode == 0 and "fetched" in result.stdout
+    assert run(scripts.LORA_FINALIZE, *args[:4], "drive").returncode == 0
+    assert (folder / "a.safetensors").read_bytes() == data
+    assert "already present" in run(scripts.LORA_CHECK, *args[:4]).stdout
+
+
+@pytest.mark.parametrize("fetch", ["ok", "unavailable", "timeout", "corrupt"])
+def test_provisioning_fetches_loras_from_the_drive_mirror_first(
+    database: Database, private_key: Path, fetch: str,  # noqa: F811
+) -> None:
+    from novelai_api.comfy.loras import LoraLibrary, lora_root
+
+    library = LoraLibrary(lora_root(database.path), free_reserve_bytes=0)
+    weights = database.path.parent / "aoqimirror.safetensors"
+    weights.write_bytes(b"synthetic mirrored weights" * 10)
+    item = library.import_file(weights)
+    connector = ProvisionConnector()
+    uploads = []
+
+    async def put_file(_self, local, remote):
+        uploads.append(remote)
+
+    ProvisionSession.put_file = put_file
+    original_stream = ProvisionSession.stream
+
+    async def stream(self, argv, *, timeout, on_line, stdin=None):
+        if stdin == scripts.LORA_CHECK:
+            return 10
+        if stdin == scripts.LORA_FETCH_DRIVE:
+            self.remote.calls.append(("lora_fetch", list(argv[3:])))
+            if fetch == "timeout":
+                raise RemoteError("remote_timeout", "Remote command timed out", retryable=True)
+            return 0 if fetch in ("ok", "corrupt") else 11
+        if stdin == scripts.LORA_FINALIZE:
+            self.remote.calls.append(("lora_finalize", list(argv[3:])))
+            if fetch == "corrupt" and argv[-1] == "drive":
+                return 33
+            return 0
+        return await original_stream(self, argv, timeout=timeout, on_line=on_line, stdin=stdin)
+
+    ProvisionSession.stream = stream
+    try:
+        with client_for(database, connector) as client:
+            client.app.state.comfy_provisioning._lora_drive = "gdrive:nai-colab/loras"
+            login(client, database, "alice")
+            server_id = ready_server(client, database, connector, private_key)
+            profile = client.post("/api/comfy/profiles", headers=ORIGIN, json={
+                "name": "p", "definition": {"library_loras": [item.sha256]}}).json()
+            job = wait_job(client, client.post(
+                f"/api/comfy/servers/{server_id}/provision", headers=ORIGIN,
+                json={"mode": "full", "profile_id": profile["id"]}).json()["id"])
+            assert job["status"] == "succeeded", job["log"]
+            args = ["/hy-tmp/comfyui-nai", item.file_name, item.sha256, str(item.bytes)]
+            assert ("lora_fetch", [*args, "gdrive:nai-colab/loras"]) in connector.calls
+            if fetch in ("ok", "corrupt"):
+                assert ("lora_finalize", [*args, "drive"]) in connector.calls
+            if fetch == "ok":
+                assert uploads == []
+                assert "uploading from this server" not in job["log"]
+            else:
+                assert ("lora_finalize", args) in connector.calls
+                assert uploads == ["/hy-tmp/comfyui-nai/ComfyUI/models/loras/"
+                                   "aoqimirror.safetensors.part"]
+                assert "uploading from this server" in job["log"]
+    finally:
+        ProvisionSession.stream = original_stream
+        del ProvisionSession.put_file
+
+
+def test_lora_drive_env_reaches_provisioning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NAI_SQLITE_PATH", str(tmp_path / "novelai.sqlite3"))
+    monkeypatch.setenv("NAI_COMFY_LORA_DRIVE", "mirror:test/loras/")
+    settings = Settings.from_env()
+    monkeypatch.delenv("NAI_COMFY_LORA_DRIVE")
+
+    configured = create_app(settings, comfy_connector=ProvisionConnector())
+    assert configured.state.comfy_provisioning._lora_drive == "mirror:test/loras"
+    unconfigured = create_app(Settings.from_env(), comfy_connector=ProvisionConnector())
+    assert unconfigured.state.comfy_provisioning._lora_drive is None
+
+    monkeypatch.setenv("NAI_COMFY_LORA_DRIVE", "mirror:test/../loras")
+    with pytest.raises(ValueError, match="NAI_COMFY_LORA_DRIVE"):
+        Settings.from_env()
+
+
+def test_lora_drive_setting_is_validated() -> None:
+    from novelai_api.comfy.provision import validate_lora_drive
+
+    assert validate_lora_drive("gdrive:nai-colab/loras/") == "gdrive:nai-colab/loras"
+    assert validate_lora_drive(None) is None
+    for bad in ("gdrive:", "gdrive:../x", "-o:x", "gdrive:a b", "gdrive:a;b", "nocolon"):
+        with pytest.raises(ValueError):
+            validate_lora_drive(bad)
 
 
 def test_node_script_installs_github_archive_once(shell, tmp_path: Path) -> None:
