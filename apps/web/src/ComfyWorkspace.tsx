@@ -569,7 +569,7 @@ const LorasTab = observer(({ store }: { store: ComfyStore }) => {
     <section className="comfy-card" aria-label="本机 LoRA 库">
       <div className="comfy-card-head">
         <strong>本机 LoRA 库</strong>
-        <span className="subtle">共 {store.loras.length} 个（Anima {animaCount} · SDXL {sdxlCount}），一键连接时自动同步角色完整/切片版与负权 LoRA</span>
+        <span className="subtle">共 {store.loras.length} 个（Anima {animaCount} · SDXL {sdxlCount}）</span>
         <button className="primary" type="button" onClick={() => setUploadingOpen(v => !v)}><Upload size={14} aria-hidden="true" /> 上传 LoRA</button>
       </div>
       {uploadingOpen && <LoraUploadPanel store={store} onDone={() => setUploadingOpen(false)} />}

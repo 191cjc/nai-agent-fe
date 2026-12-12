@@ -30,9 +30,10 @@ from .servers import (
     run_probe,
     validate_host,
 )
-from .ssh import RemoteError, fingerprint_of
+from .ssh import RemoteError, SshTarget, fingerprint_of
 
 MAX_COMMAND = 1000
+COLAB_BRIDGE = ("127.0.0.1", 2302, "root")
 PROFILE_NAME = "自定义镜像（一键连接）"
 HINT = "请粘贴形如 ssh -p 26130 root@i-2.gpushare.com 的命令"
 
@@ -178,12 +179,15 @@ class ConnectService:
         return stem
 
     def _plan(self, user_id: str, profile: str, style_lora: str | None,
-              negative_lora: str | None = None, extra_loras: list[str] | None = None):
-        """Selected profile plus every library LoRA the presets, variants and style refer to."""
+              negative_lora: str | None = None, extra_loras: list[str] | None = None,
+              *, target: SshTarget | None = None):
+        """Defer LoRAs to workflow checks on the production Colab Anima bridge."""
         self._characters.list(user_id)  # offers the default presets on first use
         is_anima = profile in ("anima", "anima-mirror")
         if profile == "anima":
             base_def, profile_name = ANIMA_IMAGE, "Anima v1.0（一键连接）"
+            if target and (target.host, target.port, target.username) == COLAB_BRIDGE:
+                return base_def, profile_name, ("[lora] Colab：检查场景或出图时按需下载 LoRA",)
             char_loras = self._characters.anima_lora_names(user_id)
         elif profile == "anima-mirror":
             base_def, profile_name = ANIMA_CN_IMAGE, "Anima v1.0 国内镜像（一键连接）"
@@ -248,7 +252,7 @@ class ConnectService:
         if job is None:
             definition, profile_name, notes = await asyncio.to_thread(
                 self._plan, user_id, payload.profile, payload.style_lora,
-                payload.negative_lora, payload.extra_loras)
+                payload.negative_lora, payload.extra_loras, target=target)
             job = await self._provisioning.start_job(
                 user_id, server.id, "full", definition, profile_name, install_dir=install_dir,
                 target=target, notes=notes)

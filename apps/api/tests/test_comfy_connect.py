@@ -244,6 +244,92 @@ def test_connect_confirms_unknown_key_detects_custom_image_and_provisions(
         assert foreign["server"]["id"] != server["id"]
 
 
+ANIMA_PRESET_FILES = {
+    "hero_anima.safetensors", "hero_anima_combobody.safetensors",
+    "hero_anima_nostyleleak.safetensors", "strip_anima.safetensors",
+}
+LORA_SELECTION = {
+    "style_lora": "style.safetensors", "negative_lora": "negative.safetensors",
+    "extra_loras": ["extra.safetensors"],
+}
+
+
+@pytest.fixture
+def lora_client(database: Database, private_key: Path):  # noqa: F811
+    host = FakeHost()
+    KeyStore(key_root(database.path)).import_key(private_key)
+    library = LoraLibrary(lora_root(database.path))
+    for name in (*ANIMA_PRESET_FILES, "style.safetensors", "negative.safetensors",
+                 "extra.safetensors", "unused.safetensors"):
+        source = database.path.parent / name
+        source.write_bytes(f"synthetic {name}".encode())
+        library.import_file(source)
+    with client_for(database, FakeHostConnector(host)) as client:
+        login(client, database, "alice")
+        preset = client.post("/api/comfy/character-presets", headers=ORIGIN, json={
+            "name": "Hero", "anima_lora_name": "hero_anima.safetensors",
+            "anima_negative_lora": "strip_anima.safetensors",
+        })
+        assert preset.status_code == 201
+        yield client, host
+
+
+def test_colab_anima_connect_defers_all_loras_on_cold_and_warm_start(lora_client) -> None:
+    client, host = lora_client
+    host.host_keys[("127.0.0.1", 2302)] = host_key()
+    command = {"command": "ssh -p 2302 root@127.0.0.1", "profile": "anima", **LORA_SELECTION}
+    first = client.post("/api/comfy/connect", headers=ORIGIN, json=command).json()
+    assert first["status"] == "needs_confirmation" and first["job"] is None
+    assert not host.calls
+
+    confirmed = {**command, "confirm_fingerprint": first["fingerprint"]}
+    for ready, payload in ((False, confirmed), (True, command)):
+        host.calls.clear()
+        result = client.post("/api/comfy/connect", headers=ORIGIN, json=payload).json()
+        assert result["status"] == "provisioning" and not result["auto_trusted"]
+        assert result["server"]["id"] == first["server"]["id"]
+        assert result["server"]["probe"]["comfyui_ready"] is ready
+        assert wait_job(client, result["job"]["id"])["status"] == "succeeded"
+        assert [name for name, _ in host.calls if name not in ("probe", "http")] == [
+            "base", *["node"] * 3, *["model"] * 8, "start",
+        ]
+        models = {args[2]: args[3] for name, args in host.calls if name == "model"}
+        assert models["anima-base-v1.0.safetensors"].startswith("https://huggingface.co/")
+        start = host.calls.index(("start", ["/root/comfyui-nai", "8188"]))
+        assert host.calls[start + 1] == ("http", ["GET", "/system_stats"])
+        assert not host.uploads
+
+    host.host_keys[("127.0.0.1", 2302)] = host_key()
+    changed = client.post("/api/comfy/connect", headers=ORIGIN, json=command)
+    assert changed.status_code == 409 and changed.json()["code"] == "ssh_host_key_mismatch"
+
+
+@pytest.mark.parametrize(("hostname", "port", "username", "profile"), [
+    ("gpu.example.com", 2302, "root", "anima"),
+    ("127.0.0.1", 2301, "root", "anima"),
+    ("127.0.0.1", 2302, "ubuntu", "anima"),
+    ("127.0.0.1", 2302, "root", "anima-mirror"),
+    ("127.0.0.1", 2302, "root", "sdxl"),
+])
+def test_other_connections_still_prepare_selected_loras(
+    lora_client, hostname, port, username, profile,
+) -> None:
+    client, host = lora_client
+    public = host_key()
+    host.host_keys[(hostname, port)] = public
+    result = client.post("/api/comfy/connect", headers=ORIGIN, json={
+        "command": f"ssh -p {port} {username}@{hostname}", "profile": profile,
+        "confirm_fingerprint": asyncssh.import_public_key(public).get_fingerprint(),
+        **LORA_SELECTION,
+    }).json()
+    assert wait_job(client, result["job"]["id"])["status"] == "succeeded"
+    expected = {"style.safetensors", "negative.safetensors", "extra.safetensors"}
+    if profile != "sdxl":
+        expected.update(ANIMA_PRESET_FILES)
+    assert host.present_loras == expected
+    assert len(host.uploads) == len(expected)
+
+
 def test_connect_without_custom_image_uses_default_dir_and_reports_failures(
     database: Database, private_key: Path,  # noqa: F811
 ) -> None:

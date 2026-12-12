@@ -538,7 +538,16 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
     `"sdxl"` for compatibility; web defaults to `"anima"`) plus optional `negative_lora` and
     `extra_loras`, uploading `anima_lora_names` (including bound `anima_negative_lora`), sibling
     full/`_combobody`/`_nostyleleak` variants present in the local library, `style_lora`,
-    `negative_lora`, and `extra_loras` for Anima profiles.
+    `negative_lora`, and `extra_loras` for Anima profiles except the Colab bridge below.
+  - For `profile="anima"` and the pinned target `root@127.0.0.1:2302`, both first connection
+    and reconnect use `ANIMA_IMAGE` without library LoRAs. Retain preset seeding, SSH trust,
+    nodes, base models, start and verification. Scene checks and the run worker call
+    `_check_with_loras` to fetch only missing workflow LoRAs before rechecking requirements.
+    Do not infer this policy from a GPU model or port alone. Other hosts, users, ports,
+    `anima-mirror`, SDXL and explicitly saved profiles retain their existing selection rules.
+    `NAI_SKIP_LORA_PREFETCH=1` affects bridge setup only; the website plan is independent.
+    Exercise `POST /api/comfy/connect` with populated synthetic presets and variants in
+    `test_comfy_connect.py`, not just an empty `anima-colab` saved-profile provision.
 - Anima scene compiler (`comfy/scene.py`, `comfy/style_presets.py`, `comfy/auto_base.py`):
   - Dispatch: `is_anima_checkpoint(scene.sampler.checkpoint)` (`checkpoint.lower().startswith("anima")`).
     SDXL (`NoobAI-XL-v1.1.safetensors`) remains fully supported for legacy scenes and frozen replay.
