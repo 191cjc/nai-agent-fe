@@ -1,4 +1,5 @@
 import { ApiFailure, errorText, type WorkspaceApi } from './api'
+import { checkedColabStatus, type ColabGpu } from './comfy-colab.ts'
 import type { Joint, Region, Scene } from './scene-geometry'
 
 export interface ComfyKey { id: string; name: string; algorithm: string; fingerprint: string; created_at: number }
@@ -68,6 +69,8 @@ export interface ComfyTraining {
   error_code: string | null; created_at: number; updated_at: number; finished_at: number | null; training_set_id?: string | null
 }
 export const TRAINING_ACTIVE: readonly ComfyTrainingStatus[] = ['preparing', 'uploading', 'training', 'importing']
+export const retentionPending = (item: ComfyTraining): boolean =>
+  item.status === 'failed' && item.error_code === 'comfy_training_retention_pending'
 export interface ComfyLoraLabels { display_name: string; kind: ComfyLoraKind; arch?: ComfyLoraArch; note: string }
 export interface ComfyLora extends ComfyLoraLabels { arch: ComfyLoraArch; sha256: string; file_name: string; bytes: number; created_at: number }
 export interface ComfyProfile { id: string; name: string; definition: ComfyProfileDefinition; created_at: number; updated_at: number }
@@ -200,6 +203,9 @@ export class ComfyApi {
   deleteTrainingSet(id: string) { return this.api.comfy<void>(`/api/comfy/training-sets/${id}`, { method: 'DELETE' }) }
   createTraining(input: ComfyTrainingCreate) { return this.api.comfy<ComfyTraining>('/api/comfy/trainings', json(input)) }
   stopTraining(id: string) { return this.api.comfy<ComfyTraining>(`/api/comfy/trainings/${id}/stop`, { method: 'POST' }) }
+  retryTrainingRetention(id: string) {
+    return this.api.comfy<ComfyTraining>(`/api/comfy/trainings/${id}/retention/retry`, { method: 'POST', redirect: 'error' })
+  }
   importTrainingArtifact(id: string, fileName: string) {
     return this.api.comfy<ComfyTraining>(`/api/comfy/trainings/${id}/import`, json({ file_name: fileName }))
   }
@@ -248,6 +254,29 @@ export class ComfyApi {
   deleteRun(id: string) { return this.api.comfy<void>(`/api/comfy/runs/${id}`, { method: 'DELETE' }) }
   deleteImage(id: string) { return this.api.comfy<void>(`/api/comfy/images/${id}`, { method: 'DELETE' }) }
   image(path: string, signal?: AbortSignal) { return this.api.comfyImage(path, signal) }
+
+  colab(signal?: AbortSignal) {
+    return this.api.comfy<unknown>('/api/comfy/colab', { signal }).then(checkedColabStatus)
+  }
+  startColab(gpu: ColabGpu, signal?: AbortSignal) {
+    return this.api.comfy<unknown>('/api/comfy/colab/start', { ...json({ gpu }), signal }).then(checkedColabStatus)
+  }
+  cancelColab(signal?: AbortSignal) {
+    return this.api.comfy<unknown>('/api/comfy/colab/cancel', { method: 'POST', signal }).then(checkedColabStatus)
+  }
+  mountColabDrive(signal?: AbortSignal) {
+    return this.api.comfy<unknown>('/api/comfy/colab/drive/mount', { method: 'POST', redirect: 'error', signal }).then(checkedColabStatus)
+  }
+  colabDriveConsent(requestId: string, signal?: AbortSignal) {
+    return this.api.comfy<unknown>('/api/comfy/colab/drive/consent', {
+      ...json({ request_id: requestId }), redirect: 'error', cache: 'no-store', signal,
+    })
+  }
+  confirmColabDrive(requestId: string, signal?: AbortSignal) {
+    return this.api.comfy<unknown>('/api/comfy/colab/drive/confirm', {
+      ...json({ request_id: requestId }), redirect: 'error', signal,
+    }).then(checkedColabStatus)
+  }
 
   connect(
     command: string,
@@ -322,6 +351,14 @@ const MESSAGES: Record<string, string> = {
   comfy_profile_required: '请选择环境配置。',
   comfy_provision_active: '这台服务器正在初始化，请等待完成或停止。',
   comfy_provision_not_found: '初始化记录不存在。',
+  colab_not_ready: 'Colab 尚未就绪，请在 GPU 面板核对连接和初始化状态。',
+  colab_forbidden: '当前账号未启用 Colab 作图。',
+  colab_training_unavailable: '此桥接端口不接受网页训练任务，请使用单独授权的 Colab 训练流程。',
+  colab_drive_unmounted: 'Google Drive 未挂载，请在 GPU 面板重新挂载。',
+  colab_lora_missing: 'Google Drive 中缺少所需的 LoRA，请核对云端副本。',
+  colab_lora_timeout: '从 Google Drive 读取 LoRA 超时，请检查挂载状态。',
+  colab_lora_invalid: 'Google Drive 中的 LoRA 未通过校验，请核对云端副本。',
+  colab_lora_failed: '从 Google Drive 读取 LoRA 失败，请检查挂载状态和文件权限。',
   comfy_workflow_ui_format: '这是 ComfyUI 普通保存格式。请在 ComfyUI 中使用「导出 (API)」并上传导出的文件。',
   comfy_workflow_invalid: '工作流 JSON 无效。',
   comfy_binding_invalid: '参数绑定无效，请检查节点与输入。',
@@ -365,6 +402,8 @@ const MESSAGES: Record<string, string> = {
   comfy_scene_draft_conflict: '场景草稿已在其他设备或标签页中修改。',
   comfy_pose_upload_failed: '骨架图上传到 ComfyUI 失败。',
   comfy_training_not_found: '训练记录不存在。',
+  comfy_training_retention_pending: '权重备份或校验尚未完成，请检查存储和连接状态。',
+  comfy_training_retention_unavailable: '暂时无法核验或保存训练权重，请检查存储和备份状态。',
   comfy_training_active: '这台服务器上已有训练在进行，请等它结束或先停止。',
   comfy_training_name_taken: '输出文件名已被本机 LoRA 库或其他训练使用，请换一个。',
   comfy_training_name_invalid: '输出文件名只能用字母、数字、下划线、点和短横线。',
@@ -375,7 +414,8 @@ const MESSAGES: Record<string, string> = {
   comfy_training_disk_full: '本服务器磁盘空间不足。',
 }
 
-export function comfyErrorText(error: unknown): string {
+export function comfyErrorText(error: unknown, safeError?: string): string {
+  if (safeError) return error instanceof ApiFailure && error.code.startsWith('colab_') ? MESSAGES[error.code] ?? safeError : safeError
   // The connect parser explains in Chinese which part of the pasted command is wrong.
   if (error instanceof ApiFailure && error.code === 'comfy_ssh_command_invalid' && /[\u3400-\u9fff]/.test(error.message)) return error.message
   if (error instanceof ApiFailure && MESSAGES[error.code]) return MESSAGES[error.code]

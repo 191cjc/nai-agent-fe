@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ComfyServer } from './comfy-api'
 import {
-  SERVER_STORAGE_KEY, isSavedCommand, rememberedServerId, saveServerId, sshCommand, type ServerStorage,
+  SERVER_STORAGE_KEY, isColabServer, isSavedCommand, rememberedServerId, saveServerId, sshCommand, type ServerStorage,
 } from './comfy-server-memory.ts'
 
 const server = (id: string, port: number, updated: number, status: ComfyServer['status'] = 'ready') =>
@@ -17,6 +17,13 @@ const memory = (): ServerStorage & { data: Map<string, string> } => {
 test('ssh command omits the default port', () => {
   assert.equal(sshCommand(server('a', 30587, 1)), 'ssh -p 30587 root@a.example.test')
   assert.equal(sshCommand(server('b', 22, 1)), 'ssh root@b.example.test')
+})
+
+test('the fixed drawing bridge is not a generic training server', () => {
+  const drawing = { host: '127.0.0.1', port: 2302, username: 'root' }
+  assert.equal(isColabServer(drawing), true)
+  assert.equal(isColabServer({ ...drawing, host: 'gpu.example.test' }), false)
+  assert.equal(isColabServer({ ...drawing, port: 2301 }), false)
 })
 
 test('the remembered ready server wins, else the newest ready one', () => {

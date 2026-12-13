@@ -5,6 +5,7 @@ import {
   ComfyApi, DEFAULT_ANIMA_TRAINING_PARAMS, DEFAULT_TRAINING_PARAMS, comfyErrorText,
   type ComfyServer, type ComfyTrainingArch, type ComfyTrainingParams, type ComfyTrainingSet,
 } from './comfy-api'
+import { isColabServer } from './comfy-server-memory.ts'
 import { trainingItems } from './dataset-export'
 
 const TRIGGER = /^[A-Za-z0-9][A-Za-z0-9_]{1,39}$/
@@ -43,7 +44,8 @@ export function TrainingLauncher({ api, client, source, onClose, onStarted }: {
   useEffect(() => () => controller.current?.abort(), [])
   useEffect(() => {
     void comfy.servers().then(items => {
-      const ready = items.filter(server => server.status === 'ready').sort((a, b) => (b.probed_at ?? 0) - (a.probed_at ?? 0))
+      const ready = items.filter(server => server.status === 'ready' && !isColabServer(server))
+        .sort((a, b) => (b.probed_at ?? 0) - (a.probed_at ?? 0))
       setServers(ready)
       setServerId(current => current || ready[0]?.id || '')
     }).catch(() => setServers([]))

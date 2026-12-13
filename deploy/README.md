@@ -10,6 +10,84 @@ images are privately retained until explicitly deleted under
 sessions, generation parameters and experiment metadata persist in SQLite;
 PNG bytes never enter SQLite or the web root.
 
+## Optional Colab GPU control
+
+The ComfyUI GPU menu can request a paid **A100** or an explicitly selected
+**H100** for the one operator named by `NAI_COMFY_COLAB_OWNER_ID`. Leave it
+unset to disable the feature. Use the operator's canonical workspace user UUID
+from their authenticated session, not a token, label or Colab identifier. The
+operator supplies this value privately. No database changes are required.
+The local drawing bridge on port `2302` remains reserved even when control is
+disabled. Disabling the owner blocks manual drawing on this bridge too; it
+does not restore GPU rclone or SFTP. New website training submissions cannot
+take over the bridge. Use the separately authorized Colab training controller.
+
+Follow [the SSH-only host and consent setup](colab/README.md) **before**
+enabling the owner. The old bridge is incompatible even if prefetch is off.
+The staged scripts, reviewed CLI version and root-owned consent policy are
+checked before acquisition. The real Google client, scope and callback still
+require independent operator validation. Fail closed on a mismatch. Stage
+these host changes only during a separately approved idle window, never on
+an active training bridge. Install the fixed path trigger below as part of
+that setup. It cannot run a browser-supplied command, start another unit, or
+allocate a GPU by itself. Keep `NoNewPrivileges=yes`; do not grant sudo access.
+
+```sh
+sudo install -m 0644 -o root -g root deploy/novelai-colab-nai2.path /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now novelai-colab-nai2.path
+sudo systemctl is-active novelai-colab-nai2.path
+```
+
+Set the owner in `/etc/novelai/api.env` privately, then use the normal idle-gated
+API-first release. Verify the GPU menu with that account without starting a paid
+request. A running `novelai-grab-nai2.service` is read-only here. Do not launch
+the separate CLI grabber while a website request is active. The single API
+worker owns retries (12 attempts, 300 seconds apart); closing the tab does not
+stop them. Do not restart the API during acquisition. A restart interrupts the
+loop and never replays a paid request. Recheck Colab sessions and the bridge
+before retrying. Cancelling stops future attempts, not a submitted assignment,
+an existing bridge or a rental. A failed SSH check may still mean a paid session
+exists. Release remains a separate operator action. To disable, wait for idle,
+remove the owner setting at the next guarded release and disable the path unit;
+leave the active bridge alone.
+
+For a managed drawing session, verify the pinned `nai2` bridge, hardware and
+native mount before explicitly connecting Anima. Only the owner can open a
+pending Google challenge. Never record the consent URL, code, account, CLI
+output or session endpoint, including in proxy or browser diagnostics. Only
+a real mount with a readable `MyDrive/nai-colab/loras` directory counts. A
+current provisioning job and healthy ComfyUI are required before drawing.
+Check a synthetic mirror hit, a cache repeat and a blocked missing hash during
+authorized acceptance. No GPU rclone, library prefetch or website SFTP fallback
+is used on that target. Other hosts retain `NAI_COMFY_LORA_DRIVE` behavior.
+
+## Optional LoRA recovery and publication
+
+`NAI_COMFY_LORA_RETENTION=1` enrolls new website trainings only. Default `0`.
+It grants no permission to train, import old runs or reconcile a live external
+controller. Before enabling, independently verify the `novelai` user's backend
+`/usr/local/bin/rclone`, existing private configuration and loopback proxy,
+access to `gdrive:nai-colab/loras/` and private `train-retention/` staging,
+and adequate local space for recovery, import and the storage reserve. Verify
+with synthetic weights during a separately approved acceptance window.
+
+Preserve `lora-retention/` beside SQLite together with the library, including
+across rollbacks. Only managed backups rotate. Trainer-owned outputs, explicitly
+kept versions, unrelated jobs and shared objects are never swept. Publication
+requires the unnumbered final, a verified local import and SHA-256 readback of
+the Drive mirror. The owner's **retry retention** action retries publication
+or cleanup, never training. A library object without its matching metadata
+(including after an interrupted import) requires separate operator review.
+Never adopt or remove it based only on its digest filename. The private
+recovery copy stays protected. Do not disable retention mid-job. On a rollback,
+wait for idle and keep the journals for recovery with compatible code.
+
+Future external controllers must explicitly enroll each new run and supply
+completion and release evidence via `ExternalRetention`. No existing controller
+is converted. See the [training contract](../.trellis/spec/backend/lora-training-contract.md)
+for the exact source layout and cleanup conditions.
+
 ## One-command redeployment
 
 After the one-time host setup below, run from the checkout (or invoke the

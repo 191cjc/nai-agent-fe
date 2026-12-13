@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
-import { ChevronDown, Download, Plus, Type, RefreshCw, Server, Square, Trash2, Upload, Wand2, X } from 'lucide-react'
+import { ChevronDown, Download, ExternalLink, Plus, Type, RefreshCw, Server, Square, Trash2, Upload, Wand2, X } from 'lucide-react'
 import {
-  MODEL_FOLDERS, failureText,
+  MODEL_FOLDERS, failureText, retentionPending,
   TRAINING_ACTIVE, type ComfyConnectProfile, type ComfyCustomNode, type ComfyImage, type ComfyLora, type ComfyLoraArch,
   type ComfyTrainingStatus, type ComfyLoraKind, type ComfyLoraLabels, type ComfyModelFile, type ComfyProfile,
   type ComfyProfileDefinition, type ComfyRunDetail, type ComfyServer, type ComfyServerInput, type ComfyTrainingSet, type ComfyTrainingSetStatus,
 } from './comfy-api'
 import { TrainingLauncher } from './TrainingLauncher'
+import { COLAB_REASONS, COLAB_STATES, type ColabGpu, type ColabStore } from './comfy-colab.ts'
+import { isColabServer } from './comfy-server-memory.ts'
 import type { ComfyStore, ComfyTab } from './comfy-store'
 import { ProvisionJobView, RUN_STATUS, RunLine, time } from './ComfyShared'
 import { LetteringEditor } from './LetteringEditor'
@@ -42,6 +44,83 @@ const CONNECT_PROFILES: [ComfyConnectProfile, string][] = [
   ['sdxl', 'NoobAI-XL（旧版）'],
 ]
 
+const ColabStart = observer(({ colab }: { colab: ColabStore }) => {
+  const [gpu, setGpu] = useState<ColabGpu>('A100')
+  const start = () => {
+    if (window.confirm(`确认申请 Colab ${gpu}？分配成功后会消耗付费算力。\n只申请 ${gpu}，每 5 分钟重试，最多尝试 12 次。关闭页面不会停止申请，取消重试不会释放已分配的 GPU。`)) {
+      void colab.start(gpu)
+    }
+  }
+  return <div className="comfy-colab-actions">
+    <div className="comfy-colab-models" role="group" aria-label="申请的 GPU 型号">
+      {(['A100', 'H100'] as const).map(model => <button type="button" key={model} aria-pressed={model === gpu}
+        disabled={colab.pending === 'start'} onClick={() => setGpu(model)}>{model}</button>)}
+    </div>
+    <button type="button" className="primary" disabled={!!colab.pending} onClick={start}>
+      {colab.pending === 'start' ? '提交中…' : `申请 ${gpu}`}
+    </button>
+  </div>
+})
+
+const ColabControls = observer(({ store }: { store: ComfyStore }) => {
+  const { colab } = store
+  const { status, pending, error } = colab
+  const requestId = status?.request_id
+  useEffect(() => colab.dismissConsent, [colab])
+  useEffect(() => {
+    if (status?.state !== 'mounted' && store.connectConfirm?.colab) store.dismissConnectConfirm()
+  }, [status?.state, store])
+  if (status?.state === 'disabled') return null
+  const label = status ? COLAB_STATES[status.state] : error ? '状态未知' : '查询中…'
+  const showAttempt = status && (status.attempt > 0 || colab.cancellable)
+  return <section className="comfy-colab" aria-label="Colab 抢卡">
+    <div className="comfy-colab-row">
+      <strong>Colab 抢卡</strong>
+      <span role="status" className="comfy-colab-status" data-state={status?.state}>
+        {status?.gpu && `${status.gpu} · `}{label}{showAttempt && ` · 尝试 ${status.attempt}/12`}
+      </span>
+      <button type="button" className="icon-button" title="刷新 Colab 状态" aria-label="刷新 Colab 状态"
+        disabled={!!pending} onClick={colab.refresh}><RefreshCw size={14} aria-hidden="true" /></button>
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {status && (status.reason || status.retry_at) && <p>
+      {status.reason && COLAB_REASONS[status.reason]}{status.reason && status.retry_at && ' · '}
+      {status.retry_at && <>下次重试 <time dateTime={status.retry_at}>{new Date(status.retry_at).toLocaleTimeString('zh-CN', { hour12: false })}</time></>}
+    </p>}
+    {colab.billing && (colab.ready ? <p>GPU 正在计费。</p> : <p className="comfy-colab-billing" role="alert">
+      {!status || status.state === 'blocked' || status.state === 'external' || status.state === 'failed'
+        ? 'GPU 可能仍在计费，请核对 Colab 会话。' : 'GPU 已开始计费，尚不能作图。'}关闭页面不会释放 GPU。
+    </p>)}
+    {colab.startable && <ColabStart colab={colab} />}
+    {(colab.startable || colab.cancellable) && <p>每 5 分钟重试，最多尝试 12 次，不切换型号。</p>}
+    {(colab.cancellable || status?.state === 'stopping' || status?.state === 'cancelled') && <div className="comfy-colab-row">
+      <p>取消只停止重试，不释放 GPU。</p>
+      {colab.cancellable && <button type="button" className="text-action danger" disabled={!!pending} onClick={colab.cancel}>
+        <Square size={12} aria-hidden="true" />{pending === 'cancel' ? '停止中…' : '取消重试'}
+      </button>}
+    </div>}
+    {status?.state === 'drive_required' && <div className="comfy-colab-row">
+      <p>使用当前 GPU，不重新申请。</p>
+      <button type="button" className="primary" disabled={!!pending} onClick={colab.mount}>
+        {pending === 'mount' ? '提交中…' : status.reason ? '重新挂载 Google Drive' : '挂载 Google Drive'}
+      </button>
+    </div>}
+    {status?.state === 'authorizing' && requestId && <div className="comfy-colab-actions">
+      <button type="button" className={colab.canConfirm ? 'secondary' : 'primary'} disabled={!!pending}
+        onClick={() => void colab.consent(requestId, window.open.bind(window))}>
+        <ExternalLink size={14} aria-hidden="true" />{pending === 'consent' ? '核对中…' : colab.canConfirm ? '重新打开授权页' : '前往 Google 授权'}
+      </button>
+      <button type="button" className={colab.canConfirm ? 'primary' : 'secondary'} disabled={!!pending || !colab.canConfirm}
+        onClick={() => void colab.confirm(requestId)}>{pending === 'confirm' ? '确认中…' : '我已完成授权'}</button>
+    </div>}
+    {colab.mounted && <div className="comfy-colab-row">
+      <p>海外模板 · SSH 2302</p>
+      <button type="button" className="primary" disabled={!store.canConnectColab || !!store.connectConfirm}
+        onClick={() => void store.connect('colab')}>连接 Anima</button>
+    </div>}
+  </section>
+})
+
 /** Compact GPU server selector + one-line SSH connect popover anchored to the workspace header. */
 const GpuConnectPopover = observer(({ store, onClose }: { store: ComfyStore; onClose: () => void }) => {
   const server = store.servers.find(item => item.id === store.connectServerId)
@@ -55,8 +134,9 @@ const GpuConnectPopover = observer(({ store, onClose }: { store: ComfyStore; onC
     <label className="field"><span>当前作图服务器</span>
       <select value={store.serverId} onChange={event => store.setServer(event.target.value)}>
         <option value="">选择已就绪服务器…</option>
-        {store.readyServers.map(item => <option key={item.id} value={item.id}>{item.name}{item.probe?.comfyui_ready ? ' · ComfyUI 就绪' : ' · 未启动'}</option>)}
+        {store.readyServers.map(item => <option key={item.id} value={item.id}>{item.name}{store.isComfyReady(item) ? ' · ComfyUI 就绪' : ' · 未启动'}</option>)}
       </select></label>
+    <ColabControls store={store} />
     <div className="comfy-gpu-divider" />
     {!store.keys.length && <p className="subtle">⚠ 还没有导入 SSH 密钥，请先按「服务器」页说明导入。</p>}
     <form className="comfy-gpu-connect" onSubmit={event => { event.preventDefault(); void store.connect() }}>
@@ -67,12 +147,16 @@ const GpuConnectPopover = observer(({ store, onClose }: { store: ComfyStore; onC
       <div className="scene-connect-form">
         <input value={store.connectCommand} maxLength={1000} placeholder="粘贴 ssh -p 26130 root@..." aria-label="粘贴 ssh 登录命令"
           onChange={event => store.setConnectCommand(event.target.value)} />
-        <button className="primary" type="submit" disabled={store.acting || !store.connectCommand.trim()}>连接</button>
+        <button className="primary" type="submit" disabled={!store.canConnectManual}>连接</button>
       </div>
     </form>
-    {store.connectConfirm && <div className="comfy-hostkey">
+    {store.connectConfirm && (!store.connectConfirm.colab || store.colab.mounted) && <div className="comfy-hostkey">
       <p>首次连接 {store.connectConfirm.server.host}:{store.connectConfirm.server.port}，请核对指纹：<code>{store.connectConfirm.fingerprint}</code></p>
-      <button className="primary" type="button" disabled={store.acting} onClick={() => void store.connect(true)}>信任并连接</button>
+      <div className="comfy-card-head">
+        <button className="primary" type="button" disabled={store.acting || (store.connectConfirm.colab && !store.canConnectColab)}
+          onClick={() => void store.connect('confirm')}>信任并连接</button>
+        <button className="text-action" type="button" disabled={store.acting} onClick={store.dismissConnectConfirm}>取消</button>
+      </div>
     </div>}
     {server && job && <details className="scene-job" open={job.status !== 'succeeded'}>
       <summary>准备进度 · {server.name} ({job.status === 'running' ? '进行中' : job.status === 'succeeded' ? '已完成' : '异常'})</summary>
@@ -92,11 +176,19 @@ export const ComfyWorkspace = observer(({ store, footer }: { store: ComfyStore; 
   }, [])
   const showGpu = gpuOpen || Boolean(store.connectConfirm)
   const active = store.activeServer
+  const colab = store.colab
+  const watchColab = showGpu || (!!active && isColabServer(active)) || (store.tab === 'servers' && store.servers.some(isColabServer))
+  useEffect(() => {
+    if (!watchColab) return
+    void colab.open()
+    return colab.close
+  }, [colab, watchColab])
+  const healthy = active && store.isComfyReady(active)
   const provJob = store.activeProvisionJob
-  const gpuState = store.connectConfirm || provJob?.status === 'running' ? 'busy' : active?.probe?.comfyui_ready ? 'ok' : 'idle'
+  const gpuState = store.connectConfirm || provJob?.status === 'running' ? 'busy' : healthy ? 'ok' : 'idle'
   const gpuLabel = store.connectConfirm ? '待确认主机密钥'
     : provJob?.status === 'running' ? `${store.servers.find(s => s.id === store.connectServerId)?.name ?? 'GPU'} · 准备中…`
-      : active ? `${active.name}${active.probe?.comfyui_ready ? ' · 就绪' : ''}` : '未连接 GPU'
+      : active ? `${active.name}${healthy ? ' · 就绪' : ''}` : '未连接 GPU'
   const renderTab = ([tab, label]: [ComfyTab, string]) => (
     <button key={tab} type="button" className={store.tab === tab ? 'active' : ''}
       aria-current={store.tab === tab ? 'page' : undefined} onClick={() => store.setTab(tab)}>
@@ -280,10 +372,13 @@ const ServerCard = observer(({ store, server, onEdit }: { store: ComfyStore; ser
   const job = store.provisionJobs[server.id]
   const running = job?.status === 'running'
   const probe = server.probe
+  const healthy = store.isComfyReady(server)
+  const colab = isColabServer(server)
+  const canProvision = !store.acting && !running && (!colab || store.canConnectColab)
   const selectedProfile = profileId || store.profiles[0]?.id || ''
   return <section className="comfy-card" aria-label={server.name}>
     <div className="comfy-card-head"><strong>{server.name}</strong><span className="subtle">{server.username}@{server.host}:{server.port} · 密钥 {server.key_name ?? '（缺失）'}</span>
-      <span className={`comfy-badge ${probe?.comfyui_ready ? 'ok' : ''}`}>{server.status !== 'ready' ? '待确认主机密钥' : probe?.comfyui_ready ? 'ComfyUI 就绪' : probe?.comfyui_installed ? 'ComfyUI 未运行' : probe ? '未安装 ComfyUI' : '未检测'}</span></div>
+      <span className={`comfy-badge ${healthy ? 'ok' : ''}`}>{server.status !== 'ready' ? '待确认主机密钥' : healthy ? 'ComfyUI 就绪' : colab ? 'Colab 未就绪' : probe?.comfyui_installed ? 'ComfyUI 未运行' : probe ? '未安装 ComfyUI' : '未检测'}</span></div>
     {server.pending_host_key_fingerprint && <div className="comfy-hostkey">
       <p>{server.host_key_fingerprint ? '扫描到的新主机密钥（与已信任的不同）：' : '首次连接，请核对主机密钥指纹：'}<code>{server.pending_host_key_fingerprint}</code></p>
       <button className="secondary" type="button" disabled={store.acting} onClick={() => void store.trustHostKey(server.id, server.pending_host_key_fingerprint!)}>信任此主机密钥</button></div>}
@@ -304,8 +399,8 @@ const ServerCard = observer(({ store, server, onEdit }: { store: ComfyStore; ser
     {server.status === 'ready' && <div className="comfy-provision">
       <label className="field"><span>环境配置</span><select value={selectedProfile} onChange={event => setProfileId(event.target.value)}>
         {!store.profiles.length && <option value="">先在「环境配置」创建</option>}{store.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
-      <button className="primary" type="button" disabled={store.acting || running || !selectedProfile} onClick={() => void store.provision(server.id, 'full', selectedProfile)}>初始化并启动</button>
-      <button className="secondary" type="button" disabled={store.acting || running} onClick={() => void store.provision(server.id, 'start', null)}>仅启动</button>
+      <button className="primary" type="button" disabled={!canProvision || !selectedProfile} onClick={() => void store.provision(server.id, 'full', selectedProfile)}>初始化并启动</button>
+      <button className="secondary" type="button" disabled={!canProvision} onClick={() => void store.provision(server.id, 'start', null)}>仅启动</button>
       <button className="text-action" type="button" disabled={store.acting || running || !probe?.comfyui_running} onClick={() => void store.stopComfy(server.id)}>停止</button>
     </div>}
     {job && <ProvisionJobView store={store} serverId={server.id} job={job} />}
@@ -374,31 +469,38 @@ const TrainingTab = observer(({ store }: { store: ComfyStore }) => {
   return <div className="comfy-servers"><TrainingSets store={store} /><section className="comfy-card" aria-label="LoRA 训练">
     <div className="comfy-card-head"><strong>训练记录</strong>
       <span className="subtle">训练完成后最终版自动入库，中间存档可按需入库</span>
-      <button className="icon-button" type="button" aria-label="刷新" disabled={store.acting} onClick={() => void store.loadTrainings()}><RefreshCw size={14} aria-hidden="true" /></button></div>
+      <button className="icon-button" type="button" aria-label="刷新" disabled={store.acting || !!store.retryingRetentionId} onClick={() => void store.loadTrainings()}><RefreshCw size={14} aria-hidden="true" /></button></div>
     {!store.trainings.length && <p className="subtle">还没有训练记录。</p>}
     {store.trainings.map(item => {
       const active = TRAINING_ACTIVE.includes(item.status)
+      const pending = retentionPending(item)
       const percent = item.step && item.total_steps ? Math.min(100, Math.round(item.step / item.total_steps * 100)) : null
       return <article key={item.id} className="training-item">
         <div className="comfy-card-head">
           <span className={`lora-arch-badge ${item.arch ?? 'sdxl'}`}>{item.arch === 'anima' ? 'Anima' : 'SDXL'}</span>
           <strong>{item.display_name || item.output_name}</strong>
           <span className="subtle">{item.kind === 'character' ? '角色' : '画风'} · 触发词 <code>{item.trigger}</code> · {item.output_name}.safetensors · {item.image_count} 张{item.training_set_id ? `（${setName(item.training_set_id)}）` : ''} · {serverName(item.server_id)} · {time(item.created_at)}</span>
-          <span className={`comfy-status ${item.status}`}>{TRAINING_STATUS[item.status]}</span>
+          <span className={`comfy-status ${pending ? 'importing' : item.status}`}>{pending ? '待核验或清理' : TRAINING_STATUS[item.status]}</span>
+          {pending && <button className="text-action" type="button" disabled={store.acting || !!store.retryingRetentionId}
+            onClick={() => void store.retryTrainingRetention(item.id)}>
+            <RefreshCw size={14} aria-hidden="true" /> {store.retryingRetentionId === item.id ? '正在重试…' : '重试核验与清理'}
+          </button>}
           {active && <button className="text-action danger" type="button" disabled={store.acting}
             onClick={() => { if (window.confirm('停止这次训练？已保存的阶段存档仍可入库。')) void store.stopTraining(item.id) }}>停止</button>}</div>
         <p className="subtle">{item.params.epochs} 轮 · dim {item.params.network_dim}/{item.params.network_alpha} · UNet {item.params.unet_lr} · TE {item.params.text_encoder_lr} · batch {item.params.batch_size} · {item.params.resolution}px</p>
         {(item.step !== null || item.status === 'training') && <p>
           {percent !== null ? <><progress max={100} value={percent} /> {item.step} / {item.total_steps} 步（{percent}%）</> : '等待训练开始（缓存潜变量）…'}
           {item.epoch !== null && ` · 第 ${item.epoch} / ${item.params.epochs} 轮`}{item.loss !== null && ` · loss ${item.loss.toFixed(4)}`}</p>}
-        {item.error_code && <p className="alert">{failureText(item.error_code)}</p>}
+        {item.error_code && <p className="alert">{pending
+          ? '训练已结束，最终权重校验或临时文件清理尚未完成。重试不会重新训练。'
+          : failureText(item.error_code)}</p>}
         {item.artifacts.length > 0 && <table className="comfy-table"><thead><tr><th>存档</th><th>大小</th><th /></tr></thead><tbody>
           {item.artifacts.map(artifact => <tr key={artifact.file_name}>
             <td>{artifact.final ? '最终版' : `第 ${artifact.epoch} 轮`} · {artifact.file_name}</td><td>{(artifact.bytes / 1024 ** 2).toFixed(0)} MiB</td>
             <td>{artifact.lora_sha256 ? <span className="scene-row-actions"><span className="subtle">已入库</span>
               {item.arch === 'anima' && item.kind === 'character' && <button className="text-action" type="button" disabled={store.acting}
                 onClick={() => { if (window.confirm(`为 ${artifact.file_name} 生成组合切片版（去深层 + cross_attn×0.3）并入库？`)) void store.sliceLora(artifact.lora_sha256!, 'combobody') }}> · 生成组合切片</button>}</span>
-              : <button className="text-action" type="button" disabled={store.acting || (artifact.final && active)}
+              : <button className="text-action" type="button" disabled={store.acting || store.retryingRetentionId === item.id || (artifact.final && (active || pending))}
                   onClick={() => void store.importTrainingArtifact(item.id, artifact.file_name)}>下载入库</button>}</td></tr>)}
         </tbody></table>}
       </article>

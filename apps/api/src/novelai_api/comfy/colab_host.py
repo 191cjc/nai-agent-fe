@@ -1,0 +1,292 @@
+"""Fixed Linux host operations for the website's nai2 Colab bridge."""
+
+import asyncio
+import hashlib
+import hmac
+import os
+import re
+import secrets
+import shlex
+import stat
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager, suppress
+from pathlib import Path
+from typing import Literal
+
+from .colab_mount import consent_policy, run_mount
+from .colab_mount import valid_consent_url as valid_consent_url
+
+Gpu = Literal["A100", "H100"]
+
+_HOME = Path("/var/lib/novelai")
+_CLI = _HOME / "colab-cli/colab.sh"
+_BRIDGE = _HOME / "colab-bridge"
+_IDENTITY = _HOME / ".ssh/colab_ed25519"
+_PORT = 2302
+_SYSTEMCTL = "/usr/bin/systemctl"
+_BRIDGE_UNIT = "novelai-colab-bridge@nai2.service"
+_ASSIGNMENT_KEY = secrets.token_bytes(32)
+_STAGED = {
+    "bridge.sh": "46772b79237607d1c93750e678aab0ec794f88c503090f299d5bf884e679d8a0",
+    "remote-setup.sh": "5a8e87f6fcbda5070aa756d196e28eb35b93864f22a539be2dd17310a7f6bd2a",
+    "mount-drive.py": "ebfae985983562b27f27b10222e9e398ffed1141b2b1047f300a61999cb6f08e",
+}
+_SSH = (
+    "/usr/bin/ssh", "-F", "/dev/null", "-p", str(_PORT), "-i", str(_IDENTITY),
+    "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=5",
+    "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=/dev/null",
+    "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no", "-o", "LogLevel=ERROR",
+    "-o", r"KnownHostsCommand=/usr/bin/awk -v host=%H {print\ host,$1,$2} "
+          "/var/lib/novelai/colab-bridge/host_ed25519.pub",
+    "root@127.0.0.1",
+)
+_DRIVE_CHECK = shlex.join(("/usr/bin/python3", "-IB", "-c", """
+import os, stat, subprocess
+try:
+    drive = os.lstat('/content/drive')
+except FileNotFoundError:
+    raise SystemExit(10)
+if not stat.S_ISDIR(drive.st_mode):
+    raise SystemExit(1)
+check = subprocess.run('/usr/bin/mountpoint -q /content/drive'.split(), timeout=4)
+if check.returncode == 32:
+    raise SystemExit(10)
+if check.returncode:
+    raise SystemExit(1)
+library = '/content/drive/MyDrive/nai-colab/loras'
+if not stat.S_ISDIR(os.lstat(library).st_mode) or not os.access(library, os.R_OK | os.X_OK):
+    raise SystemExit(1)
+"""))
+_HEALTH_CHECK = (
+    "/usr/bin/curl -q --noproxy '*' --silent --connect-timeout 2 --max-time 5 "
+    "--output /dev/null --write-out '%{http_code}' http://127.0.0.1:8188/system_stats"
+)
+_ENV = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "HOME": str(_HOME),
+    "SHELL": "/bin/sh",
+    "LC_ALL": "C.UTF-8",
+    "NO_PROXY": ".colab.dev",
+    "no_proxy": ".colab.dev",
+    "COLAB_CLI_ASSIGN_RETRIES": "0",
+}
+_SESSION = re.compile(
+    rb"\[([^\[\]]+)\] ([A-Za-z0-9][A-Za-z0-9._-]{0,511}) \| Hardware: ([^\s|]+) "
+    rb"\| Shape: (?:Standard|High-RAM) "
+    rb"\| Variant: (GPU|TPU|DEFAULT)"
+)
+
+
+class HostError(Exception):
+    def __init__(self) -> None:
+        super().__init__("Colab host operation failed")
+
+
+async def _run(*args: str, timeout: float) -> tuple[int | None, bytes]:
+    try:
+        async with asyncio.timeout(timeout):
+            process = await asyncio.create_subprocess_exec(
+                *args, env=_ENV, stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )
+            try:
+                output = bytearray()
+                while chunk := await process.stdout.read(8192):
+                    output.extend(chunk)
+                    if len(output) > 65536:
+                        raise HostError()
+                return await process.wait(), bytes(output)
+            finally:
+                if process.returncode is None:
+                    with suppress(ProcessLookupError):
+                        process.kill()
+                    await process.communicate()
+    except TimeoutError:
+        return None, b""
+    except OSError:
+        raise HostError() from None
+
+
+async def _active(unit: str, *, stable: bool = False) -> bool:
+    code, output = await _run(
+        _SYSTEMCTL, "show", unit, "--property=ActiveState", "--value", timeout=5,
+    )
+    state = output.strip()
+    if code == 0:
+        if state == b"active":
+            return True
+        if state in (b"activating", b"deactivating", b"reloading", b"refreshing", b"maintenance"):
+            return not stable
+        if state in (b"inactive", b"failed"):
+            return False
+    if code == 4 and state in (b"", b"inactive"):
+        return False
+    if code in (1, 4) and state in (
+        f"Unit {unit} could not be found.".encode(),
+        f"Unit {unit} not found.".encode(),
+        f"Failed to get properties: Unit {unit} not found.".encode(),
+    ):
+        return False
+    raise HostError()
+
+
+@contextmanager
+def _bridge_file(name: str, flags: int) -> Iterator[int]:
+    directory = os.open(_BRIDGE, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        descriptor = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise HostError()
+            yield descriptor
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(directory)
+
+
+def _mount_command() -> tuple[str, ...]:
+    if not consent_policy():
+        raise HostError()
+    for name, digest in _STAGED.items():
+        with _bridge_file(name, os.O_RDONLY) as descriptor:
+            if hashlib.sha256(os.read(descriptor, 65537)).hexdigest() != digest:
+                raise HostError()
+    return str(_CLI.parent / "bin/python"), "-IBu", str(_BRIDGE / "mount-drive.py")
+
+
+class ColabHost:
+    async def external_grab(self) -> bool:
+        return await _active("novelai-grab-nai2.service")
+
+    async def bridge_active(self, *, stable: bool = False) -> bool:
+        return await _active(_BRIDGE_UNIT, stable=stable)
+
+    async def bridge_id(self) -> str:
+        code, output = await _run(
+            _SYSTEMCTL, "show", _BRIDGE_UNIT, "--property=ActiveState", "--property=InvocationID",
+            timeout=5,
+        )
+        properties = sorted(output.splitlines())
+        if code != 0 or len(properties) != 2 or properties[0] != b"ActiveState=active":
+            raise HostError()
+        identity = re.fullmatch(rb"InvocationID=([0-9a-f]{32})", properties[1])
+        if not identity or identity[1] == b"0" * 32:
+            raise HostError()
+        return identity[1].decode("ascii")
+
+    async def port_open(self) -> bool:
+        try:
+            async with asyncio.timeout(2):
+                _, writer = await asyncio.open_connection("127.0.0.1", _PORT)
+                writer.close()
+                await writer.wait_closed()
+                return True
+        except ConnectionRefusedError:
+            return False
+        except OSError:
+            raise HostError() from None
+
+    async def controller_ready(self) -> bool:
+        code, output = await _run(_SYSTEMCTL, "is-active", "novelai-colab-nai2.path", timeout=5)
+        if code != 0 or output.strip() != b"active":
+            return False
+        try:
+            with _bridge_file("nai2.port", os.O_RDONLY) as descriptor:
+                if os.read(descriptor, 32).removesuffix(b"\n") != str(_PORT).encode():
+                    return False
+            if not all(
+                stat.S_ISREG(path.lstat().st_mode) and os.access(path, mode)
+                for path, mode in (
+                    (_CLI, os.X_OK), (_BRIDGE / "bridge.sh", os.X_OK), (_IDENTITY, os.R_OK),
+                    (_BRIDGE / "host_ed25519.pub", os.R_OK),
+                )
+            ):
+                return False
+            code, output = await _run(*_mount_command(), "--check", timeout=5)
+            return code == 0 and output == b"compatible\n"
+        except (HostError, OSError):
+            return False
+
+    async def session(self) -> Literal["A100", "H100", "empty", "conflict"]:
+        assignment = await self.assignment()
+        return assignment[0] if isinstance(assignment, tuple) else assignment
+
+    async def assignment(self) -> tuple[Gpu, str] | Literal["empty", "conflict"]:
+        code, output = await _run(str(_CLI), "sessions", timeout=30)
+        if code != 0:
+            raise HostError()
+        lines = output.splitlines()
+        pruned = rb"\[colab\] Pruned [1-9]\d* stale local session\(s\)\."
+        if lines and re.fullmatch(pruned, lines[0]):
+            lines.pop(0)
+        if lines == [b"[colab] No active sessions found on server."]:
+            return "empty"
+        sessions = [_SESSION.fullmatch(line) for line in lines]
+        if not sessions or not all(sessions):
+            raise HostError()
+        if len(sessions) != 1:
+            return "conflict"
+        name, endpoint, hardware, variant = sessions[0].groups()
+        if name != b"nai2" or hardware not in (b"A100", b"H100"):
+            return "conflict"
+        if variant != b"GPU":
+            raise HostError()
+        identity = hmac.digest(_ASSIGNMENT_KEY, endpoint, "sha256").hex()
+        return ("A100" if hardware == b"A100" else "H100"), identity
+
+    async def allocate(
+        self, gpu: Gpu,
+    ) -> Literal["accepted", "capacity", "timeout", "allocation_failed"]:
+        if gpu not in ("A100", "H100"):
+            raise HostError()
+        code, output = await _run(str(_CLI), "new", "-s", "nai2", "--gpu", gpu, timeout=120)
+        if code == 0:
+            return "accepted"
+        if re.search(rb"\bHTTP 50[234]\b", output):
+            return "capacity"
+        if code is None or re.search(rb"timed out|timeout", output, re.IGNORECASE):
+            return "timeout"
+        return "allocation_failed"
+
+    async def request_bridge(self) -> None:
+        try:
+            with _bridge_file("nai2.request", os.O_WRONLY | os.O_CREAT) as descriptor:
+                if os.write(descriptor, b"1\n") != 2:
+                    raise HostError()
+        except OSError:
+            raise HostError() from None
+
+    async def probe(self) -> Literal["A100", "H100", "mismatch"] | None:
+        try:
+            code, output = await _run(
+                *_SSH, "nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader",
+                timeout=12,
+            )
+        except HostError:
+            return None
+        if code in (None, 255):
+            return None
+        gpu = re.fullmatch(rb"NVIDIA (A100|H100)(?:[ -][^,\r\n]+)?, \d+ MiB\n?", output)
+        if code != 0 or not gpu:
+            return "mismatch"
+        return "A100" if gpu[1] == b"A100" else "H100"
+
+    async def drive_mounted(self) -> bool:
+        code, output = await _run(*_SSH, _DRIVE_CHECK, timeout=12)
+        if output or code not in (0, 10):
+            raise HostError()
+        return code == 0
+
+    async def mount_drive(self, on_consent: Callable[[str], Awaitable[None]]) -> bool:
+        try:
+            return await run_mount(_mount_command(), _ENV, on_consent)
+        except TimeoutError:
+            raise
+        except (OSError, ValueError):
+            raise HostError() from None
+
+    async def comfy_ready(self) -> bool:
+        code, output = await _run(*_SSH, _HEALTH_CHECK, timeout=12)
+        return code == 0 and output == b"200"

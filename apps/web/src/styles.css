@@ -1485,6 +1485,22 @@ img.image-mirrored { transform: scaleX(-1); }
 .comfy-gpu-popover .comfy-card-head strong { flex: 1; }
 .comfy-gpu-divider { height: 1px; background: var(--line); }
 .comfy-gpu-connect { display: grid; gap: 8px; }
+.comfy-colab { display: grid; gap: 6px; border-top: 1px solid var(--line); padding-top: 7px; font-size: 13px; }
+.comfy-colab-row, .comfy-colab-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.comfy-colab-row .icon-button { width: 28px; height: 28px; flex-basis: 28px; }
+.comfy-colab p, .comfy-colab-status { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 0; font-variant-numeric: tabular-nums; }
+.comfy-colab-status { flex: 1; color: var(--gold); }
+.comfy-colab-status[data-state="idle"] { color: var(--muted); }
+.comfy-colab-status[data-state="ready"] { color: #9fd8a8; }
+.comfy-colab p[role="alert"], .comfy-colab-status:is([data-state="blocked"], [data-state="failed"]) { color: #f0a0a0; }
+.comfy-colab p.comfy-colab-billing[role="alert"] { color: #f3ce89; background: #d7b87814; padding: 6px 8px; border-left: 2px solid var(--gold); }
+.comfy-colab-models { display: flex; gap: 2px; padding: 2px; background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
+.comfy-colab-models button { padding: 0 12px; height: 30px; background: transparent; border: 0; border-radius: 4px; color: var(--muted); font-weight: 600; }
+.comfy-colab-models button:hover:not(:disabled) { color: #fff; }
+.comfy-colab-models button[aria-pressed="true"] { color: var(--gold); background: #38332e; box-shadow: inset 0 0 0 1px #6f604b; }
+.comfy-colab .primary { min-height: 36px; padding: 6px 12px; }
+.comfy-colab-actions .primary { flex: 1; min-width: 94px; }
+.comfy-colab-actions > button { display: inline-flex; justify-content: center; align-items: center; gap: 6px; min-height: 36px; white-space: nowrap; }
 .comfy-tabs-sep { width: 1px; height: 18px; background: var(--line); align-self: center; margin: 0 4px; flex-shrink: 0; }
 .comfy-filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .comfy-cli-details { border-top: 1px solid var(--line); padding-top: 8px; }

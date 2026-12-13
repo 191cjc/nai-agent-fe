@@ -14,6 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .colab import ColabService, is_colab_target, is_pinned_bridge
 from .keys import KeyStore
 from .loras import LoraLibrary
 from .presets import CharacterPresetStore
@@ -33,7 +34,6 @@ from .servers import (
 from .ssh import RemoteError, SshTarget, fingerprint_of
 
 MAX_COMMAND = 1000
-COLAB_BRIDGE = ("127.0.0.1", 2302, "root")
 PROFILE_NAME = "自定义镜像（一键连接）"
 HINT = "请粘贴形如 ssh -p 26130 root@i-2.gpushare.com 的命令"
 
@@ -147,7 +147,9 @@ class ComfyConnectResult(BaseModel):
 
 class ConnectService:
     def __init__(self, servers: ServerService, keys: KeyStore, provisioning: ProvisionService,
-                 characters: CharacterPresetStore, loras: LoraLibrary):
+                 characters: CharacterPresetStore, loras: LoraLibrary, *,
+                 colab: ColabService | None = None):
+        self._colab = colab
         self._servers = servers
         self._store = servers.store
         self._keys = keys
@@ -186,7 +188,7 @@ class ConnectService:
         is_anima = profile in ("anima", "anima-mirror")
         if profile == "anima":
             base_def, profile_name = ANIMA_IMAGE, "Anima v1.0（一键连接）"
-            if target and (target.host, target.port, target.username) == COLAB_BRIDGE:
+            if target and is_pinned_bridge(target):
                 return base_def, profile_name, ("[lora] Colab：检查场景或出图时按需下载 LoRA",)
             char_loras = self._characters.anima_lora_names(user_id)
         elif profile == "anima-mirror":
@@ -216,6 +218,8 @@ class ConnectService:
 
     async def connect(self, user_id: str, payload: ComfyConnectRequest) -> ComfyConnectResult:
         parsed = parse_ssh_command(payload.command)
+        if self._colab and is_colab_target(parsed):
+            await self._colab.guard(user_id, parsed)
         server = await asyncio.to_thread(self._upsert, user_id, parsed, payload.name)
         auto_trusted = False
         if server.status != "ready":
@@ -231,6 +235,8 @@ class ConnectService:
             server = await asyncio.to_thread(self._store.trust_pending, user_id, server.id,
                                              fingerprint)
         target = await asyncio.to_thread(self._store.target, user_id, server.id)
+        if self._colab and is_colab_target(target):
+            await self._colab.guard(user_id, target)
         install_dir = server.install_dir
         try:
             async with self._servers.connector.session(target) as session:

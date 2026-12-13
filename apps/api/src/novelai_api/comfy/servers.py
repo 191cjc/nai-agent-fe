@@ -7,7 +7,7 @@ import ipaddress
 import re
 import time
 import uuid
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -21,6 +21,9 @@ from .ssh import (
     SshTarget,
     fingerprint_of,
 )
+
+if TYPE_CHECKING:
+    from .colab import ColabService
 
 _HOSTNAME = re.compile(
     r"^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
@@ -415,12 +418,19 @@ class ServerStore:
 
 
 class ServerService:
-    def __init__(self, store: ServerStore, connector: RemoteConnector):
+    def __init__(self, store: ServerStore, connector: RemoteConnector, *,
+                 colab: ColabService | None = None):
         self.store = store
         self.connector = connector
+        self._colab = colab
 
     async def scan_host_key(self, user_id: str, server_id: str) -> ComfyServerView:
-        address = await asyncio.to_thread(self.store.host_address, user_id, server_id)
+        if self._colab:
+            server = await asyncio.to_thread(self.store.get, user_id, server_id)
+            await self._colab.guard(user_id, server)
+            address = (server.host, server.port)
+        else:
+            address = await asyncio.to_thread(self.store.host_address, user_id, server_id)
         try:
             scanned = await self.connector.scan_host_key(*address)
         except RemoteError as exception:
@@ -432,6 +442,8 @@ class ServerService:
     async def probe(self, user_id: str, server_id: str) -> ComfyServerView:
         server = await asyncio.to_thread(self.store.get, user_id, server_id)
         target = await asyncio.to_thread(self.store.target, user_id, server_id)
+        if self._colab:
+            await self._colab.guard(user_id, target)
         try:
             async with self.connector.session(target) as session:
                 probe = await run_probe(session, server.install_dir)

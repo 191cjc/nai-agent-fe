@@ -7,11 +7,13 @@ from pathlib import Path
 import asyncssh
 import pytest
 from fastapi.testclient import TestClient
+from test_comfy_colab import Host, wait_status
 from test_comfy_provision import shell  # noqa: F401
 from test_comfy_servers import host_key, private_key  # noqa: F401
 from test_generations import login
 
 from novelai_api.app import create_app
+from novelai_api.auth import create_token, issue_session
 from novelai_api.comfy import scripts
 from novelai_api.comfy.connect import parse_ssh_command
 from novelai_api.comfy.keys import KeyStore, key_root
@@ -264,14 +266,34 @@ def lora_client(database: Database, private_key: Path):  # noqa: F811
         source = database.path.parent / name
         source.write_bytes(f"synthetic {name}".encode())
         library.import_file(source)
-    with client_for(database, FakeHostConnector(host)) as client:
-        login(client, database, "alice")
+    _, token = create_token(database, "alice")
+    _, owner = issue_session(database, token)
+    drawing = Host()
+    drawing.active = drawing.port = drawing.mounted = drawing.healthy = True
+    drawing.session_gpu = "A100"
+    settings = Settings(database.path, "https://testserver", comfy_colab_owner_id=owner["id"])
+    app = create_app(settings, database, comfy_connector=FakeHostConnector(host),
+                     colab_host=drawing)
+    with TestClient(app, base_url=settings.public_origin) as client:
+        client.post("/api/auth/session", headers=ORIGIN, json={"token": token}).raise_for_status()
         preset = client.post("/api/comfy/character-presets", headers=ORIGIN, json={
             "name": "Hero", "anima_lora_name": "hero_anima.safetensors",
             "anima_negative_lora": "strip_anima.safetensors",
         })
         assert preset.status_code == 201
         yield client, host
+
+
+@pytest.mark.parametrize("profile", ["anima", "anima-mirror", "sdxl"])
+def test_disabled_owner_cannot_fall_back_to_manual_bridge(database, profile):
+    host = FakeHost()
+    with client_for(database, FakeHostConnector(host)) as client:
+        login(client, database, "alice")
+        for address in ("127.0.0.1", "localhost"):
+            command = {"command": f"ssh -p 2302 root@{address}", "profile": profile}
+            response = client.post("/api/comfy/connect", headers=ORIGIN, json=command)
+            assert response.status_code == 403 and response.json()["code"] == "colab_forbidden"
+        assert not host.calls and not host.uploads
 
 
 def test_colab_anima_connect_defers_all_loras_on_cold_and_warm_start(lora_client) -> None:
@@ -304,12 +326,53 @@ def test_colab_anima_connect_defers_all_loras_on_cold_and_warm_start(lora_client
     assert changed.status_code == 409 and changed.json()["code"] == "ssh_host_key_mismatch"
 
 
+def test_managed_bridge_requires_owner_mount_and_current_health(database, request):
+    _, token = create_token(database, "owner")
+    _, owner = issue_session(database, token)
+    settings = Settings(database.path, "https://testserver", comfy_colab_owner_id=owner["id"])
+    drawing = Host()
+    drawing.active = drawing.port = True
+    drawing.session_gpu = "A100"
+    drawing.external = True
+    remote = FakeHost()
+    remote.host_keys[("127.0.0.1", 2302)] = host_key()
+    KeyStore(key_root(database.path)).import_key(request.getfixturevalue("private_key"))
+    app = create_app(settings, database, comfy_connector=FakeHostConnector(remote),
+                     colab_host=drawing)
+    with TestClient(app, base_url=settings.public_origin) as client:
+        url = "/api/comfy/connect"
+        command = {"command": "ssh -p 2302 root@127.0.0.1", "profile": "anima"}
+        login(client, database, "other")
+        assert client.post(url, headers=ORIGIN, json=command).status_code == 403
+        client.post("/api/auth/session", headers=ORIGIN, json={"token": token}).raise_for_status()
+        assert client.post(url, headers=ORIGIN, json=command).status_code == 409
+        assert not drawing.lookups and not remote.calls
+        drawing.external = False
+        assert client.post(url, headers=ORIGIN, json=command).json()["code"] == \
+            "colab_drive_unmounted"
+        assert not remote.calls
+        drawing.mounted = True
+        first = client.post(url, headers=ORIGIN, json=command).json()
+        assert first["status"] == "needs_confirmation"
+        drawing.healthy = True
+        result = client.post(url, headers=ORIGIN, json={
+            **command, "confirm_fingerprint": first["fingerprint"],
+        }).json()
+        assert wait_job(client, result["job"]["id"])["status"] == "succeeded"
+        wait_status(client, "ready")
+        assert not remote.uploads and not drawing.requests
+        drawing.identity = "replaced"
+        direct = f"/api/comfy/servers/{first['server']['id']}/provision"
+        assert client.post(direct, headers=ORIGIN, json={"mode": "start"}).status_code == 409
+        assert client.get("/api/comfy/colab").json()["reason"] == "runtime_changed"
+
+
 @pytest.mark.parametrize(("hostname", "port", "username", "profile"), [
     ("gpu.example.com", 2302, "root", "anima"),
     ("127.0.0.1", 2301, "root", "anima"),
-    ("127.0.0.1", 2302, "ubuntu", "anima"),
-    ("127.0.0.1", 2302, "root", "anima-mirror"),
-    ("127.0.0.1", 2302, "root", "sdxl"),
+    ("gpu.example.com", 2302, "ubuntu", "anima"),
+    ("gpu.example.com", 2302, "root", "anima-mirror"),
+    ("gpu.example.com", 2302, "root", "sdxl"),
 ])
 def test_other_connections_still_prepare_selected_loras(
     lora_client, hostname, port, username, profile,

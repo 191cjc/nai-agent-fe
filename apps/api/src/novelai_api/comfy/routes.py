@@ -10,6 +10,7 @@ from fastapi import Depends, Query, Request, Response
 from ..thumbnails import ThumbnailBusy
 from .auto_base import AutoBaseService, ComfySceneAutoCreate, ComfySceneAutoList, ComfySceneAutoView
 from .base_uploads import MAX_UPLOAD_BYTES, BaseUploadStore, ComfyBaseUpload, ComfyBaseUploadList
+from .colab import ColabConsent, ColabDriveRequest, ColabService, ColabStart, ColabStatus
 from .connect import ComfyConnectRequest, ComfyConnectResult, ConnectService
 from .drafts import (
     ComfySceneDraftSave,
@@ -114,7 +115,7 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
                           provisioning: ProvisionService, templates: TemplateStore,
                           runs: RunService, loras: LoraLibrary, *, require_user, error_model,
                           thumbnails, characters: CharacterPresetStore, poses: PosePresetStore,
-                          connect: ConnectService, drafts: SceneDraftStore,
+                          connect: ConnectService, drafts: SceneDraftStore, colab: ColabService,
                           training: TrainingService | None = None,
                           styles: StylePresetStore | None = None,
                           autos: AutoBaseService | None = None,
@@ -125,6 +126,37 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
     write_errors = {code: {"model": error_model} for code in (401, 403, 404, 409, 422, 503)}
     remote_errors = {code: {"model": error_model}
                      for code in (401, 403, 404, 409, 422, 502, 503, 504)}
+
+    @app.get("/api/comfy/colab", response_model=ColabStatus, responses=read_errors)
+    async def comfy_colab_status(user: Annotated[object, Depends(require_user)]):
+        return await colab.status(user.id)
+
+    @app.post("/api/comfy/colab/start", status_code=202, response_model=ColabStatus,
+              responses=write_errors)
+    async def comfy_colab_start(payload: ColabStart,
+                                user: Annotated[object, Depends(require_user)]):
+        return await colab.start(user.id, payload.gpu)
+
+    @app.post("/api/comfy/colab/cancel", response_model=ColabStatus, responses=write_errors)
+    async def comfy_colab_cancel(user: Annotated[object, Depends(require_user)]):
+        return colab.cancel(user.id)
+
+    @app.post("/api/comfy/colab/drive/mount", status_code=202, response_model=ColabStatus,
+              responses=write_errors)
+    async def comfy_colab_mount(user: Annotated[object, Depends(require_user)]):
+        return await colab.mount(user.id)
+
+    @app.post("/api/comfy/colab/drive/consent", response_model=ColabConsent, responses=write_errors)
+    async def comfy_colab_consent(payload: ColabDriveRequest, response: Response,
+                                  user: Annotated[object, Depends(require_user)]):
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return await colab.consent(user.id, payload.request_id)
+
+    @app.post("/api/comfy/colab/drive/confirm", status_code=202, response_model=ColabStatus,
+              responses=write_errors)
+    async def comfy_colab_confirm(payload: ColabDriveRequest,
+                                  user: Annotated[object, Depends(require_user)]):
+        return await colab.confirm(user.id, payload.request_id)
 
     @app.get("/api/comfy/keys", response_model=ComfyKeyList,
              responses={c: {"model": error_model} for c in (401, 422, 503)})
@@ -369,6 +401,12 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
         async def comfy_training_stop(training_id: UUID,
                                       user: Annotated[object, Depends(require_user)]):
             return await training.stop_training(user.id, str(training_id))
+
+        @app.post("/api/comfy/trainings/{training_id}/retention/retry",
+                  response_model=ComfyTrainingView, responses=remote_errors)
+        async def comfy_training_retry_retention(training_id: UUID,
+                                                 user: Annotated[object, Depends(require_user)]):
+            return await training.retry_retention(user.id, str(training_id))
 
         @app.post("/api/comfy/trainings/{training_id}/import", response_model=ComfyTrainingView,
                   responses=remote_errors)

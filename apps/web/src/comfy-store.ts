@@ -1,13 +1,14 @@
 import { makeAutoObservable, runInAction } from 'mobx'
 import type { GenerationView, WorkspaceApi } from './api'
 import {
-  ComfyApi, comfyErrorText,
+  ComfyApi, comfyErrorText, retentionPending,
   TRAINING_ACTIVE, type ComfyConnectProfile, type ComfyKey, type ComfyLora, type ComfyLoraArch, type ComfyLoraKind, type ComfyLoraLabels, type ComfyLoraSliceRecipe, type ComfyPreset, type ComfyTraining, type ComfyProfile, type ComfyProfileDefinition,
   type ComfyImage, type ComfyProvisionJob, type ComfyRun, type ComfyTrainingSet, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
 } from './comfy-api'
+import { ColabStore } from './comfy-colab.ts'
 import { ANIMA_STYLE_LORA, DEFAULT_STYLE_LORA, isAnimaCheckpoint } from './scene-geometry.ts'
 import { SceneStore, type DraftStorage } from './scene-store'
-import { isSavedCommand, localServerStorage, rememberedServerId, saveServerId, sshCommand, type ServerStorage } from './comfy-server-memory.ts'
+import { COLAB_COMMAND, isColabServer, isSavedCommand, localServerStorage, rememberedServerId, saveServerId, sshCommand, type ServerStorage } from './comfy-server-memory.ts'
 
 export type ComfyTab = 'scene' | 'gallery' | 'loras' | 'training' | 'servers' | 'profiles'
 const POLL_MS = 2000
@@ -29,6 +30,8 @@ export class ComfyStore {
   presets: ComfyPreset[] = []
   loras: ComfyLora[] = []
   trainings: ComfyTraining[] = []
+  retryingRetentionId: string | null = null
+  private trainingRevision = 0
   trainingSets: ComfyTrainingSet[] = []
   /** The training-set zip being uploaded (progress), or null. */
   setUpload: { name: string; loaded: number; total: number } | null = null
@@ -37,12 +40,13 @@ export class ComfyStore {
   selectedRun: ComfyRunDetail | null = null
   provisionJobs: Record<string, ComfyProvisionJob | null> = {}
   // Server used by the scene builder
-  serverId = ''
+  private selectedServerId = ''
   // One-line connect
   connectCommand = ''
   connectProfile: ComfyConnectProfile = 'anima'
-  connectConfirm: { fingerprint: string; server: ComfyServer } | null = null
+  connectConfirm: { fingerprint: string; server: ComfyServer; colab: boolean } | null = null
   connectServerId = ''
+  readonly colab: ColabStore
   readonly scene: SceneStore
   readonly client: ComfyApi
   private epoch = 0
@@ -54,15 +58,27 @@ export class ComfyStore {
 
   constructor(api: WorkspaceApi, storage: ServerStorage | null = localServerStorage()) {
     this.client = new ComfyApi(api)
+    this.colab = new ColabStore(this.client)
     this.storage = storage
     this.scene = new SceneStore({ client: this.client, library: () => this.loras, errorText: comfyErrorText, legacyStorage: localDraftStorage(), onRun: run => this.addRun(run) })
     makeAutoObservable<ComfyStore, 'client' | 'epoch' | 'timer' | 'images' | 'storage' | 'uploadController'>(this,
-      { client: false, epoch: false, timer: false, images: false, scene: false, storage: false, uploadController: false }, { autoBind: true })
+      { client: false, epoch: false, timer: false, images: false, scene: false, colab: false, storage: false, uploadController: false }, { autoBind: true })
   }
 
   get api(): ComfyApi { return this.client }
-  get readyServers(): ComfyServer[] { return this.servers.filter(server => server.status === 'ready') }
-  get activeServer(): ComfyServer | null { return this.servers.find(server => server.id === this.serverId) ?? null }
+  isComfyReady(server: ComfyServer): boolean {
+    if (!isColabServer(server)) return !!server.probe?.comfyui_ready
+    return server.status === 'ready' && server.comfy_port === 8188 && this.colab.ready
+  }
+  get readyServers(): ComfyServer[] {
+    return this.servers.filter(server => server.status === 'ready' && (!isColabServer(server) || this.isComfyReady(server)))
+  }
+  get activeServer(): ComfyServer | null { return this.servers.find(server => server.id === this.selectedServerId) ?? null }
+  get serverId(): string {
+    const server = this.activeServer
+    if (!server || (isColabServer(server) && !this.isComfyReady(server))) return ''
+    return server.id
+  }
   get activeProvisionJob(): ComfyProvisionJob | null {
     const id = this.connectServerId || this.serverId
     return id ? this.provisionJobs[id] ?? null : null
@@ -91,6 +107,9 @@ export class ComfyStore {
     // Closing the page (or logging out) saves pending scene edits right away.
     if (this.open) this.scene.flush()
     this.open = false
+    this.retryingRetentionId = null
+    this.colab.close()
+    if (this.connectConfirm?.colab) this.connectConfirm = null
     this.epoch += 1
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
@@ -98,10 +117,11 @@ export class ComfyStore {
 
   reset(): void {
     this.close()
+    this.colab.reset()
     this.keys = []; this.servers = []; this.profiles = []; this.presets = []
     this.cancelTrainingSetUpload()
     this.runs = []; this.trainings = []; this.trainingSets = []; this.runsNext = null; this.selectedRun = null; this.provisionJobs = {}
-    this.serverId = ''
+    this.selectedServerId = ''
     this.connectCommand = ''; this.connectConfirm = null; this.connectServerId = ''
     this.error = ''; this.notice = ''
     this.scene.reset()
@@ -143,7 +163,7 @@ export class ComfyStore {
     }
   }
 
-  private async guarded<T>(action: () => Promise<T>, notice = ''): Promise<T | undefined> {
+  private async guarded<T>(action: () => Promise<T>, notice = '', safeError?: string): Promise<T | undefined> {
     const epoch = this.epoch
     this.acting = true; this.error = ''; this.notice = ''
     try {
@@ -151,7 +171,7 @@ export class ComfyStore {
       runInAction(() => { if (epoch === this.epoch && notice) this.notice = notice })
       return result
     } catch (error) {
-      runInAction(() => { if (epoch === this.epoch) this.error = comfyErrorText(error) })
+      runInAction(() => { if (epoch === this.epoch) this.error = comfyErrorText(error, safeError) })
       return undefined
     } finally {
       runInAction(() => { this.acting = false })
@@ -167,7 +187,7 @@ export class ComfyStore {
       if (epoch !== this.epoch) return
       runInAction(() => {
         this.loras = loras; this.keys = keys; this.servers = servers; this.profiles = profiles; this.presets = presets
-        if (!this.serverId || !servers.some(server => server.id === this.serverId)) this.serverId = rememberedServerId(servers, this.storage)
+        if (!this.activeServer) this.selectedServerId = rememberedServerId(servers, this.storage)
         this.restoreConnect()
       })
       await Promise.all([this.loadRuns(0, epoch), this.scene.loadPresets(), ...servers.map(server => this.loadProvision(server.id, epoch))])
@@ -194,7 +214,7 @@ export class ComfyStore {
 
   async deleteServer(id: string): Promise<void> {
     const done = await this.guarded(async () => { await this.client.deleteServer(id); return true }, '服务器已删除。')
-    if (done) runInAction(() => { this.servers = this.servers.filter(server => server.id !== id); if (this.serverId === id) this.pickServer('') })
+    if (done) runInAction(() => { this.servers = this.servers.filter(server => server.id !== id); if (this.selectedServerId === id) this.pickServer('') })
   }
 
   async scanHostKey(id: string): Promise<void> {
@@ -204,7 +224,7 @@ export class ComfyStore {
 
   async trustHostKey(id: string, fingerprint: string): Promise<void> {
     const server = await this.guarded(() => this.client.trustHostKey(id, fingerprint), '已信任主机密钥。')
-    if (server) runInAction(() => { this.replaceServer(server); if (!this.serverId) this.pickServer(server.id) })
+    if (server) runInAction(() => { this.replaceServer(server); if (!this.selectedServerId) this.pickServer(server.id) })
   }
 
   async probe(id: string): Promise<void> {
@@ -215,13 +235,30 @@ export class ComfyStore {
   // One-line connect -----------------------------------------------------------------
   setConnectCommand(value: string): void { this.connectCommand = value; this.connectConfirm = null }
   setConnectProfile(value: ComfyConnectProfile): void { this.connectProfile = value }
+  dismissConnectConfirm(): void { this.connectConfirm = null }
+
+  get canConnectColab(): boolean {
+    return this.colab.mounted && !this.colab.pending && !this.acting && !this.servers.some(server =>
+      isColabServer(server) && this.provisionJobs[server.id]?.status === 'running')
+  }
+
+  get canConnectManual(): boolean {
+    const command = this.connectCommand.trim()
+    return !!command && !this.acting && (command !== COLAB_COMMAND || (this.connectProfile === 'anima' && this.canConnectColab))
+  }
 
   /** Paste-an-ssh-command connect; a new host key comes back for confirmation first. */
-  async connect(confirm = false): Promise<void> {
-    const command = this.connectCommand.trim()
+  async connect(mode: 'manual' | 'colab' | 'confirm' = 'manual'): Promise<void> {
+    const epoch = this.epoch
+    const confirmation = mode === 'confirm' ? this.connectConfirm : null
+    if (!this.open || this.acting || (mode === 'confirm' && !confirmation)) return
+    if (mode === 'manual' && !this.canConnectManual) return
+    const colab = mode === 'colab' || confirmation?.colab === true || this.connectCommand.trim() === COLAB_COMMAND
+    if (colab && (!this.canConnectColab || (mode !== 'confirm' && this.connectConfirm))) return
+    const command = colab ? COLAB_COMMAND : this.connectCommand.trim()
     if (!command) return
-    const fingerprint = confirm ? this.connectConfirm?.fingerprint ?? null : null
-    const profile = this.connectProfile
+    const fingerprint = confirmation?.fingerprint ?? null
+    const profile = colab ? 'anima' : this.connectProfile
     const draft = this.scene.draft
     const draftAnima = isAnimaCheckpoint(draft.sampler.checkpoint)
     const styleLora = profile === 'sdxl'
@@ -236,13 +273,16 @@ export class ComfyStore {
     ))
     const result = await this.guarded(() => this.client.connect(command, fingerprint, {
       profile, style_lora: styleLora, negative_lora: negativeLora, extra_loras: extraLoras,
-    }))
+    }), '', colab ? 'Colab 连接失败，请核对 SSH 密钥和会话状态。' : undefined)
+    if (epoch !== this.epoch) return
+    if (colab && result?.status !== 'needs_confirmation') void this.colab.refresh()
     if (!result) return
     runInAction(() => {
       this.replaceServer(result.server)
       this.connectServerId = result.server.id
       if (result.status === 'needs_confirmation') {
-        this.connectConfirm = result.fingerprint ? { fingerprint: result.fingerprint, server: result.server } : null
+        if (colab ? !this.colab.mounted : command !== this.connectCommand.trim()) return
+        this.connectConfirm = result.fingerprint ? { fingerprint: result.fingerprint, server: result.server, colab } : null
         if (!result.fingerprint) this.error = '未能读取服务器主机密钥，请确认服务器已开机后重试。'
         return
       }
@@ -261,7 +301,11 @@ export class ComfyStore {
   }
 
   async provision(id: string, mode: 'full' | 'start', profileId: string | null): Promise<void> {
+    const server = this.servers.find(item => item.id === id)
+    const colab = server && isColabServer(server)
+    if (colab && !this.canConnectColab) return
     const job = await this.guarded(() => this.client.provision(id, mode, profileId))
+    if (colab) void this.colab.refresh()
     if (job) { runInAction(() => { this.provisionJobs[id] = job }); this.schedule() }
   }
 
@@ -278,6 +322,7 @@ export class ComfyStore {
     const previous = this.provisionJobs[serverId]
     runInAction(() => { this.provisionJobs[serverId] = job })
     if (previous?.status === 'running' && job && job.status !== 'running') {
+      if (this.servers.some(server => server.id === serverId && isColabServer(server))) void this.colab.refresh()
       const servers = await this.client.servers().catch(() => null)
       if (servers && epoch === this.epoch) runInAction(() => { this.servers = servers })
     }
@@ -306,14 +351,42 @@ export class ComfyStore {
   }
 
   async loadTrainings(epoch = this.epoch): Promise<void> {
+    if (this.retryingRetentionId) return
+    const revision = this.trainingRevision
     const items = await this.client.trainings()
+    if (epoch !== this.epoch || revision !== this.trainingRevision) return
     const loras = items.some(item => item.status === 'succeeded' && !this.loras.some(lora => lora.sha256 === item.lora_sha256))
       ? await this.client.loras() : null
     runInAction(() => {
-      if (epoch !== this.epoch) return
+      if (epoch !== this.epoch || revision !== this.trainingRevision) return
       this.trainings = items
       if (loras) this.loras = loras
     })
+  }
+
+  async retryTrainingRetention(id: string): Promise<void> {
+    if (!this.open || this.acting || this.retryingRetentionId || !this.trainings.some(item => item.id === id && retentionPending(item))) return
+    const epoch = this.epoch
+    this.trainingRevision += 1
+    this.retryingRetentionId = id
+    this.error = ''; this.notice = ''
+    try {
+      const saved = await this.client.retryTrainingRetention(id)
+      if (epoch !== this.epoch) return
+      if (saved.id !== id) throw new Error('训练记录不匹配')
+      const done = saved.status === 'succeeded' && saved.error_code === null
+      const loras = done ? await this.client.loras().catch(() => null) : null
+      runInAction(() => {
+        if (epoch !== this.epoch) return
+        this.trainings = this.trainings.map(item => item.id === id ? saved : item)
+        if (loras) this.loras = loras
+        if (done) this.notice = '最终权重已核验，临时文件已清理。'
+      })
+    } catch (error) {
+      runInAction(() => { if (epoch === this.epoch) this.error = comfyErrorText(error) })
+    } finally {
+      runInAction(() => { if (epoch === this.epoch) this.retryingRetentionId = null })
+    }
   }
 
   async loadTrainingSets(epoch = this.epoch): Promise<void> {
@@ -418,13 +491,13 @@ export class ComfyStore {
   }
 
   private pickServer(id: string): void {
-    this.serverId = id
+    this.selectedServerId = id
     saveServerId(this.storage, id)
   }
 
   /** Prefill the connect box with the selected server so reopening needs no re-typing. */
   private restoreConnect(): void {
-    const server = this.servers.find(item => item.id === this.serverId)
+    const server = this.activeServer
     if (!server) return
     if (!this.connectCommand.trim()) { this.connectCommand = sshCommand(server); this.connectConfirm = null }
     if (!this.connectServerId) this.connectServerId = server.id

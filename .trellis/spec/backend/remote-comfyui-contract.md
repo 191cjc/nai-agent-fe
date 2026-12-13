@@ -24,6 +24,8 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 - Provisioning: `POST /api/comfy/servers/{id}/provision {mode: full|start,
   profile_id}` -> 202; `GET .../provision-jobs/latest`,
   `GET /api/comfy/provision-jobs/{id}`, `POST .../stop`.
+- Unmanaged hosts only: `NAI_COMFY_LORA_DRIVE=gdrive:nai-colab/loras` names an
+  rclone remote and relative directory on the GPU host, not a credential.
 - Templates: `POST /api/comfy/templates/analyze`, `GET|POST /api/comfy/templates`,
   `GET|PUT|DELETE /api/comfy/templates/{id}` (`?revision=`), `GET .../revisions`.
 - Runs: `POST /api/comfy/runs {id, server_id, template_id, revision?, values,
@@ -81,10 +83,14 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   One running job per server (partial unique index). Restart marks running
   jobs `interrupted`; stop cancels the SSH channel. Logs are bounded (1500 lines,
   128 KiB) and flushed about once a second.
-- Provisioning uploads selected library LoRAs after models: `LORA_CHECK`
-  (exit 0 present+verified, 10 upload needed) -> SFTP to `<file>.part` ->
-  `LORA_FINALIZE` (size/SHA-256, atomic rename, `.sha256` marker). A missing
-  library entry fails the job with `provision_lora_missing`.
+- Provisioning and missing-file sync before rendering share a per-SHA lock and
+  `LORA_CHECK` (0 cached, 10 transfer needed). On an unmanaged host with a mirror,
+  the GPU runs `rclone copyto <remote:path>/<sha256>.safetensors <file>.drive.part`
+  with its own credentials. Default copy deadline: 1800 seconds; SSH: 1920 seconds.
+  A successful copy goes through `LORA_FINALIZE ... drive` (size and SHA-256,
+  atomic rename, digest marker). No mirror, failed fetch or rejected copy uses
+  SFTP to `<file>.part` and the same checks. Never include raw rclone diagnostics
+  in the job log. The managed Colab reader below has no such fallback.
 - Host keys: scans and connections prefer ED25519 (then ECDSA, RSA) so the
   fingerprint matches what `ssh`/`ssh-keyscan` show; connections negotiate only
   the pinned key's algorithm.
@@ -421,7 +427,8 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 ## LoRA training (schema 24, 2026-11-27)
 
 - Routes: `GET|POST /api/comfy/trainings` (POST 202), `GET /api/comfy/trainings/{id}`,
-  `POST .../stop`, `POST .../import {file_name}`. Create body: `{server_id, kind
+  `POST .../stop`, `POST .../import {file_name}`, `POST .../retention/retry`
+  (see [verified retention](./lora-training-contract.md)). Create body: `{server_id, kind
   character|style, trigger ^[A-Za-z0-9][A-Za-z0-9_]{1,39}$, output_name (no suffix),
   display_name ≤80, stop_comfyui=true, params{epochs, network_dim/alpha, unet_lr,
   text_encoder_lr, batch_size, resolution%64, save_every, repeats, seed}, items[1..5000]
@@ -593,6 +600,12 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   - Fresh scenes default to Anima v1.0 (`defaultDraft('anima')`); `switchArchitecture()` toggles
     cleanly between Anima v1.0 and NoobAI-XL while `normalizeDraft()` infers architecture from
     checkpoint so legacy SDXL drafts and frozen runs retain SDXL defaults.
+  - `SceneStore.clearBase()` removes image-specific boxes, masks and inpaint flags, not people.
+    `useDirectMode` leaves automatic generation and, only for multi-figure Anima, asks before
+    keeping the selected figure (first if none). Cancel must not mutate the draft; undo restores
+    the previous composition. No-base drafts must load and submit with `mask: null` and without
+    per-figure `repaint`, including drafts saved by older clients. Preserve scene-level `repaint`
+    for direct upscaling and keep multi-figure SDXL skeletons intact.
   - Decluttered workspace: header GPU status pill + popover connect panel (removed permanent
     `ConnectBox` from right sidebar), dedicated `LoRA 库` tab with arch/kind filters and one-click
     Anima slicing buttons (removed from `ProfilesTab`), modal preset managers (`CharacterPresetManager`
@@ -601,6 +614,104 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
     `检查` button + `keep_first_pass` checkbox, context-aware toolbar hiding SDXL skeleton controls
     in Anima / base-image modes, and Anima/SDXL switcher + badges in `TrainingLauncher`, `TrainingTab`,
     and `TasksPage`.
+
+## Colab acquisition from the GPU popover (2026-12-13)
+
+- **Scope:** `comfy/colab.py`, `comfy/colab_host.py`, the ComfyUI GPU popover
+  and `deploy/novelai-colab-nai2.path`. One website API worker controls one
+  paid session. Do not give the API sudo or access to arbitrary unit names.
+- **Signatures:** authenticated `GET /api/comfy/colab`, same-origin
+  `POST /api/comfy/colab/start {gpu: "A100" | "H100"}` (202), and
+  `POST /api/comfy/colab/cancel` return `ColabStatus {state, gpu, attempt,
+  retry_at, reason, billing, request_id}`. The timestamp is UTC or null; attempts are 0..12.
+  No user names, commands, credentials, endpoint IDs or CLI output in responses.
+- **Contracts:** `NAI_COMFY_COLAB_OWNER_ID` is one canonical workspace user
+  UUID. Missing or different owner: disabled GET, forbidden POST, no host I/O.
+  A paid start needs explicit confirmation in the UI. Retry only the chosen GPU
+  after a transient failure and a confirmed empty session list, 300 s apart.
+  Check for an external grabber, the fixed path trigger, sessions, bridge and
+  port before acquisition. Closing a page stops observation only. API restart
+  does not replay acquisition. See `deploy/README.md` for the operator setup.
+- **Errors:** 401 unauthenticated, 403 origin/owner, 422 invalid GPU or extra
+  fields, 409 concurrent acquisition. Unknown session state, occupied port,
+  conflicting session or wrong GPU blocks further requests. A timeout is not
+  evidence that allocation failed. A bridge failure may still incur charges.
+- **Cases:** idle opens on A100; H100 is explicit, never a fallback. Once the
+  CLI confirms `nai2`, signal only the existing bridge and verify actual hardware
+  by pinned SSH on `127.0.0.1:2302`. An in-flight cancellation still reconciles
+  the result but must not request a bridge. Verify the native mount before
+  offering the explicit `anima` connect. SSH readiness is not ComfyUI readiness.
+- **Tests:** synthetic `test_comfy_colab*.py` and `comfy-colab.test.ts` cover
+  authorization, contradictory state, CLI redaction, retry limits, stale polling,
+  cancellation races and hardware verification. Keep the OpenAPI snapshot in sync.
+- **Wrong vs correct:** never assume that cancelling or a network error undoes a
+  submitted assignment. Reconcile the session before retrying, preserve an existing
+  rental, and leave explicit release to the operator.
+
+## Managed native Drive drawing (2026-12-13)
+
+- **Trigger:** Always reserve local port `2302`. Reject local aliases, other
+  usernames and disabled owners instead of using the unmanaged transport.
+  Reject new website trainings here with `colab_training_unavailable`, even
+  without a ComfyUI stop request. Existing monitoring is independent. Apply
+  `ColabService.guard` to `root@127.0.0.1:2302` before SSH, including manual connect,
+  probe, direct provision, preflight and queued work. An external controller
+  or active website training blocks drawing before GPU access. Bind the owner,
+  keyed assignment identity, bridge invocation and provisioning job in memory.
+  A replacement of the same model is a new runtime. Only a current successful
+  job and fresh `/system_stats` health can report `ready`.
+- **Signatures:** Same-origin owner POSTs under `/api/comfy/colab/drive`:
+  `/mount` (202 status), `/consent` (200 `{url}`), `/confirm` (202 status).
+  The latter two take only `{request_id: <32 lowercase hex>}`. Expose this ID
+  only during `authorizing`. No-store status never includes a consent URL.
+  Expired, stale or replayed requests return 409. Do not store consent data
+  in logs, CLI history, analytics, browser state or request paths.
+- **Host:** Require the reviewed [SSH-only artifacts and exact consent policy](../../../deploy/colab/README.md).
+  Never guess the Google callback. Use a bounded isolated no-history child,
+  a five-minute in-memory owner challenge, no opener or referrer, and explicit
+  owner confirmation before resuming the child. Recheck `mountpoint` plus the
+  expected usable mirror directory, even on exit zero. If propagation succeeded
+  but the mount is absent, retry once on that same runtime. A mount retry
+  cannot dispatch acquisition. A valid mount skips the challenge.
+- **Reader:** Managed startup omits library and profile LoRAs. Keep base model
+  downloads. Resolve missing graph-selected filenames to library metadata only.
+  Under the per-digest lock, recheck cache, copy only
+  `/content/drive/MyDrive/nai-colab/loras/<sha256>.safetensors` via
+  `LORA_FETCH_NATIVE`, recheck readiness and publish with `LORA_FINALIZE`.
+  Require size and digest before atomic rename; isolate and retire only the
+  current attempt's partial. Recheck ComfyUI requirements. Never run GPU rclone
+  or fall through to SFTP, including on timeout, mount loss or invalid bytes.
+- **Tests:** `test_comfy_connect.py`, `test_comfy_provision_native.py`,
+  `test_comfy_colab*.py`, `test_comfy_retention.py` and `comfy-colab.test.ts`
+  cover cold/warm, same-hash contention, stale publication, replacement,
+  confirmation expiry, interrupted copy, synthetic publish/read and no render
+  after a failed check. Live Google behavior is not exercised by these tests.
+
+## Colab bridge diagnostics (2026-12-12)
+
+- **Scope:** host-only files under `/var/lib/novelai/colab-bridge/`, outside the
+  website release. `novelai-colab-bridge@nai2.service` runs `bridge.sh nai2`;
+  the website and observer use pinned SSH on `127.0.0.1:2302` only. Keep
+  `NAI_SKIP_LORA_PREFETCH=1`. The observer must never allocate, prune or stop a session.
+- **Signals:** `proxy.py` emits `[nai2-proxy]` with a UTC timestamp, direction,
+  event and optional numeric close code or allowlisted error class. A close without
+  a status code is `code=none`. Never log a reason string, frame, key, URL or exception.
+  `nai2-monitor.py` emits `[nai2-health]` samples of memory, free disk, OOM counters,
+  GPU utilization, VRAM and HTTP status only. Its separate assignment check uses
+  `list_assignments()` directly, without CLI session synchronization.
+- **Interpretation:** `present` means the local endpoint is in the service list;
+  `empty` means no assignments were returned; `unmatched` means assignments exist
+  but none match the local mapping. `query_error` is unknown, not an empty list.
+  An early `ssh_exit=255` can precede sshd readiness. `http=000` is not an HTTP
+  response. `-1` denotes an unavailable cgroup value or unlimited memory limit.
+- **Cases and checks:** verify byte-preserving transport with synthetic frames,
+  error redaction, clean teardown and correct close-code decoding. On an authorized
+  rental, verify hardware first, provision `anima-colab` with zero library LoRAs,
+  measure repeated loopback `8188/system_stats` status 200, then isolate a single
+  verified native Drive hit, cache repeat and a blocked synthetic miss with no fallback.
+- **Wrong vs correct:** neither `Broken pipe` nor local `pruned` identifies a
+  termination cause. Compare the first transport event, last resource samples,
+  independent assignment checks and explicit unassign events on the same clock.
 
 ## Validation & Error Matrix
 
@@ -611,6 +722,12 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 | Host key changed | 409 `ssh_host_key_mismatch` |
 | SSH refused / timeout | 502 `ssh_unreachable` / 504 `remote_timeout` (retryable) |
 | Second provision on a server | 409 `comfy_provision_active` |
+| Malformed mirror or `..` path segment | Reject configuration before serving |
+| Missing library item during provisioning | `provision_lora_missing` |
+| Unmanaged: no rclone/remote (11), failed fetch (12), bad digest (33), mirror timeout | Try isolated SFTP upload; other SSH errors propagate |
+| Managed runtime unavailable / mount lost | 409 `colab_not_ready` / `colab_drive_unmounted` |
+| Managed mirror absent / invalid size or digest | 409 `colab_lora_missing` / `colab_lora_invalid`; no prompt |
+| Managed transfer timeout / other failure | 504 `colab_lora_timeout` / 502 `colab_lora_failed`; no fallback |
 | UI-format workflow | 422 `comfy_workflow_ui_format` |
 | Unknown/invalid run value | 422 `comfy_value_invalid` |
 | Same run id, other definition | 409 `comfy_run_conflict` |
@@ -618,9 +735,16 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 | Missing nodes/models | run `failed`, `comfy_requirements_missing` |
 | `/prompt` 400 / execution error | item `comfy_prompt_rejected` / `comfy_execution_failed` |
 | Storage below reserve | item `result_storage_unavailable`, no retry |
+| Anima direct scene with a brush mask | 422 `comfy_scene_mask_without_base` |
 | Anima multi-figure without base | 422 `comfy_scene_anima_base_required` |
 | Slice non-Anima / incompatible LoRA | 422 `comfy_lora_slice_unsupported` / `comfy_lora_slice_failed` |
 | Slice target filename already exists | 409 `comfy_lora_name_taken` |
+
+## Good / Base / Bad Cases
+
+For a mirror hit, verify no website upload. With no mirror, retain the original
+upload path only on unmanaged hosts. A corrupt mirror item must never replace the destination or an
+in-flight SFTP partial.
 
 ## Tests Required
 
@@ -631,9 +755,15 @@ pinning, quoting, owner/Origin isolation, provisioning order/failure/stop/
 restart, script idempotency/resume/verification, template detection/revisions,
 run rendering, recovery without resubmission, lost connections, stop, storage
 refusal and backup. Never contact a real rented host in automated tests.
+`test_comfy_provision.py` covers environment wiring, cache hits, mirror fetch,
+missing configuration, timeouts, corruption, partial separation and redaction.
+`scene-store.test.ts` checks the submitted scene after removing a painted base,
+legacy drafts, confirmation, undo and deletion racing a replacement upload.
 
 ## Wrong vs Correct
 
+- Wrong: synchronize the entire library before SSH provisioning. Correct: fetch
+  only requested, missing hashes after the bridge is ready.
 - Wrong: retry `POST /prompt` after a lost response. Correct: look up the stored
   `prompt_id`, otherwise `outcome_unknown`.
 - Wrong: upload a 7 GB checkpoint from this host. Correct: the rented host

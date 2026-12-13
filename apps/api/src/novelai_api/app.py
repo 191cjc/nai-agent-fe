@@ -31,6 +31,8 @@ from .character_workflows import WorkflowFailure, WorkflowService, WorkflowStore
 from .codex_advice import CodexAdviceRunner
 from .comfy.auto_base import AutoBaseService
 from .comfy.base_uploads import UPLOAD_DIRECTORY, BaseUploadStore
+from .comfy.colab import ColabService
+from .comfy.colab_host import ColabHost
 from .comfy.connect import ConnectService
 from .comfy.drafts import SceneDraftStore
 from .comfy.images import IMAGE_DIRECTORY, ComfyImageStore
@@ -39,6 +41,7 @@ from .comfy.loras import LoraLibrary, lora_root
 from .comfy.presets import CharacterPresetStore, PosePresetStore
 from .comfy.profiles import ProfileStore
 from .comfy.provision import ProvisionService
+from .comfy.retention import LoraRetention
 from .comfy.routes import register_comfy_routes
 from .comfy.runs import RunService, RunStore
 from .comfy.servers import ComfyFailure, ServerService, ServerStore
@@ -211,6 +214,7 @@ def create_app(
     gpt_image_provider: ImageProvider | None = None,
     gemini_image_provider: ImageProvider | None = None,
     comfy_connector: RemoteConnector | None = None,
+    colab_host: ColabHost | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     database = database or Database(settings.sqlite_path)
@@ -264,13 +268,14 @@ def create_app(
         )
     balance_service = BalanceService(balance_provider)
     comfy_keys = KeyStore(key_root(database.path))
+    colab = ColabService(settings.comfy_colab_owner_id, colab_host or ColabHost(), database)
     comfy_connector = comfy_connector or AsyncsshConnector(comfy_keys)
-    comfy_servers = ServerService(ServerStore(database, comfy_keys), comfy_connector)
+    comfy_servers = ServerService(ServerStore(database, comfy_keys), comfy_connector, colab=colab)
     comfy_profiles = ProfileStore(database)
     comfy_loras = LoraLibrary(lora_root(database.path))
     comfy_provisioning = ProvisionService(
         database, comfy_servers.store, comfy_profiles, comfy_connector, loras=comfy_loras,
-        lora_drive=settings.comfy_lora_drive,
+        lora_drive=settings.comfy_lora_drive, colab=colab,
     )
     comfy_templates = TemplateStore(database)
     comfy_characters = CharacterPresetStore(database)
@@ -285,16 +290,17 @@ def create_app(
         database, RunStore(database, comfy_servers.store, comfy_templates), comfy_servers.store,
         comfy_connector, ComfyImageStore(database.path.parent / IMAGE_DIRECTORY),
         characters=comfy_characters, base_reader=read_owner_image, uploads=comfy_uploads,
-        sync_missing_loras=comfy_provisioning.sync_missing_loras,
+        sync_missing_loras=comfy_provisioning.sync_missing_loras, colab=colab,
     )
     comfy_connect = ConnectService(comfy_servers, comfy_keys, comfy_provisioning,
-                                   comfy_characters, comfy_loras)
+                                   comfy_characters, comfy_loras, colab=colab)
 
     comfy_autos = AutoBaseService(manager, comfy_runs, comfy_characters)
     comfy_training_sets = TrainingSetStore(database, database.path.parent / SET_DIRECTORY)
     comfy_training = TrainingService(
         database, comfy_servers.store, comfy_connector, comfy_loras, comfy_characters,
         comfy_provisioning, read_owner_image, training_sets=comfy_training_sets,
+        retention=LoraRetention(comfy_loras) if settings.comfy_lora_retention else None,
     )
 
     @asynccontextmanager
@@ -310,6 +316,7 @@ def create_app(
         try:
             yield
         finally:
+            await colab.close()
             await comfy_training.stop()
             await comfy_autos.stop()
             await comfy_runs.stop()
@@ -1864,7 +1871,7 @@ def create_app(
                           comfy_templates, comfy_runs, comfy_loras, require_user=require_user,
                           error_model=ApiError, thumbnails=thumbnails,
                           characters=comfy_characters, poses=comfy_poses, connect=comfy_connect,
-                          drafts=comfy_drafts, training=comfy_training,
+                          drafts=comfy_drafts, training=comfy_training, colab=colab,
                           styles=StylePresetStore(database), autos=comfy_autos,
                           uploads=comfy_uploads, training_sets=comfy_training_sets)
     return app

@@ -5,6 +5,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import UUID
 
 
 def _has_whitespace_or_control(value: str) -> bool:
@@ -82,14 +83,20 @@ class Settings:
     gemini_relay_token: str | None = field(default=None, repr=False)
     gemini_image_model: str = field(default="gemini-3.1-flash-image", repr=False)
     gemini_image_concurrency: int = 4
-    # rclone "remote:path" of the ComfyUI LoRA library mirror (<sha256>.safetensors) that
-    # rented hosts with their own rclone config (the Colab bridge) copy missing LoRAs from.
     comfy_lora_drive: str | None = None
+    comfy_lora_retention: bool = False
+    comfy_colab_owner_id: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         from .comfy.provision import validate_lora_drive
 
         validate_lora_drive(self.comfy_lora_drive)
+        if self.comfy_colab_owner_id is not None:
+            try:
+                if str(UUID(self.comfy_colab_owner_id)) != self.comfy_colab_owner_id:
+                    raise ValueError
+            except ValueError:
+                raise ValueError("NAI_COMFY_COLAB_OWNER_ID must be a canonical UUID") from None
         validate_codex_base_url(self.codex_base_url)
         validate_codex_model(self.codex_model)
         validate_codex_base_url(self.gpt_image_base_url)
@@ -128,6 +135,9 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        retention = os.environ.get("NAI_COMFY_LORA_RETENTION", "0")
+        if retention not in ("0", "1"):
+            raise ValueError("NAI_COMFY_LORA_RETENTION must be 0 or 1")
         sqlite_value = os.environ.get("NAI_SQLITE_PATH") or "./var/data/novelai.sqlite3"
         if "://" in sqlite_value:
             raise ValueError("NAI_SQLITE_PATH must be a file path, not a database URL")
@@ -188,6 +198,8 @@ class Settings:
             gpt_image_concurrency=_concurrency(os.environ.get("NAI_GPT_IMAGE_CONCURRENCY")),
             gemini_relay_url=os.environ.get("NAI_GEMINI_RELAY_URL") or None,
             comfy_lora_drive=os.environ.get("NAI_COMFY_LORA_DRIVE") or None,
+            comfy_lora_retention=retention == "1",
+            comfy_colab_owner_id=os.environ.get("NAI_COMFY_COLAB_OWNER_ID") or None,
             gemini_relay_token=os.environ.get("NAI_GEMINI_RELAY_TOKEN") or None,
             gemini_image_model=(
                 os.environ.get("NAI_GEMINI_IMAGE_MODEL") or "gemini-3.1-flash-image"

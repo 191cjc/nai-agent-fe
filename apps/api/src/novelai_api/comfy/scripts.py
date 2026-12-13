@@ -255,41 +255,118 @@ LOG_TAIL = r"""
 tail -n 40 "$1/comfyui.log" 2>/dev/null || true
 """
 
-# Usage: bash -s -- <dir> <file> <sha256> <size>
-# Exit 0 = verified file already present; 10 = upload needed (stale part removed).
-LORA_CHECK = r"""
+_LORA_ARGS = r"""
 set -euo pipefail
 dir="$1"; file="$2"; sha="$3"; size="$4"
 target="$dir/ComfyUI/models/loras"
+if [[ ${5:-} == native ]]; then
+  [[ $sha =~ ^[0-9a-f]{64}$ && $file =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,150}\.safetensors$ \
+     && $size =~ ^[1-9][0-9]{0,9}$ && $size -le 4294967296 && ${6:-} =~ ^[0-9a-f]{32}$ \
+     && $target != /content/drive/* \
+     && $(realpath -m -- "$target") == "$target" ]] || exit 33
+  part=".nai-lora-$6.part"
+  pending=".nai-lora-$file.pending"
+  lock_cache() {
+    exec 9< .
+    flock -w 10 9 || exit 124
+  }
+fi
+"""
+
+LORA_CHECK = _LORA_ARGS + r"""
 mkdir -p "$target"
 cd "$target"
+if [[ ${5:-} == native ]]; then
+  lock_cache
+  [[ ! -L $file && ! -L .$file.sha256 ]] || exit 33
+  rm -f -- "$pending"
+  flock -u 9
+fi
 if [ -f "$file" ] && [ "$(stat -c %s "$file")" = "$size" ]; then
-  if [ "$(cat ".$file.sha256" 2>/dev/null || true)" = "$sha" ] \
+  if { [[ ${5:-} != native ]] && [ "$(cat ".$file.sha256" 2>/dev/null || true)" = "$sha" ]; } \
       || [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$sha" ]; then
-    printf '%s\n' "$sha" > ".$file.sha256"
+    if [[ ${5:-} == native ]]; then
+      lock_cache
+      rm -f -- ".$file.sha256"
+      (set -C; printf '%s\n' "$sha" > ".$file.sha256")
+    else
+      printf '%s\n' "$sha" > ".$file.sha256"
+    fi
     echo "[lora $file] already present"
     exit 0
   fi
 fi
-rm -f "$file.part"
+if [[ ${5:-} == native ]]; then
+  lock_cache
+  (set -C; printf '%s\n' "$6" > "$pending")
+else
+  rm -f "$file.part"
+fi
 echo "[lora $file] missing on this host"
 exit 10
 """
 
-# Usage: bash -s -- <dir> <file> <sha256> <size>. Verifies <file>.part, then publishes.
-LORA_FINALIZE = r"""
-set -euo pipefail
-dir="$1"; file="$2"; sha="$3"; size="$4"
-cd "$dir/ComfyUI/models/loras"
-part="$file.part"
-if [ "${5:-}" = drive ]; then part="$file.drive.part"; fi
+LORA_FETCH_NATIVE = _LORA_ARGS + r"""
+[[ ${5:-} == native ]] || exit 33
+cd "$target"
+umask 077
+set -C
+exec 3> "$part"
+trap 'rm -f -- "$part"' EXIT
+trap 'exit 1' HUP INT TERM
+timeout -k 10 "$7" bash -c '
+  set -euo pipefail
+  drive=/content/drive
+  mirror="$drive/MyDrive/nai-colab/loras"
+  mounted() {
+    mountpoint -q "$drive" && [[ -d $mirror && -r $mirror ]] || exit 31
+  }
+  mounted
+  [[ $(realpath -e -- "$mirror") == "$mirror" ]] || exit 33
+  source="$mirror/$1.safetensors"
+  [[ ! -L $source ]] || exit 33
+  if [[ ! -e $source ]]; then mounted; exit 32; fi
+  [[ -f $source && $(stat -c %s -- "$source") == "$2" ]] || { mounted; exit 33; }
+  dd if="$source" bs=1M count="$(( $2 + 1 ))" iflag=nofollow,nonblock,count_bytes status=none \
+    || { mounted; exit 1; }
+  mounted
+' -- "$sha" "$size" >&3
+trap - EXIT
+"""
+
+LORA_CLEANUP_NATIVE = _LORA_ARGS + r"""
+[[ ${5:-} == native ]] || exit 33
+cd "$target"
+lock_cache
+if [[ -f $pending && ! -L $pending && $(<"$pending") == "$6" ]]; then rm -f -- "$pending"; fi
+rm -f -- "$part"
+"""
+
+LORA_FINALIZE = _LORA_ARGS + r"""
+cd "$target"
+case ${5:-} in
+  native)
+    trap 'rm -f -- "$part"' EXIT
+    trap 'exit 1' HUP INT TERM
+    [[ -f $part && ! -L $part && ! -L $file && ! -L .$file.sha256 ]] || exit 33 ;;
+  drive) part="$file.drive.part" ;;
+  *) part="$file.part" ;;
+esac
 if [ "$(stat -c %s "$part" 2>/dev/null || echo 0)" != "$size" ] \
     || [ "$(sha256sum "$part" | cut -d' ' -f1)" != "$sha" ]; then
   rm -f "$part"
   echo "[lora $file] verification failed"
   exit 33
 fi
-mv -f "$part" "$file"
+if [[ ${5:-} == native ]]; then
+  mountpoint -q /content/drive || exit 31
+  lock_cache
+  [[ -f $pending && ! -L $pending && $(<"$pending") == "$6" ]] || exit 1
+  rm -f -- "$pending" ".$file.sha256"
+  mv -fT -- "$part" "$file"
+else
+  mv -f "$part" "$file"
+fi
 printf '%s\n' "$sha" > ".$file.sha256"
 echo "[lora $file] done"
 """

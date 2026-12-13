@@ -13,6 +13,10 @@ export const localServerStorage = (): ServerStorage | null => {
 export const sshCommand = (server: Pick<ComfyServer, 'host' | 'port' | 'username'>): string =>
   `ssh ${server.port === 22 ? '' : `-p ${server.port} `}${server.username}@${server.host}`
 
+export const COLAB_COMMAND = 'ssh -p 2302 root@127.0.0.1'
+export const isColabServer = (server: Pick<ComfyServer, 'host' | 'port' | 'username'>): boolean =>
+  sshCommand(server) === COLAB_COMMAND
+
 export function saveServerId(storage: ServerStorage | null, id: string): void {
   try {
     if (id) storage?.setItem(SERVER_STORAGE_KEY, id)

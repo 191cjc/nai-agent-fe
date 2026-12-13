@@ -2,6 +2,59 @@
 
 ## Scope / Trigger
 
+**Upload-only requests:** Follow the Google Drive rule in `AGENTS.md` first.
+Stage requested datasets from the website backend to `gdrive:nai-colab/datasets/`
+and stop after verification. Preparation alone is not transfer authorization.
+The GPU, controller, scheduler and training procedures below are not upload
+prerequisites. Do not use them or historical GPU upload targets for staging.
+
+## Verified LoRA retention (2026-12-13)
+
+- **Trigger:** `NAI_COMFY_LORA_RETENTION=1` opts new website runs into
+  `LoraRetention`. Default `0`; invalid settings fail startup. Never enroll by
+  scanning past outputs. The separate external operations below do not imply
+  enrollment, consent to train, or permission to clean up existing artifacts.
+- **Ownership:** A private versioned journal in `lora-retention/<source>-<uuid>/`
+  beside SQLite binds the run, authority digest, output stem, kind and arch.
+  Website enrollment checks an empty per-run remote output and pins the SSH
+  target. Serialize changes per run, and publication per SHA-256. Preserve the
+  journal across restarts and rollbacks. Never infer success from a missing PID.
+- **Inputs:** Website monitoring requires a successful trainer exit and the
+  exact unnumbered `<output_name>.safetensors`, with independent remote proof.
+  Future trusted external controllers call `ExternalRetention.enroll()` once
+  before launch, `saved(weight, complete=True)` on completed saves and
+  `complete(exit_code=0, final=..., verified=True, released=True)` only with
+  separate evidence for each flag. Their fixed source is
+  `gdrive:nai-colab/<training_root>/<run_id>/out/<file_name>`; never reinterpret
+  legacy `train*/` folders. Use `pin(name)` for explicit retention and an
+  idempotent owner-scoped preset callback for characters.
+- **Rotation:** Stage outside the library. Verify regular-file identity, size
+  and SHA-256 before committing the new recovery pointer durably, then retire
+  only the superseded managed copy. A failed or uncertain replacement leaves the
+  last verified copy intact. Recovery weights are not full optimizer state.
+- **Publication:** Reuse `LoraLibrary.import_file` with the expected digest;
+  preserve the canonical filename and existing labels on deduplication. Only
+  character finals create a preset. Use backend rclone and the existing proxy,
+  preferring a verified Drive source. Stage privately before no-overwrite
+  publication to `gdrive:nai-colab/loras/<sha256>.safetensors`. Verify the
+  actual destination by bounded SHA-256 readback and size. MD5, file presence
+  or a successful CLI exit is insufficient. Never copy credentials to the GPU.
+- **Cleanup:** Require success, controller verification and release, a saved
+  candidate preview and both verified finals. Recheck ownership, identity,
+  containment, protection and hashes before each deletion. Only managed
+  temporary copies are eligible; never remove trainer originals, cloud source
+  outputs, shared hashes, pinned epochs, slices, datasets or other runs.
+- **Retry:** Owner-only same-origin `POST /api/comfy/trainings/{id}/retention/retry`
+  returns the updated training view. Foreign ID: 404. Disabled or ineligible:
+  409 `comfy_training_retention_unavailable`. Unfinished publication or cleanup:
+  `comfy_training_retention_pending`. Use `ExternalRetention.retry()` for a
+  separately enrolled external run. Never relaunch a trainer to repair a mirror.
+- **Tests:** `test_comfy_retention*.py` and `test_comfy_training.py` cover both
+  kinds, delayed and corrupt writes, stale manifests, release gating, missing
+  or corrupt copies, interrupted cleanup, idempotent retry, deduplication and
+  round-trip native reads with synthetic weights. A numbered epoch is never
+  a substitute final, even if it has the same epoch number as the last step.
+
 Use this contract when exporting this application's private datasets into an
 external LoRA trainer, changing its queue, or overlapping remote uploads and
 training. The reference implementation is
@@ -139,6 +192,29 @@ final-only backup for the tail separately from the predecessor's backup count.
 - Correct: bootstrap immutable metadata once, publish readiness after locked file
   verification, train the next ready role while uploading later roles, and
   preserve accepted state plus process/start-time identities across reconnects.
+
+## Scenario: Colab serial startup diagnosis (2026-12-13)
+
+- **Scope:** The external `char1212` launcher diagnoses a disconnect on an
+  explicitly authorized A100. It is not part of Drive uploads. Never acquire a
+  GPU or start training implicitly. Keep the `nai2` bridge's LoRA prefetch off.
+- **Signature:** `python3 -B launch.py --setup-only` on the backend uses the
+  pinned bridge on port 2302 and sends only `setup.sh`. Use a fresh private
+  operation directory, separate from any previous dispatch. Omit the trainer,
+  acquisition and data preparation scripts from the diagnostic package.
+- **Contract:** Run environment setup, `c1402`, `c1307`, then models serially.
+  Keep `--transfers 4` per rclone process to isolate stage concurrency. Relay
+  only allowlisted `stage=<name> status=<start|ok|failed> ts=<epoch>` events.
+- **Validation:** Require all four ordered start/ok pairs, `setup_complete`
+  and exit zero. A failed stage stops subsequent work. Missing or conflicting
+  events, a disconnect or a timeout leave completion unconfirmed. Never replay
+  when `dispatch_started`, `setup_confirmed` or `dispatched` exists.
+- **Cases:** A successful probe ends before dataset preparation. A transfer
+  failure or lost response requires reconciling status before any new attempt.
+- **Tests:** Use isolated fake SSH, rclone, installation and verification steps.
+  Check order, no overlap, fail-fast behavior, status redaction and replay guards.
+- **Wrong vs correct:** One rclone process does not imply one transfer. Passing
+  synthetic tests verifies scheduling, not Colab availability or a disconnect cause.
 
 ## Scenario: Scheduled completion-to-training pipeline
 

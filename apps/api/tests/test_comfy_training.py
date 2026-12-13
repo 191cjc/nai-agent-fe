@@ -4,6 +4,7 @@ The connector is fake (no SSH); the status script is also run under local bash
 against a synthetic work directory to pin its numbers-only output.
 """
 
+import hashlib
 import io
 import subprocess
 import tarfile
@@ -15,11 +16,16 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from test_comfy_provision import ready_server
+from test_comfy_retention import FakeDrive
 from test_comfy_servers import FakeConnector, private_key  # noqa: F401
 from test_generations import INPUT, FakeProvider, login
 
 from novelai_api.app import create_app
 from novelai_api.comfy import scripts
+from novelai_api.comfy.loras import ComfyLoraLabels
+from novelai_api.comfy.retention import LoraRetention
+from novelai_api.comfy.retention_website import WEIGHT_PROOF
+from novelai_api.comfy.servers import ComfyFailure
 from novelai_api.comfy.ssh import CommandResult
 from novelai_api.config import Settings
 from novelai_api.db import Database
@@ -55,6 +61,11 @@ class TrainingSession:
 
     async def run(self, argv, *, timeout, stdin=None):
         args = list(argv[3:])
+        if stdin == WEIGHT_PROOF:
+            name = args[1]
+            if not name:
+                return CommandResult(0, "fresh", "")
+            return CommandResult(0, hashlib.sha256(self.remote.weights[name]).hexdigest(), "")
         if stdin == scripts.PROBE:
             self.remote.calls.append(("probe", args))
             return CommandResult(0, "install_dir=/root/comfyui-nai\ncomfyui_running=0\n", "")
@@ -64,8 +75,9 @@ class TrainingSession:
         self.remote.calls.append((name, args))
         if name == "prepare":
             status = self.remote.prepare_status
+            work = WORK.replace("/job", f"/{args[1]}") if self.remote.managed else WORK
             return CommandResult(status, "\n".join([
-                f"workdir={WORK}", "trainer=/root/sd-scripts", "python=/root/miniconda3/bin/python",
+                f"workdir={work}", "trainer=/root/sd-scripts", "python=/root/miniconda3/bin/python",
                 "checkpoint=/root/comfyui-nai/ComfyUI/models/checkpoints/NoobAI-XL-v1.1.safetensors",
                 "disk_free_kib=104857600"]) if status == 0 else "", "")
         if name == "status":
@@ -83,8 +95,9 @@ class TrainingSession:
 
 
 class TrainingConnector(FakeConnector):
-    def __init__(self):
+    def __init__(self, *, managed=False):
         super().__init__()
+        self.managed = managed
         self.calls = []
         self.uploads = {}
         self.downloads = []
@@ -103,7 +116,6 @@ def client_for(database: Database, connector, provider) -> TestClient:
                      image_provider=provider, result_cache=ResultCache(),
                      comfy_connector=connector)
     app.state.comfy_training._poll_interval = 0.01
-    app.state.comfy_training._free_reserve = 0
     app.state.comfy_provisioning._verify_interval = 0.01
     return TestClient(app, base_url="https://testserver")
 
@@ -284,6 +296,168 @@ def test_failed_trainer_exit_marks_failure(database: Database, private_key) -> N
         failed = wait(client, created["id"], lambda view: view["status"] == "failed")
         assert failed["error_code"] == "comfy_training_failed" and failed["step"] == 3
         assert client.get("/api/comfy/loras").json()["items"] == []
+
+
+@pytest.mark.parametrize("stop_comfyui", [False, True])
+def test_new_training_cannot_take_over_drawing_bridge(database, request, stop_comfyui):
+    connector = TrainingConnector()
+    with client_for(database, connector, provider()) as client:
+        login(client, database, "alice")
+        server = ready_server(client, database, connector, request.getfixturevalue("private_key"))
+        with database.connect(write=True) as connection:
+            connection.execute("UPDATE comfy_servers SET host = '127.0.0.1', port = 2302 "
+                               "WHERE id = ?", (server,))
+        sessions = len(connector.sessions)
+        payload = body(server, generation(client), stop_comfyui=stop_comfyui)
+        response = client.post("/api/comfy/trainings", headers=ORIGIN, json=payload)
+        assert response.status_code == 409
+        assert response.json()["code"] == "colab_training_unavailable"
+        assert len(connector.sessions) == sessions and not connector.uploads
+        assert client.get("/api/comfy/trainings").json()["items"] == []
+
+
+def test_live_retention_failure_keeps_server_busy_and_rejects_moved_target(
+    database: Database, request,
+) -> None:
+    connector = TrainingConnector(managed=True)
+    with client_for(database, connector, provider()) as client:
+        service = client.app.state.comfy_training
+        service._retention = LoraRetention(service._loras, drive=FakeDrive())
+        login(client, database, "alice")
+        server = ready_server(client, database, connector, request.getfixturevalue("private_key"))
+        payload = body(server, generation(client))
+        created = client.post("/api/comfy/trainings", headers=ORIGIN, json=payload).json()
+        training_id = created["id"]
+        wait(client, training_id, lambda view: view["epoch"] == 1)
+        directory = service._retention.root / f"website-{training_id}"
+        hidden = directory.with_suffix(".unavailable")
+        directory.rename(hidden)
+        pending = wait(client, training_id, lambda view: bool(view["error_code"]))
+        assert pending["status"] == "training"
+        assert pending["error_code"] == "comfy_training_retention_pending"
+        busy = client.post("/api/comfy/trainings", headers=ORIGIN, json=payload)
+        assert busy.json()["code"] == "comfy_training_active"
+        sessions = len(connector.sessions)
+        with database.connect(write=True) as connection:
+            connection.execute("UPDATE comfy_servers SET username = 'changed' WHERE id = ?",
+                               (server,))
+        hidden.rename(directory)
+        stop = client.post(f"/api/comfy/trainings/{training_id}/stop", headers=ORIGIN)
+        assert stop.status_code == 409 and len(connector.sessions) == sessions
+        with database.connect(write=True) as connection:
+            connection.execute("UPDATE comfy_servers SET username = 'root' WHERE id = ?", (server,))
+        connector.status = ["state=running\nepoch=2\n"]
+        resumed = wait(client, training_id, lambda view: view["epoch"] == 2)
+        assert resumed["status"] == "training" and resumed["error_code"] is None
+        assert sum(name == "launch" for name, _ in connector.calls) == 1
+        assert not any(name == "train_stop" for name, _ in connector.calls)
+
+
+def test_website_retention_retry_after_interrupted_publication(
+    database: Database, request,
+) -> None:
+    connector = TrainingConnector(managed=True)
+    drive = FakeDrive()
+    drive.fail = "moveto"
+    epoch = "aoqisynth_v1-000002.safetensors"
+    final = "aoqisynth_v1.safetensors"
+    connector.weights = {epoch: b"epoch", final: b"final"}
+    connector.status = [f"state=running\nepoch=2\nfile=5 {epoch}\n"]
+    with client_for(database, connector, provider()) as client:
+        service = client.app.state.comfy_training
+        service._retention = LoraRetention(service._loras, drive=drive)
+        _, owner, session = login(client, database, "alice")
+        key = request.getfixturevalue("private_key")
+        server_id = ready_server(client, database, connector, key)
+        source = database.path.parent / "canonical.safetensors"
+        source.write_bytes(b"final")
+        original = service._loras.import_file(source, labels=ComfyLoraLabels(display_name="Keep"))
+        created = client.post("/api/comfy/trainings", headers=ORIGIN,
+                              json=body(server_id, generation(client))).json()
+        training_id = created["id"]
+        wait(client, training_id, lambda view: view["epoch"] == 2)
+        assert not connector.downloads
+        connector.status = [f"state=running\nepoch=3\nfile=5 {epoch}\n"]
+        wait(client, training_id, lambda view: view["epoch"] == 3)
+        directory = service._retention.root / f"website-{training_id}"
+        recovery, = directory.glob("recovery-*.part")
+        assert recovery.read_bytes() == b"epoch" and service._loras.list() == [original]
+        connector.status = [f"state=exited\nexit_code=0\nfile=5 {epoch}\nfile=5 {final}\n"]
+        failed = wait(client, training_id, lambda view: view["status"] == "failed")
+        assert failed["error_code"] == "comfy_training_retention_pending" and recovery.exists()
+        preset_id = failed["preset_id"]
+        assert service._characters.get(owner, preset_id).lora_name == original.file_name
+        assert service._loras.list() == [original]
+        assert not any(path.endswith(final) for path in connector.downloads)
+        retry = f"/api/comfy/trainings/{training_id}/retention/retry"
+        assert client.post(retry).status_code == 403
+        pending = client.post(retry, headers=ORIGIN)
+        assert pending.status_code == 200 and pending.json()["status"] == "failed"
+        assert pending.json()["error_code"] == "comfy_training_retention_pending"
+        assert recovery.read_bytes() == b"epoch"
+        service._update(training_id, status="importing")
+    drive.fail = None
+    sessions = len(connector.sessions)
+    with client_for(database, connector, provider()) as client:
+        service = client.app.state.comfy_training
+        client.cookies.set(SESSION_COOKIE, session)
+        assert service.get(owner, training_id).error_code == "interrupted"
+        with pytest.raises(ComfyFailure):
+            client.portal.call(service.retry_retention, owner, training_id)
+        service._retention = LoraRetention(service._loras, drive=drive)
+        restored = client.get(f"/api/comfy/trainings/{training_id}").json()
+        assert restored["error_code"] == "comfy_training_retention_pending"
+        with pytest.raises(ComfyFailure) as foreign:
+            client.portal.call(service.retry_retention, "not-owner", training_id)
+        assert foreign.value.code == "comfy_training_not_found"
+        for _ in range(2):
+            result = client.post(retry, headers=ORIGIN)
+            assert result.status_code == 200 and result.json()["status"] == "succeeded"
+            assert result.json()["preset_id"] == preset_id and not result.json()["error_code"]
+        assert len(connector.sessions) == sessions and not recovery.exists()
+        assert sum(name == "launch" for name, _ in connector.calls) == 1
+        assert service._loras.list() == [original]
+        assert drive.files == {f"gdrive:nai-colab/loras/{original.sha256}.safetensors": b"final"}
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_website_retention_pins_explicit_epoch_and_requires_success(
+    database: Database, request, exit_code,
+) -> None:
+    connector = TrainingConnector(managed=True)
+    drive = FakeDrive()
+    epoch = "aoqisynth_v1-000002.safetensors"
+    final = "aoqisynth_v1.safetensors"
+    connector.weights = {epoch: b"epoch", final: b"final"}
+    connector.status = [f"state=running\nepoch=3\nfile=5 {epoch}\n"]
+    with client_for(database, connector, provider()) as client:
+        service = client.app.state.comfy_training
+        service._retention = LoraRetention(service._loras, drive=drive)
+        _, owner, _ = login(client, database, "alice")
+        key = request.getfixturevalue("private_key")
+        server_id = ready_server(client, database, connector, key)
+        created = client.post("/api/comfy/trainings", headers=ORIGIN,
+                              json=body(server_id, generation(client), kind="style")).json()
+        training_id = created["id"]
+        wait(client, training_id, lambda view: view["epoch"] == 3)
+        imported = client.post(f"/api/comfy/trainings/{training_id}/import", headers=ORIGIN,
+                               json={"file_name": epoch})
+        assert imported.status_code == 200
+        connector.status = [f"state=exited\nexit_code={exit_code}\n"
+                            f"file=5 {epoch}\nfile=5 {final}\n"]
+        done = wait(client, training_id, lambda view: view["status"] in ("failed", "succeeded"))
+        assert done["artifacts"][0]["lora_sha256"] and not done["preset_id"]
+        directory = service._retention.root / f"website-{training_id}"
+        recovery, = directory.glob("recovery-*.part")
+        assert recovery.read_bytes() == b"epoch"
+        if exit_code:
+            with pytest.raises(ComfyFailure):
+                client.portal.call(service.retry_retention, owner, training_id)
+            assert not drive.files and not done["lora_sha256"]
+        else:
+            assert done["status"] == "succeeded" and len(drive.files) == 1
+            local = service._loras.path(done["lora_sha256"])
+            assert any(cmd[0] == "copyto" and cmd[1] == str(local) for cmd in drive.commands)
 
 
 def test_status_script_emits_numbers_and_names_only(tmp_path: Path) -> None:

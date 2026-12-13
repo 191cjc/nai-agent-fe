@@ -527,10 +527,10 @@ def test_server_check_scene_endpoint(tmp_path: Path, private_key: Path) -> None:
         login(client, db, "alice")
         key_id = KeyStore(key_root(db.path)).import_key(private_key).id
         key_pub = host_key()
-        host.host_keys[("127.0.0.1", 2302)] = key_pub
+        host.host_keys[("gpu.example.org", 2302)] = key_pub
         fp = asyncssh.import_public_key(key_pub).get_fingerprint()
         srv = client.post("/api/comfy/servers", headers=ORIGIN, json={
-            "name": "anima-box", "host": "127.0.0.1", "port": 2302, "username": "root",
+            "name": "anima-box", "host": "gpu.example.org", "port": 2302, "username": "root",
             "key_id": key_id, "install_dir": None, "comfy_port": 8188,
         }).json()
         assert client.post(f"/api/comfy/servers/{srv['id']}/host-key/trust", headers=ORIGIN,

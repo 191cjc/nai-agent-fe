@@ -13,6 +13,7 @@ import re
 import time
 import uuid
 from collections import deque
+from contextlib import suppress
 from typing import Literal
 from weakref import WeakValueDictionary
 
@@ -20,7 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..db import Database
 from . import scripts
-from .loras import LoraLibrary
+from .colab import ColabService, is_colab_target
+from .loras import FILE_NAME, MAX_LORA_BYTES, LoraInfo, LoraLibrary, valid_sha
 from .profiles import COMFY_REPO, ComfyProfileDefinition, ProfileStore
 from .servers import ComfyFailure, ServerStore, remote_failure, run_probe
 from .ssh import RemoteConnector, RemoteError, SshTarget
@@ -88,8 +90,9 @@ class _StepFailed(Exception):
 
 
 class _Job:
-    def __init__(self, job_id: str):
+    def __init__(self, job_id: str, *, managed: bool = False):
         self.id = job_id
+        self.managed = managed
         self.lines: deque[str] = deque(maxlen=MAX_LOG_LINES)
         self.step: str | None = None
         self.dirty = False
@@ -108,12 +111,14 @@ class _Job:
 class ProvisionService:
     def __init__(self, database: Database, servers: ServerStore, profiles: ProfileStore,
                  connector: RemoteConnector, *, loras: LoraLibrary | None = None,
-                 lora_drive: str | None = None, verify_timeout: float = 180,
+                 lora_drive: str | None = None, colab: ColabService | None = None,
+                 verify_timeout: float = 180,
                  verify_interval: float = 3, flush_interval: float = 1):
         self._database = database
         self._servers = servers
         self._profiles = profiles
         self._connector = connector
+        self._colab = colab
         self._loras = loras
         # Optional rclone source the rented host copies library LoRAs from before falling
         # back to an SFTP upload from this server (slow uplink).
@@ -207,6 +212,14 @@ class ProvisionService:
                         install_dir: str | None, target: SshTarget,
                         notes: tuple[str, ...] = ()) -> ComfyProvisionJobView:
         """Insert and launch a job (one running job per server)."""
+        managed = self._colab is not None and is_colab_target(target)
+        if managed:
+            await self._colab.guard(user_id, target, drawing=False)
+            if definition is not None:
+                definition = definition.model_copy(update={
+                    "library_loras": [],
+                    "models": [model for model in definition.models if model.folder != "loras"],
+                })
         job_id = str(uuid.uuid4())
         now = int(time.time())
 
@@ -227,7 +240,14 @@ class ProvisionService:
                 )
 
         await asyncio.to_thread(insert)
-        job = _Job(job_id)
+        job = _Job(job_id, managed=managed)
+        if managed:
+            try:
+                self._colab.provision_started(user_id, server_id, job.id)
+            except ComfyFailure as exception:
+                await asyncio.to_thread(self._persist, job, status="failed",
+                                        error_code=exception.code)
+                raise
         for note in notes:
             job.log(note)
         self._jobs[job_id] = job
@@ -250,6 +270,8 @@ class ProvisionService:
         target = await asyncio.to_thread(self._servers.target, user_id, server_id)
         if await asyncio.to_thread(self.is_running, server_id):
             raise ComfyFailure(409, "comfy_provision_active", "Server is being provisioned")
+        if self._colab is not None and is_colab_target(target):
+            await self._colab.guard(user_id, target, drawing=False)
         try:
             async with self._connector.session(target) as session:
                 probe = await run_probe(session, server.install_dir)
@@ -290,6 +312,8 @@ class ProvisionService:
 
     async def _script(self, session, job: _Job, step: str, script: str, args: list[str],
                       code: str) -> None:
+        if job.managed:
+            await self._colab.guard_job(job.id)
         job.step = step
         job.dirty = True
         status = await session.stream(
@@ -305,6 +329,8 @@ class ProvisionService:
         flusher = asyncio.create_task(self._flusher(job))
         status, error_code = "failed", None
         try:
+            if job.managed:
+                await self._colab.guard_job(job.id)
             async with self._connector.session(target) as session:
                 job.step = "detect"
                 probe = await run_probe(session, install_dir)
@@ -351,6 +377,8 @@ class ProvisionService:
                     raise _StepFailed("comfy_start_timeout")
                 job.log("[verify] ComfyUI is ready")
                 probe = await run_probe(session, install_dir)
+            if job.managed:
+                await self._colab.guard_job(job.id)
             await asyncio.to_thread(self._servers.save_probe, user_id, server_id, target, probe)
             status = "succeeded"
         except asyncio.CancelledError:
@@ -376,28 +404,79 @@ class ProvisionService:
                                         error_code=error_code)
             finally:
                 self._jobs.pop(job.id, None)
+                if job.managed:
+                    self._colab.provision_finished(job.id, status == "succeeded")
             if error_code:
                 logger.warning("Provision job %s ended: %s", job.id, error_code)
 
     async def sync_missing_loras(self, session, user_id: str, server_id: str,
-                                 names: set[str]) -> bool:
+                                 names: set[str], *, target: SshTarget) -> bool:
         if not self._loras or not names:
             return False
         items = [item for item in await asyncio.to_thread(self._loras.list)
                  if item.file_name in names]
         if not items:
             return False
+        managed = self._colab is not None and is_colab_target(target)
         server = await asyncio.to_thread(self._servers.get, user_id, server_id)
         directory = server.install_dir or (server.probe and server.probe.install_dir)
         if not directory:
+            if managed:
+                await self._colab.guard(user_id, target, drawing=True)
             directory = (await run_probe(session, server.install_dir)).install_dir
         job = _Job(server_id)
         for item in items:
+            if managed:
+                async with self._lora_locks.setdefault(item.sha256, asyncio.Lock()):
+                    await self._colab.guard(user_id, target, drawing=True)
+                    await self._native_lora(session, user_id, target, directory, item)
+                continue
             try:
                 await self._library_lora(session, job, directory, item.sha256)
             except _StepFailed:
                 continue
         return True
+
+    async def _native_lora(self, session, user_id: str, target: SshTarget, directory: str,
+                           item: LoraInfo) -> None:
+        if (len(item.sha256) != 64 or not valid_sha(item.sha256)
+                or not FILE_NAME.fullmatch(item.file_name) or not 0 < item.bytes <= MAX_LORA_BYTES):
+            raise ComfyFailure(409, "colab_lora_invalid", "Invalid LoRA metadata")
+        argv = ["bash", "-s", "--", directory, item.file_name, item.sha256, str(item.bytes),
+                "native", uuid.uuid4().hex, str(LORA_FETCH_TIMEOUT)]
+
+        async def command(script: str, timeout: float) -> int:
+            try:
+                status = await session.stream(argv, stdin=script, on_line=lambda _: None,
+                                              timeout=timeout)
+            except RemoteError as exception:
+                status = 124 if exception.code == "remote_timeout" else 1
+            except TimeoutError:
+                status = 124
+            if status == 0 or (script == scripts.LORA_CHECK and status == 10):
+                return status
+            if status == 31:
+                raise ComfyFailure(409, "colab_drive_unmounted", "Google Drive is not mounted")
+            if status == 32:
+                raise ComfyFailure(409, "colab_lora_missing", "LoRA not found on Google Drive")
+            if status == 33:
+                raise ComfyFailure(409, "colab_lora_invalid", "LoRA verification failed")
+            if status in (124, 137):
+                raise ComfyFailure(504, "colab_lora_timeout", "LoRA transfer timed out",
+                                   retryable=True)
+            raise ComfyFailure(502, "colab_lora_failed", "LoRA transfer failed", retryable=True)
+
+        try:
+            if await command(scripts.LORA_CHECK, STEP_TIMEOUTS["lora"]) == 0:
+                return
+            await self._colab.guard(user_id, target, drawing=True)
+            await command(scripts.LORA_FETCH_NATIVE, LORA_FETCH_TIMEOUT + 120)
+            await self._colab.guard(user_id, target, drawing=True)
+            await command(scripts.LORA_FINALIZE, STEP_TIMEOUTS["lora"])
+        except (ComfyFailure, asyncio.CancelledError):
+            with suppress(ComfyFailure):
+                await command(scripts.LORA_CLEANUP_NATIVE, 15)
+            raise
 
     async def _library_lora(self, session, job: _Job, directory: str, sha: str) -> None:
         lock = self._lora_locks.setdefault(sha, asyncio.Lock())

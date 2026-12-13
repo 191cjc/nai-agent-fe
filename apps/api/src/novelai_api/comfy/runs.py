@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..db import Database
 from . import scripts
+from .colab import ColabService, is_colab_target
 from .images import FORMATS, ComfyImageStore, InvalidImage, StorageUnavailable, inspect_image
 from .profiles import CUSTOM_IMAGE_DIR
 from .scene import (
@@ -35,7 +36,7 @@ from .scene import (
     reseed_repaint,
 )
 from .servers import ComfyFailure, ServerStore, remote_failure
-from .ssh import RemoteConnector, RemoteError
+from .ssh import RemoteConnector, RemoteError, SshTarget
 from .templates import (
     LOADER_MODEL_INPUTS,
     MODEL_INPUTS,
@@ -600,12 +601,14 @@ class RunService:
     def __init__(self, database: Database, store: RunStore, servers: ServerStore,
                  connector: RemoteConnector, images: ComfyImageStore, *, characters=None,
                  base_reader=None, uploads=None, sync_missing_loras=None,
+                 colab: ColabService | None = None,
                  poll_interval: float = 2, tick: float = 1, item_timeout: float = 1800,
                  backoff: tuple[float, float] = (15, 120), missing_checks: int = 3):
         self._database = database
         self.store = store
         self._servers = servers
         self._connector = connector
+        self._colab = colab
         self.images = images
         self.characters = characters
         # (user_id, generation_id, image_index) -> stored NovelAI PNG bytes or None
@@ -768,6 +771,8 @@ class RunService:
             self.store.resolve_values, user_id, str(payload.template_id), payload.revision,
             payload.values)
         rendered = render(template.workflow, template.bindings, values)
+        if self._colab is not None and is_colab_target(target):
+            await self._colab.guard(user_id, target, drawing=True)
         try:
             async with self._connector.session(target) as session:
                 return await check_requirements(session, rendered)
@@ -787,9 +792,12 @@ class RunService:
                                      base[1] if base else None)
         except SceneError as exception:
             raise ComfyFailure(422, exception.code, exception.message) from None
+        if self._colab is not None and is_colab_target(target):
+            await self._colab.guard(user_id, target, drawing=True)
         try:
             async with self._connector.session(target) as session:
-                return await self._check_with_loras(session, user_id, server_id, compiled.graph)
+                return await self._check_with_loras(session, user_id, server_id, compiled.graph,
+                                                    target=target)
         except RemoteError as exception:
             raise remote_failure(exception) from None
 
@@ -801,14 +809,31 @@ class RunService:
             if run is None or run["id"] in self._preparing:
                 self._server_errors.pop(server_id, None)
                 return  # a preparing run: create_scene wakes the server once it is ready
+            managed = False
             try:
                 target = await asyncio.to_thread(self._servers.target, run["user_id"],
                                                  server_id)
+                managed = self._colab is not None and is_colab_target(target)
+                if managed:
+                    await self._colab.guard(run["user_id"], target, drawing=True)
                 async with self._connector.session(target) as session:
                     self._server_errors.pop(server_id, None)
                     delay = self._backoff[0]
-                    await self._drive(session, server_id)
+                    await self._drive(session, server_id, target,
+                                      managed_run=run["id"] if managed else None)
             except (RemoteError, ComfyFailure) as exception:
+                if (managed and isinstance(exception, ComfyFailure)
+                        and await asyncio.to_thread(self.store.inflight_item, run["id"]) is None):
+                    if run["status"] == "stopping":
+                        await asyncio.to_thread(self.store.finish_run, run["id"], "stopped")
+                    elif run["next_ordinal"] > run["count"]:
+                        await asyncio.to_thread(self.store.finish_run, run["id"], "completed")
+                    else:
+                        await asyncio.to_thread(self.store.finish_run, run["id"], "failed",
+                                                exception.code)
+                    self._live.pop(run["id"], None)
+                    self._server_errors.pop(server_id, None)
+                    continue
                 self._server_errors[server_id] = exception.code
                 logger.warning("ComfyUI server %s unavailable: %s", server_id, exception.code)
                 if exception.code == "comfy_unreachable":
@@ -834,6 +859,8 @@ class RunService:
             server = await asyncio.to_thread(self._servers.get, user_id, server_id)
             target = await asyncio.to_thread(self._servers.target, user_id, server_id)
             directory = server.install_dir or CUSTOM_IMAGE_DIR
+            if self._colab is not None and is_colab_target(target):
+                await self._colab.guard(user_id, target, drawing=True)
             async with self._connector.session(target) as session:
                 result = await session.run(["bash", "-s", "--", directory,
                                             str(target.comfy_port)],
@@ -913,21 +940,25 @@ class RunService:
         return None
 
     async def _check_with_loras(self, session, user_id: str, server_id: str,
-                                graph: dict[str, Any]) -> ComfyRequirementResult:
+                                graph: dict[str, Any], *, target: SshTarget
+                                ) -> ComfyRequirementResult:
         missing_loras: set[str] = set()
         result = await check_requirements(session, graph, missing_loras=missing_loras)
         if missing_loras and self._sync_missing_loras and await self._sync_missing_loras(
-                session, user_id, server_id, missing_loras):
+                session, user_id, server_id, missing_loras, target=target):
             return await check_requirements(session, graph)
         return result
 
-    async def _drive(self, session, server_id: str) -> None:
+    async def _drive(self, session, server_id: str, target: SshTarget, *,
+                     managed_run: str | None) -> None:
         checked: set[str] = set()
         uploaded: set[str] = set()
         while True:
             run = await asyncio.to_thread(self.store.next_run, server_id)
             if run is None or run["id"] in self._preparing:
                 return  # create_scene wakes the server again once the files are written
+            if managed_run is not None and run["id"] != managed_run:
+                return
             workflow = json.loads(run["workflow_json"])
             bindings = resolve_bindings(
                 workflow, [ComfyBinding(**item) for item in json.loads(run["bindings_json"])])
@@ -940,10 +971,13 @@ class RunService:
                 await asyncio.to_thread(self.store.finish_run, run["id"], "stopped")
                 self._live.pop(run["id"], None)
                 continue
-            if run["id"] not in checked and item is None and run["next_ordinal"] == 1:
+            pending = run["next_ordinal"] <= run["count"]
+            if (run["id"] not in checked and item is None and pending
+                    and (managed_run is not None or run["next_ordinal"] == 1)):
                 self._live[run["id"]] = {"phase": "checking"}
                 result = await self._check_with_loras(
-                    session, run["user_id"], server_id, render(workflow, bindings, values))
+                    session, run["user_id"], server_id, render(workflow, bindings, values),
+                    target=target)
                 if not result.ready:
                     missing = result.missing_nodes + result.missing_models
                     await asyncio.to_thread(
@@ -951,7 +985,7 @@ class RunService:
                         "comfy_requirements_missing", "缺少：" + "，".join(missing))
                     self._live.pop(run["id"], None)
                     continue
-            checked.add(run["id"])
+                checked.add(run["id"])
             if item is None and run["source_kind"] == "scene" and run["id"] not in uploaded:
                 # Before the claim: a lost connection here leaves nothing to recover.
                 self._live[run["id"]] = {"phase": "uploading"}
@@ -966,6 +1000,8 @@ class RunService:
                 uploaded.add(run["id"])
             fresh = False
             if item is None:
+                if managed_run is not None and pending:
+                    await self._colab.guard(run["user_id"], target, drawing=True)
                 item = await asyncio.to_thread(self.store.claim, run, seed_key)
                 fresh = item is not None
             if item is None:

@@ -1,0 +1,10 @@
+[Unit]
+Description=Activate only the nai2 SSH bridge after Colab allocation
+ConditionPathExists=/var/lib/novelai/colab-bridge/nai2.port
+
+[Path]
+PathChanged=/var/lib/novelai/colab-bridge/nai2.request
+Unit=novelai-colab-bridge@nai2.service
+
+[Install]
+WantedBy=multi-user.target

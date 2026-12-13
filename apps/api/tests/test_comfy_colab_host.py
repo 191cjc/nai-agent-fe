@@ -1,0 +1,428 @@
+"""Synthetic CLI output and local file fixtures only. No real host operations."""
+
+import asyncio
+import hashlib
+import os
+import re
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from novelai_api.comfy import colab_host
+from novelai_api.comfy.colab_host import ColabHost, HostError
+
+CLI = "/var/lib/novelai/colab-cli/colab.sh"
+EMPTY = b"[colab] No active sessions found on server.\n"
+SESSION = b"[nai2] endpoint | Hardware: A100 | Shape: Standard | Variant: GPU\n"
+PRUNED = b"[colab] Pruned 1 stale local session(s).\n"
+STAGED = Path(__file__).resolve().parents[3] / "deploy/colab"
+
+
+@pytest.fixture(autouse=True)
+def execute(monkeypatch, tmp_path):
+    command = AsyncMock(side_effect=AssertionError("unexpected subprocess"))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", command)
+    monkeypatch.setattr(asyncio, "open_connection", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr(colab_host, "_BRIDGE", tmp_path)
+    return command
+
+
+def reply(execute, code, output):
+    process = Mock(returncode=code, wait=AsyncMock(return_value=code), communicate=AsyncMock())
+    process.stdout.read = AsyncMock(side_effect=[output, b""])
+    execute.side_effect = None
+    execute.return_value = process
+    return process
+
+
+@pytest.mark.parametrize(("code", "output", "expected"), [
+    (0, b"active\n", True), (0, b"activating", True), (0, b"deactivating", True),
+    (0, b"failed", False), (0, b"inactive", False), (4, b"inactive", False),
+    (1, b"Unit novelai-grab-nai2.service could not be found.", False),
+])
+def test_external_grab(execute, code, output, expected):
+    reply(execute, code, output)
+    assert asyncio.run(ColabHost().external_grab()) is expected
+    assert execute.call_args.args == (
+        "/usr/bin/systemctl", "show", "novelai-grab-nai2.service", "--property=ActiveState",
+        "--value",
+    )
+
+
+@pytest.mark.parametrize(("code", "output"), [
+    (1, b"inactive"), (4, b"access denied"), (0, b"unknown"), (0, b""),
+])
+def test_bridge_state_fails_closed(execute, code, output):
+    reply(execute, code, output)
+    with pytest.raises(HostError, match="^Colab host operation failed$"):
+        asyncio.run(ColabHost().bridge_active())
+    assert execute.call_args.args[2] == "novelai-colab-bridge@nai2.service"
+
+
+@pytest.mark.parametrize("state", [b"activating", b"deactivating", b"reloading"])
+def test_transitional_bridge_is_occupied_but_not_ready(execute, state):
+    reply(execute, 0, state)
+    assert asyncio.run(ColabHost().bridge_active())
+    reply(execute, 0, state)
+    assert not asyncio.run(ColabHost().bridge_active(stable=True))
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_bridge_identity_is_one_active_invocation(execute, reverse):
+    invocation = b"af12" * 8
+    properties = [b"ActiveState=active", b"InvocationID=" + invocation]
+    reply(execute, 0, b"\n".join(properties[::-1] if reverse else properties) + b"\n")
+    assert asyncio.run(ColabHost().bridge_id()) == invocation.decode()
+    assert execute.call_args.args == (
+        "/usr/bin/systemctl", "show", "novelai-colab-bridge@nai2.service",
+        "--property=ActiveState", "--property=InvocationID",
+    )
+
+
+@pytest.mark.parametrize("output", [
+    b"", b"ActiveState=active", b"InvocationID=" + b"a" * 32,
+    b"ActiveState=activating\nInvocationID=" + b"a" * 32,
+    b"ActiveState=active\nInvocationID=" + b"0" * 32,
+    b"ActiveState=active\nInvocationID=" + b"a" * 31,
+    b"ActiveState=active\nInvocationID=" + b"a" * 32 + b"\nActiveState=active",
+    b"ActiveState=active\nInvocationID=" + b"a" * 32 + b"\nInvocationID=" + b"b" * 32,
+])
+def test_bridge_identity_rejects_ambiguity(execute, output):
+    reply(execute, 0, output)
+    with pytest.raises(HostError):
+        asyncio.run(ColabHost().bridge_id())
+
+
+def test_assignment_distinguishes_same_model_replacement_privately(execute, capsys):
+    host = ColabHost()
+
+    def assignment(line):
+        reply(execute, 0, line)
+        return asyncio.run(host.assignment())
+
+    gpu, identity = assignment(SESSION)
+    assert gpu == "A100"
+    assert re.fullmatch("[0-9a-f]{64}", identity)
+    assert identity != hashlib.sha256(b"endpoint").hexdigest()
+    assert assignment(PRUNED + SESSION) == (gpu, identity)
+    assert assignment(SESSION.replace(b"endpoint", b"replacement"))[1] != identity
+    assert assignment(SESSION + SESSION) == "conflict"
+    assert assignment(EMPTY) == "empty"
+    with pytest.raises(HostError):
+        assignment(SESSION.replace(b"endpoint", b"private\x00endpoint"))
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(("output", "expected"), [
+    (EMPTY, "empty"), (PRUNED + EMPTY, "empty"), (SESSION, "A100"),
+    (PRUNED + SESSION.replace(b"A100", b"H100").replace(b"Standard", b"High-RAM"), "H100"),
+    (SESSION.replace(b"nai2", b"?"), "conflict"), (SESSION.replace(b"nai2", b"nai20"), "conflict"),
+    (SESSION.replace(b"A100", b"T4"), "conflict"), (SESSION.replace(b"A100", b"A1000"), "conflict"),
+    (SESSION + SESSION, "conflict"), (SESSION + SESSION.replace(b"nai2", b"other"), "conflict"),
+])
+def test_session_recognizes_only_the_pinned_assignment(execute, output, expected):
+    reply(execute, 0, output)
+    assert asyncio.run(ColabHost().session()) == expected
+    assert execute.call_args.args == (CLI, "sessions")
+
+
+@pytest.mark.parametrize(("code", "output"), [
+    (1, EMPTY), (0, b""), (0, PRUNED), (0, b"private auth error\n" + EMPTY), (0, EMPTY + SESSION),
+    (0, SESSION.replace(b"GPU", b"TPU")), (0, SESSION + b"unexpected"), (0, b"[nai2] partial"),
+])
+def test_session_never_infers_empty_from_uncertain_output(execute, code, output, capsys):
+    reply(execute, code, output)
+    with pytest.raises(HostError, match="^Colab host operation failed$"):
+        asyncio.run(ColabHost().session())
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(("code", "output", "expected"), [
+    (0, b"[colab] Session READY.", "accepted"),
+    (1, b"[colab] Backend returned HTTP 502 while allocating H100.", "capacity"),
+    (1, b"[colab] Backend returned HTTP 503 while allocating H100.", "capacity"),
+    (1, b"[colab] Backend returned HTTP 504 while allocating H100.", "capacity"),
+    (1, b"HTTP 504 Gateway Timeout", "capacity"),
+    (1, b"[colab] Allocation request for H100 timed out.", "timeout"),
+    (1, b"requests.exceptions.ReadTimeout", "timeout"),
+    (1, b"private server error HTTP 403", "allocation_failed"),
+    (1, b"private account 503", "allocation_failed"),
+])
+def test_single_allocation_with_clean_environment(execute, monkeypatch, code, output, expected):
+    monkeypatch.setenv("NAI_CODEX_API_KEY", "sentinel")
+    monkeypatch.setenv("HTTPS_PROXY", "sentinel")
+    monkeypatch.setenv("COLAB_CLI_ASSIGN_RETRIES", "25")
+    reply(execute, code, output)
+    assert asyncio.run(ColabHost().allocate("H100")) == expected
+    execute.assert_awaited_once()
+    assert execute.call_args.args == (CLI, "new", "-s", "nai2", "--gpu", "H100")
+    assert execute.call_args.kwargs == {
+        "env": {
+            "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/var/lib/novelai",
+            "SHELL": "/bin/sh", "LC_ALL": "C.UTF-8", "COLAB_CLI_ASSIGN_RETRIES": "0",
+            "NO_PROXY": ".colab.dev", "no_proxy": ".colab.dev",
+        },
+        "stdin": asyncio.subprocess.DEVNULL, "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.STDOUT,
+    }
+
+
+@pytest.mark.parametrize("gpu", ["T4", "a100", "A100 --high-mem", "H100\n", None])
+def test_reject_unapproved_devices_before_spawning(execute, gpu):
+    with pytest.raises(HostError):
+        asyncio.run(ColabHost().allocate(gpu))
+    execute.assert_not_called()
+
+
+def test_spawn_error_is_redacted(execute):
+    execute.side_effect = PermissionError("private credentials")
+    with pytest.raises(HostError, match="^Colab host operation failed$") as failure:
+        asyncio.run(ColabHost().session())
+    assert failure.value.__suppress_context__
+
+
+def test_oversize_output_is_not_treated_as_a_complete_response(execute):
+    process = reply(execute, None, EMPTY + b" " * 65536)
+    with pytest.raises(HostError):
+        asyncio.run(ColabHost().session())
+    process.kill.assert_called_once()
+    process.communicate.assert_awaited_once()
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_kill_and_reap_on_cancellation_or_timeout(execute, monkeypatch, cancel):
+    process = reply(execute, None, b"")
+    started = asyncio.Event()
+
+    async def block(_size):
+        started.set()
+        await asyncio.Event().wait()
+
+    async def run():
+        task = asyncio.create_task(ColabHost().allocate("A100"))
+        await started.wait()
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert await task == "timeout"
+
+    process.stdout.read.side_effect = block
+    timeout = asyncio.timeout
+    monkeypatch.setattr(asyncio, "timeout", lambda seconds: timeout(1 if cancel else 0))
+    asyncio.run(run())
+    process.kill.assert_called_once()
+    process.communicate.assert_awaited_once()
+
+
+def test_port_only_probes_fixed_loopback_and_closes(monkeypatch):
+    writer = Mock(wait_closed=AsyncMock())
+    connect = AsyncMock(return_value=(None, writer))
+    monkeypatch.setattr(asyncio, "open_connection", connect)
+    assert asyncio.run(ColabHost().port_open()) is True
+    connect.assert_awaited_once_with("127.0.0.1", 2302)
+    writer.close.assert_called_once()
+    writer.wait_closed.assert_awaited_once()
+    connect.side_effect = ConnectionRefusedError()
+    assert asyncio.run(ColabHost().port_open()) is False
+    connect.side_effect = PermissionError()
+    with pytest.raises(HostError):
+        asyncio.run(ColabHost().port_open())
+
+
+def test_controller_requires_path_unit_port_and_files(monkeypatch, tmp_path, execute):
+    cli = tmp_path / "colab.sh"
+    identity = tmp_path / "identity"
+    bridge = tmp_path / "bridge.sh"
+    port = tmp_path / "nai2.port"
+    monkeypatch.setattr(colab_host, "_CLI", cli)
+    monkeypatch.setattr(colab_host, "_IDENTITY", identity)
+    monkeypatch.setattr(colab_host, "consent_policy", lambda: None)
+    for path in (identity, cli, tmp_path / "host_ed25519.pub"):
+        path.touch(mode=0o700)
+    port.write_text("2302\n")
+
+    def ready(code=0, output=b"active\n"):
+        active = reply(execute, code, output)
+        check = reply(execute, 0, b"compatible\n")
+        execute.side_effect = [active, check]
+        return asyncio.run(ColabHost().controller_ready())
+
+    bridge.touch(mode=0o700)
+    assert not ready()
+    for name in ("bridge.sh", "remote-setup.sh", "mount-drive.py"):
+        shutil.copyfile(STAGED / name, tmp_path / name)
+    bridge.chmod(0o700)
+    assert not ready()
+    monkeypatch.setattr(colab_host, "consent_policy", lambda: {"verified": True})
+    assert ready()
+    assert execute.call_args_list[-2].args == (
+        "/usr/bin/systemctl", "is-active", "novelai-colab-nai2.path",
+    )
+    assert execute.call_args.args[-2:] == (str(tmp_path / "mount-drive.py"), "--check")
+    for name in ("bridge.sh", "remote-setup.sh", "mount-drive.py"):
+        (tmp_path / name).write_text("old or modified host script")
+        assert not ready()
+        shutil.copyfile(STAGED / name, tmp_path / name)
+    execute.side_effect = [reply(execute, 0, b"active\n"), reply(execute, 1, b"incompatible")]
+    assert not asyncio.run(ColabHost().controller_ready())
+    assert not ready(3, b"inactive")
+    port.write_text("2301\n")
+    assert not ready()
+    port.rename(tmp_path / "other")
+    (tmp_path / "other").write_text("2302")
+    port.symlink_to(tmp_path / "other")
+    assert not ready()
+    port.unlink()
+    (tmp_path / "other").rename(port)
+    assert ready()
+    cli.chmod(0o600)
+    assert not ready()
+    cli.chmod(0o700)
+    bridge.unlink()
+    assert not ready()
+
+
+def test_request_only_writes_and_closes_fixed_private_trigger(tmp_path, execute):
+    request = tmp_path / "nai2.request"
+    for _ in range(2):
+        asyncio.run(ColabHost().request_bridge())
+        assert request.read_bytes() == b"1\n"
+        assert request.stat().st_mode & 0o777 == 0o600
+        request.write_bytes(b"xx")
+    assert list(tmp_path.iterdir()) == [request]
+    execute.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo"])
+def test_request_rejects_unsafe_files(kind, tmp_path, execute):
+    request = tmp_path / "nai2.request"
+    other = tmp_path / "other"
+    other.write_bytes(b"untouched")
+    if kind == "symlink":
+        request.symlink_to(other)
+    elif kind == "hardlink":
+        request.hardlink_to(other)
+    else:
+        os.mkfifo(request)
+    with pytest.raises(HostError):
+        asyncio.run(ColabHost().request_bridge())
+    assert other.read_bytes() == b"untouched"
+    execute.assert_not_called()
+
+
+@pytest.mark.parametrize(("code", "output", "expected"), [
+    (0, b"NVIDIA A100-SXM4-40GB, 40507 MiB\n", "A100"),
+    (0, b"NVIDIA H100 80GB HBM3, 81559 MiB\n", "H100"),
+    (0, b"NVIDIA L4, 23034 MiB\n", "mismatch"),
+    (0, b"NVIDIA A1000, 8192 MiB\n", "mismatch"),
+    (0, b"NVIDIA A100, 40507 MiB\nNVIDIA H100, 81559 MiB\n", "mismatch"),
+    (0, b"private banner with H100", "mismatch"),
+    (127, b"nvidia-smi not found", "mismatch"),
+    (255, b"private SSH failure", None),
+])
+def test_probe_only_uses_pinned_ssh_and_exact_device_query(execute, code, output, expected):
+    reply(execute, code, output)
+    assert asyncio.run(ColabHost().probe()) == expected
+    assert execute.call_args.args == (
+        "/usr/bin/ssh", "-F", "/dev/null", "-p", "2302",
+        "-i", "/var/lib/novelai/.ssh/colab_ed25519",
+        "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=5",
+        "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no", "-o", "LogLevel=ERROR",
+        "-o", r"KnownHostsCommand=/usr/bin/awk -v host=%H {print\ host,$1,$2} "
+              "/var/lib/novelai/colab-bridge/host_ed25519.pub",
+        "root@127.0.0.1", "nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader",
+    )
+
+
+def test_probe_timeout_is_unavailable(execute):
+    execute.side_effect = TimeoutError()
+    assert asyncio.run(ColabHost().probe()) is None
+
+
+@pytest.mark.parametrize(("code", "mounted"), [(0, True), (10, False)])
+def test_drive_probe_checks_only_fixed_mount_and_directory(execute, code, mounted):
+    reply(execute, code, b"")
+    assert asyncio.run(ColabHost().drive_mounted()) is mounted
+    *transport, command = execute.call_args.args
+    assert tuple(transport) == colab_host._SSH
+    assert "mountpoint -q /content/drive" in command
+    assert "/content/drive/MyDrive/nai-colab/loras" in command
+    assert "listdir" not in command and "scandir" not in command
+
+
+@pytest.mark.parametrize(("code", "output"), [
+    (255, b"private ssh error"), (1, b""), (127, b""), (0, b"unexpected"), (10, b"private"),
+])
+def test_drive_probe_never_turns_errors_into_mount_attempts(execute, code, output):
+    reply(execute, code, output)
+    with pytest.raises(HostError, match="^Colab host operation failed$"):
+        asyncio.run(ColabHost().drive_mounted())
+
+
+@pytest.mark.parametrize(("mountpoint", "readable", "expected"), [
+    (0, True, 0), (0, False, 1), (1, True, 1), (32, True, 10), (127, True, 1),
+])
+def test_drive_probe_exit_contract(monkeypatch, tmp_path, mountpoint, readable, expected):
+    program = shlex.split(colab_host._DRIVE_CHECK)[-1]
+    directory = tmp_path.stat()
+    check = Mock(return_value=Mock(returncode=mountpoint))
+    access = Mock(return_value=readable)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "lstat", Mock(return_value=directory))
+        patch.setattr(os, "access", access)
+        patch.setattr(subprocess, "run", check)
+        try:
+            exec(program, {})
+            result = 0
+        except SystemExit as error:
+            result = error.code
+    assert result == expected
+    check.assert_called_once_with(["/usr/bin/mountpoint", "-q", "/content/drive"], timeout=4)
+    if mountpoint == 0:
+        access.assert_called_once_with("/content/drive/MyDrive/nai-colab/loras", os.R_OK | os.X_OK)
+    else:
+        access.assert_not_called()
+
+
+@pytest.mark.parametrize(("sessions", "accepted"), [
+    (SESSION, True), (PRUNED + SESSION.replace(b"A100", b"H100"), True), (EMPTY, False),
+    (SESSION + SESSION, False), (SESSION.replace(b"nai2", b"other"), False),
+    (SESSION.replace(b"A100", b"T4"), False), (b"private-sentinel", False),
+])
+def test_ssh_only_staging_accepts_only_one_supported_session(tmp_path, sessions, accepted):
+    bridge = (STAGED / "bridge.sh").read_text()
+    remote = (STAGED / "remote-setup.sh").read_text()
+    for forbidden in ("rclone", "manifest", "prefetch", "git clone", "safetensors"):
+        assert forbidden not in (bridge + remote).lower()
+    assert "127.0.0.1:2302:127.0.0.1:2223" in bridge
+    assert "ListenAddress 127.0.0.1" in remote
+    assert "HostKey /root/.nai-bridge/host_ed25519" in remote
+    validation = bridge[bridge.index("if [[ $sessions"):bridge.index("unset sessions")]
+    result = subprocess.run(
+        ["/bin/bash", "--noprofile", "--norc", "-c", validation + "printf accepted"],
+        env={"sessions": sessions.decode().rstrip("\n"), "PATH": str(tmp_path)},
+        cwd=tmp_path, capture_output=True, timeout=2, check=True,
+    )
+    assert result.stdout == (b"accepted" if accepted else b"")
+    assert result.stderr == b""
+
+
+@pytest.mark.parametrize(("code", "output", "expected"), [
+    (0, b"200", True), (0, b"302", False), (0, b"200\nprivate", False), (255, b"200", False),
+    (7, b"000", False), (0, b"500", False),
+])
+def test_comfy_health_is_pinned_status_only(execute, code, output, expected):
+    reply(execute, code, output)
+    assert asyncio.run(ColabHost().comfy_ready()) is expected
+    *transport, command = execute.call_args.args
+    assert tuple(transport) == colab_host._SSH
+    assert "http://127.0.0.1:8188/system_stats" in command
+    assert "--output /dev/null" in command and "--max-time" in command
+    assert "--noproxy" in command and "--location" not in command

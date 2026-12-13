@@ -9,6 +9,7 @@ Model headers are never read; identity is the SHA-256 of the bytes.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import hashlib
 import json
 import os
@@ -145,7 +146,8 @@ class LoraLibrary:
         return state.st_uid, state.st_gid
 
     def import_file(self, source: Path, file_name: str | None = None,
-                    arch: LoraArch | None = None) -> LoraInfo:
+                    arch: LoraArch | None = None, *, labels: ComfyLoraLabels | None = None,
+                    expected_sha256: str | None = None) -> LoraInfo:
         file_name = (file_name or source.name).strip()
         if not FILE_NAME.match(file_name):
             raise LoraImportError("Name must be a plain *.safetensors file name")
@@ -154,7 +156,6 @@ class LoraLibrary:
             info = os.fstat(descriptor)
             if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_LORA_BYTES:
                 raise LoraImportError("Source must be a regular file up to 4 GiB")
-            taken = next((item for item in self.list() if item.file_name == file_name), None)
             owner = self._owner()
             self.root.mkdir(mode=0o700, exist_ok=True)
             if owner is not None:
@@ -173,35 +174,56 @@ class LoraLibrary:
                 os.fsync(output)
                 if owner is not None:
                     os.fchown(output, *owner)
+            except BaseException:
+                temporary.unlink(missing_ok=True)
+                raise
             finally:
                 os.close(output)
         finally:
             os.close(descriptor)
         sha = digest.hexdigest()
         try:
-            existing = self.get(sha)
-            if existing is not None:
-                return existing
-            if taken is not None:
-                raise LoraImportError("A different LoRA already uses this file name")
-            os.replace(temporary, self.root / f"{sha}.safetensors")
+            if ((expected_sha256 is not None and sha != expected_sha256)
+                    or temporary.stat().st_size != info.st_size):
+                raise LoraImportError("Source changed during import")
+            directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | _NOFOLLOW)
+            try:
+                fcntl.flock(directory, fcntl.LOCK_EX)
+                existing = self.get(sha)
+                if existing is not None:
+                    return existing
+                if any(item.file_name == file_name for item in self.list()):
+                    raise LoraImportError("A different LoRA already uses this file name")
+                if os.path.lexists(self.root / f"{sha}.json"):
+                    raise LoraImportError("Conflicting library metadata")
+                try:
+                    os.link(temporary, self.root / f"{sha}.safetensors")
+                except FileExistsError:
+                    raise LoraImportError("Conflicting library object") from None
+                temporary.unlink()
+                resolved_arch = arch if arch in ("sdxl", "anima", "other") else (
+                    "anima" if "anima" in file_name.lower() else "sdxl"
+                )
+                labels = labels or ComfyLoraLabels(arch=resolved_arch)
+                record = LoraInfo(sha, file_name, info.st_size, int(time.time()),
+                                  labels.display_name, labels.kind, labels.arch, labels.note)
+                self._write_sidecar(record)
+                os.fsync(directory)
+                return record
+            finally:
+                os.close(directory)
         finally:
             temporary.unlink(missing_ok=True)
-        resolved_arch = arch if arch in ("sdxl", "anima", "other") else (
-            "anima" if "anima" in file_name.lower() else "sdxl"
-        )
-        record = LoraInfo(sha, file_name, info.st_size, int(time.time()),
-                          arch=resolved_arch)
-        self._write_sidecar(record)
-        return record
 
     def _write_sidecar(self, record: LoraInfo) -> None:
         owner = self._owner()
-        sidecar = self.root / f".{record.sha256}.json.tmp"
-        sidecar.write_text(json.dumps(record.__dict__))
-        os.chmod(sidecar, 0o600)
-        if owner is not None:
-            os.chown(sidecar, *owner)
+        sidecar = self.root / f".{record.sha256}.{uuid.uuid4().hex}.tmp"
+        with os.fdopen(os.open(sidecar, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+            json.dump(record.__dict__, file)
+            file.flush()
+            if owner is not None:
+                os.fchown(file.fileno(), *owner)
+            os.fsync(file.fileno())
         os.replace(sidecar, self.root / f"{record.sha256}.json")
 
     def label(self, sha: str, labels: ComfyLoraLabels) -> LoraInfo | None:
@@ -218,7 +240,10 @@ class LoraLibrary:
         if not valid_sha(sha):
             return None
         try:
-            raw = json.loads((self.root / f"{sha}.json").read_text())
+            sidecar = self.root / f"{sha}.json"
+            if sidecar.is_symlink():
+                return None
+            raw = json.loads(sidecar.read_text())
             weights = self.root / f"{sha}.safetensors"
             if weights.is_symlink() or not weights.is_file():
                 return None
