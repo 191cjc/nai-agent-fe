@@ -17,10 +17,10 @@ The ComfyUI GPU menu can request a paid **A100** or an explicitly selected
 unset to disable the feature. Use the operator's canonical workspace user UUID
 from their authenticated session, not a token, label or Colab identifier. The
 operator supplies this value privately. No database changes are required.
-The local drawing bridge on port `2302` remains reserved even when control is
-disabled. Disabling the owner blocks manual drawing on this bridge too; it
-does not restore GPU rclone or SFTP. New website training submissions cannot
-take over the bridge. Use the separately authorized Colab training controller.
+The local drawing bridge on port `2302` remains reserved even when paid control
+is disabled. Pasting an SSH command does not grant access. The only separate
+path is the verified existing-rental handoff below. Neither path allows GPU
+rclone, SFTP fallback or new website training on this bridge.
 
 Follow [the SSH-only host and consent setup](colab/README.md) **before**
 enabling the owner. The old bridge is incompatible even if prefetch is off.
@@ -61,6 +61,27 @@ current provisioning job and healthy ComfyUI are required before drawing.
 Check a synthetic mirror hit, a cache repeat and a blocked missing hash during
 authorized acceptance. No GPU rclone, library prefetch or website SFTP fallback
 is used on that target. Other hosts retain `NAI_COMFY_LORA_DRIVE` behavior.
+
+### Reuse an existing external rental
+
+An already running `novelai-grab-nai2.service` may be keeping an idle bridge
+alive. Do not stop it or replace its files. The website offers reuse only to
+the unique previous owner of a trusted, successfully probed
+`root@127.0.0.1:2302` server with ComfyUI port `8188`, a matching local host
+pin and no pending host-key change. A configured paid owner must also match.
+An unset paid owner never grants allocation, bridge startup or Drive consent.
+
+After independently confirming that training, final checks and the queue are
+finished, choose **复用现有 GPU** and confirm. This checks the existing assignment,
+website SSH login, GPU, occupancy and native Drive mount. A listening port or
+working training login is not sufficient. If the website key is missing, the
+operator must arrange the normal authorized bridge key export, preserving the
+training login. Never accept a changed host key just to get past the check.
+No key, bridge or mount is changed by reuse. Choose **连接 Anima** separately
+to initialize. Occupancy is checked again before ComfyUI starts. **停止初始化**
+cancels initialization, not the rental. On the same verified idle bridge,
+choose **连接 Anima** again to retry. Reconfirm after an API restart or a
+change of runtime; do not rent again to recover a stale offer.
 
 ## Optional LoRA recovery and publication
 

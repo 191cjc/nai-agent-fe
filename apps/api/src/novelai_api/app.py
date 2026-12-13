@@ -268,8 +268,9 @@ def create_app(
         )
     balance_service = BalanceService(balance_provider)
     comfy_keys = KeyStore(key_root(database.path))
-    colab = ColabService(settings.comfy_colab_owner_id, colab_host or ColabHost(), database)
     comfy_connector = comfy_connector or AsyncsshConnector(comfy_keys)
+    colab = ColabService(settings.comfy_colab_owner_id, colab_host or ColabHost(), database,
+                         connector=comfy_connector)
     comfy_servers = ServerService(ServerStore(database, comfy_keys), comfy_connector, colab=colab)
     comfy_profiles = ProfileStore(database)
     comfy_loras = LoraLibrary(lora_root(database.path))

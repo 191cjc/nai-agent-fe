@@ -14,6 +14,7 @@ export const sshCommand = (server: Pick<ComfyServer, 'host' | 'port' | 'username
   `ssh ${server.port === 22 ? '' : `-p ${server.port} `}${server.username}@${server.host}`
 
 export const COLAB_COMMAND = 'ssh -p 2302 root@127.0.0.1'
+export const isColabCommand = (command: string): boolean => command.trim() === COLAB_COMMAND
 export const isColabServer = (server: Pick<ComfyServer, 'host' | 'port' | 'username'>): boolean =>
   sshCommand(server) === COLAB_COMMAND
 

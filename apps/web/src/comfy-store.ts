@@ -8,7 +8,7 @@ import {
 import { ColabStore } from './comfy-colab.ts'
 import { ANIMA_STYLE_LORA, DEFAULT_STYLE_LORA, isAnimaCheckpoint } from './scene-geometry.ts'
 import { SceneStore, type DraftStorage } from './scene-store'
-import { COLAB_COMMAND, isColabServer, isSavedCommand, localServerStorage, rememberedServerId, saveServerId, sshCommand, type ServerStorage } from './comfy-server-memory.ts'
+import { COLAB_COMMAND, isColabCommand, isColabServer, isSavedCommand, localServerStorage, rememberedServerId, saveServerId, sshCommand, type ServerStorage } from './comfy-server-memory.ts'
 
 export type ComfyTab = 'scene' | 'gallery' | 'loras' | 'training' | 'servers' | 'profiles'
 const POLL_MS = 2000
@@ -43,7 +43,7 @@ export class ComfyStore {
   private selectedServerId = ''
   // One-line connect
   connectCommand = ''
-  connectProfile: ComfyConnectProfile = 'anima'
+  private manualProfile: ComfyConnectProfile = 'anima'
   connectConfirm: { fingerprint: string; server: ComfyServer; colab: boolean } | null = null
   connectServerId = ''
   readonly colab: ColabStore
@@ -234,8 +234,17 @@ export class ComfyStore {
 
   // One-line connect -----------------------------------------------------------------
   setConnectCommand(value: string): void { this.connectCommand = value; this.connectConfirm = null }
-  setConnectProfile(value: ComfyConnectProfile): void { this.connectProfile = value }
+  get colabCommand(): boolean { return isColabCommand(this.connectCommand) }
+  get connectProfile(): ComfyConnectProfile { return this.colabCommand ? 'anima' : this.manualProfile }
+  setConnectProfile(value: ComfyConnectProfile): void { if (!this.colabCommand) this.manualProfile = value }
   dismissConnectConfirm(): void { this.connectConfirm = null }
+
+  get colabConnectionHint(): string {
+    if (this.colab.connectionHint) return this.colab.connectionHint
+    if (this.acting) return '正在处理请求，请稍候。'
+    if (this.connectConfirm) return '请先核对主机密钥指纹或取消确认。'
+    return this.canConnectColab ? '' : 'ComfyUI 正在初始化，请等待完成。'
+  }
 
   get canConnectColab(): boolean {
     return this.colab.mounted && !this.colab.pending && !this.acting && !this.servers.some(server =>
@@ -243,8 +252,8 @@ export class ComfyStore {
   }
 
   get canConnectManual(): boolean {
-    const command = this.connectCommand.trim()
-    return !!command && !this.acting && (command !== COLAB_COMMAND || (this.connectProfile === 'anima' && this.canConnectColab))
+    if (this.colabCommand) return this.canConnectColab && !this.connectConfirm
+    return !!this.connectCommand.trim() && !this.acting
   }
 
   /** Paste-an-ssh-command connect; a new host key comes back for confirmation first. */
@@ -253,7 +262,7 @@ export class ComfyStore {
     const confirmation = mode === 'confirm' ? this.connectConfirm : null
     if (!this.open || this.acting || (mode === 'confirm' && !confirmation)) return
     if (mode === 'manual' && !this.canConnectManual) return
-    const colab = mode === 'colab' || confirmation?.colab === true || this.connectCommand.trim() === COLAB_COMMAND
+    const colab = mode === 'colab' || confirmation?.colab === true || this.colabCommand
     if (colab && (!this.canConnectColab || (mode !== 'confirm' && this.connectConfirm))) return
     const command = colab ? COLAB_COMMAND : this.connectCommand.trim()
     if (!command) return
@@ -275,7 +284,7 @@ export class ComfyStore {
       profile, style_lora: styleLora, negative_lora: negativeLora, extra_loras: extraLoras,
     }), '', colab ? 'Colab 连接失败，请核对 SSH 密钥和会话状态。' : undefined)
     if (epoch !== this.epoch) return
-    if (colab && result?.status !== 'needs_confirmation') void this.colab.refresh()
+    if (colab && result?.status !== 'needs_confirmation') this.colab.refreshAfterProvision()
     if (!result) return
     runInAction(() => {
       this.replaceServer(result.server)
@@ -305,24 +314,28 @@ export class ComfyStore {
     const colab = server && isColabServer(server)
     if (colab && !this.canConnectColab) return
     const job = await this.guarded(() => this.client.provision(id, mode, profileId))
-    if (colab) void this.colab.refresh()
+    if (colab) this.colab.refreshAfterProvision()
     if (job) { runInAction(() => { this.provisionJobs[id] = job }); this.schedule() }
   }
 
   async stopProvision(serverId: string): Promise<void> {
     const current = this.provisionJobs[serverId]
-    if (!current) return
+    const colab = this.servers.some(server => server.id === serverId && isColabServer(server))
+    if (current?.status !== 'running' || (colab && this.acting)) return
+    const epoch = this.epoch
     const job = await this.guarded(() => this.client.stopProvision(current.id))
-    if (job) runInAction(() => { this.provisionJobs[serverId] = job })
+    if (epoch !== this.epoch || this.provisionJobs[serverId]?.id !== current.id) return
+    if (job && this.provisionJobs[serverId]?.status === 'running') runInAction(() => { this.provisionJobs[serverId] = job })
+    if (colab) this.colab.refreshAfterProvision()
   }
 
   private async loadProvision(serverId: string, epoch = this.epoch): Promise<void> {
-    const job = await this.client.latestProvision(serverId)
-    if (epoch !== this.epoch) return
     const previous = this.provisionJobs[serverId]
+    const job = await this.client.latestProvision(serverId)
+    if (epoch !== this.epoch || previous !== this.provisionJobs[serverId]) return
     runInAction(() => { this.provisionJobs[serverId] = job })
     if (previous?.status === 'running' && job && job.status !== 'running') {
-      if (this.servers.some(server => server.id === serverId && isColabServer(server))) void this.colab.refresh()
+      if (this.servers.some(server => server.id === serverId && isColabServer(server))) this.colab.refreshAfterProvision()
       const servers = await this.client.servers().catch(() => null)
       if (servers && epoch === this.epoch) runInAction(() => { this.servers = servers })
     }

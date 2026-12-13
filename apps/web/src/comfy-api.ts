@@ -264,6 +264,11 @@ export class ComfyApi {
   cancelColab(signal?: AbortSignal) {
     return this.api.comfy<unknown>('/api/comfy/colab/cancel', { method: 'POST', signal }).then(checkedColabStatus)
   }
+  reuseColab(requestId: string, signal?: AbortSignal) {
+    return this.api.comfy<unknown>('/api/comfy/colab/reuse', {
+      ...json({ confirm_training_finished: true, request_id: requestId }), redirect: 'error', cache: 'no-store', signal,
+    }).then(checkedColabStatus)
+  }
   mountColabDrive(signal?: AbortSignal) {
     return this.api.comfy<unknown>('/api/comfy/colab/drive/mount', { method: 'POST', redirect: 'error', signal }).then(checkedColabStatus)
   }

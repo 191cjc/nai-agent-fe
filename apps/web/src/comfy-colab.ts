@@ -3,7 +3,8 @@ import type { ComfyApi } from './comfy-api'
 
 export const COLAB_STATES = {
   disabled: '未启用', idle: '未申请', requesting: '正在申请', waiting: '等待重试', stopping: '正在停止重试',
-  cancelled: '已停止重试', exhausted: '已达尝试上限', external: '外部任务进行中（只读）', allocated: 'GPU 已分配',
+  cancelled: '已停止重试', exhausted: '已达尝试上限', external: '外部任务管理中（只读）', allocated: 'GPU 已分配',
+  reuse_available: '现有 GPU 待确认复用',
   bridging: '正在建立 SSH 连接并核对 GPU', checking_drive: 'SSH 已验证，正在检查云端硬盘',
   drive_required: '需挂载 Google Drive', mounting: '正在挂载 Google Drive', authorizing: '等待本人授权 Google Drive',
   verifying_drive: '正在验证挂载', mounted: 'Google Drive 已挂载', provisioning: '正在初始化并检查 ComfyUI',
@@ -14,9 +15,10 @@ export const COLAB_REASONS = {
   capacity: 'Colab 暂未分配 GPU', timeout: '申请超时', session_unknown: '无法确认现有会话', conflict: '已有其他会话或任务',
   controller_unavailable: '申请服务暂不可用', allocation_failed: '未能分配 GPU', bridge_failed: 'SSH 桥接失败',
   gpu_mismatch: '实际 GPU 与申请型号不符', interrupted: '任务已中断',
-  drive_unavailable: '无法访问 Google Drive', consent_expired: '授权请求已过期，请重新挂载',
+  drive_unavailable: '未能验证现有 Google Drive 原生挂载', consent_expired: '授权请求已过期，请重新挂载',
   mount_failed: '未能验证 Google Drive 挂载', runtime_changed: 'Colab 运行时已变更',
-  provision_failed: 'ComfyUI 初始化失败', training_active: '训练正在进行中',
+  provision_failed: 'ComfyUI 初始化未完成', training_active: '训练正在进行中',
+  gpu_busy: 'GPU 正忙，请等待任务结束', website_login_failed: '网站 SSH 密钥登录或主机指纹校验失败',
 }
 
 export type ColabGpu = 'A100' | 'H100'
@@ -33,10 +35,11 @@ export interface ColabStatus {
 export function checkedColabStatus(value: unknown): ColabStatus {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const { state, gpu, attempt, retry_at, reason, billing, request_id } = value as Partial<ColabStatus>
+    const requiresId = state === 'authorizing' || state === 'reuse_available'
     if (typeof state === 'string' && Object.hasOwn(COLAB_STATES, state)
       && typeof billing === 'boolean'
-      && ((request_id === null && state !== 'authorizing')
-        || (typeof request_id === 'string' && state === 'authorizing' && /^[0-9a-f]{32}$/.test(request_id)))
+      && ((!requiresId && request_id === null)
+        || (requiresId && typeof request_id === 'string' && /^[0-9a-f]{32}$/.test(request_id)))
       && (gpu === null || gpu === 'A100' || gpu === 'H100')
       && typeof attempt === 'number' && Number.isInteger(attempt) && attempt >= 0 && attempt <= 12
       && (retry_at === null || (typeof retry_at === 'string' && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(retry_at) && Number.isFinite(Date.parse(retry_at))))
@@ -56,7 +59,7 @@ function consentUrl(value: unknown): string {
   throw new Error('授权地址无效')
 }
 
-type ColabClient = Pick<ComfyApi, 'colab' | 'startColab' | 'cancelColab' | 'mountColabDrive' | 'colabDriveConsent' | 'confirmColabDrive'>
+type ColabClient = Pick<ComfyApi, 'colab' | 'startColab' | 'cancelColab' | 'reuseColab' | 'mountColabDrive' | 'colabDriveConsent' | 'confirmColabDrive'>
 type ConsentTab = Pick<Window, 'closed' | 'close' | 'opener'> & {
   document: {
     body: Pick<HTMLElement, 'textContent'>
@@ -66,7 +69,7 @@ type ConsentTab = Pick<Window, 'closed' | 'close' | 'opener'> & {
 
 export class ColabStore {
   status: ColabStatus | null = null
-  pending: 'refresh' | 'start' | 'cancel' | 'mount' | 'consent' | 'confirm' | null = null
+  pending: 'refresh' | 'start' | 'cancel' | 'reuse' | 'mount' | 'consent' | 'confirm' | null = null
   billing = false
   error = ''
   private openedRequest: string | null = null
@@ -90,7 +93,23 @@ export class ColabStore {
   get cancellable(): boolean { return this.status?.state === 'requesting' || this.status?.state === 'waiting' }
   get mounted(): boolean { return this.status?.state === 'mounted' }
   get ready(): boolean { return this.status?.state === 'ready' }
-  get canConfirm(): boolean { return !!this.openedRequest && this.openedRequest === this.status?.request_id }
+  get reuseRequestId(): string | null { return this.status?.state === 'reuse_available' ? this.status.request_id : null }
+  get canConfirm(): boolean {
+    return this.status?.state === 'authorizing' && !!this.openedRequest && this.openedRequest === this.status.request_id
+  }
+
+  get connectionHint(): string {
+    const status = this.status
+    if (status?.state === 'disabled') return '当前账号未启用 Colab 作图，无法连接 2302。'
+    if (this.pending === 'reuse') return '正在核验现有 GPU、网站 SSH 登录和 Google Drive 挂载。'
+    if (this.pending === 'refresh' || !status) return this.error || '正在查询 Colab 状态，请稍候。'
+    if (status.state === 'external') return '外部任务正在管理 2302，当前只读，不能连接。'
+    if (this.mounted) return ''
+    if (status.reason) return COLAB_REASONS[status.reason]
+    if (this.reuseRequestId) return '外部训练和最终核验结束、队列清空后，才能复用现有 GPU。'
+    if (this.ready) return 'ComfyUI 已就绪，无需重复连接。'
+    return `2302 暂不能连接：${COLAB_STATES[status.state]}。`
+  }
 
   open(): Promise<void> {
     this.watching = true
@@ -130,6 +149,11 @@ export class ColabStore {
 
   refresh(): Promise<void> { return this.request('refresh', signal => this.client.colab(signal)) }
 
+  refreshAfterProvision(): void {
+    if (this.pending === 'refresh') this.abort()
+    void this.refresh()
+  }
+
   async start(gpu: ColabGpu): Promise<void> {
     if (!this.startable || (gpu !== 'A100' && gpu !== 'H100')) return
     await this.request('start', signal => this.client.startColab(gpu, signal))
@@ -138,6 +162,13 @@ export class ColabStore {
   async cancel(): Promise<void> {
     if (!this.cancellable) return
     await this.request('cancel', signal => this.client.cancelColab(signal))
+  }
+
+  async reuse(requestId: string, confirmFinished: (message: string) => boolean): Promise<void> {
+    if (!this.watching || this.pending || !this.reuseRequestId || requestId !== this.reuseRequestId) return
+    if (!confirmFinished('确认外部训练和最终核验均已结束，且没有正在运行或排队的任务？\n仅核对并复用现有 GPU（SSH 2302），不申请或释放 GPU，不挂载或授权 Google Drive。')) return
+    if (requestId !== this.reuseRequestId) return
+    await this.request('reuse', signal => this.client.reuseColab(requestId, signal))
   }
 
   async mount(): Promise<void> {
@@ -166,7 +197,7 @@ export class ColabStore {
         signal.throwIfAborted()
         const status = await this.client.colab(signal)
         signal.throwIfAborted()
-        if (status.request_id !== requestId || this.status?.request_id !== requestId) return status
+        if (status.state !== 'authorizing' || status.request_id !== requestId || this.status?.request_id !== requestId) return status
         if (tab.closed || tab.opener !== null || tab.document !== page) throw new Error('授权页已关闭或变更')
         const link = page.createElement('a')
         link.target = '_self'
@@ -196,12 +227,14 @@ export class ColabStore {
     const controller = new AbortController()
     this.controller = controller
     this.pending = action
-    const timeout = setTimeout(() => controller.abort(), action === 'refresh' ? 75_000 : 30_000)
+    const timeout = setTimeout(() => controller.abort(), action === 'refresh' || action === 'reuse' ? 75_000 : 30_000)
     let status: ColabStatus | null = null
+    let staleOffer = false
     try {
       status = await send(controller.signal)
       controller.signal.throwIfAborted()
-    } catch {
+    } catch (error) {
+      staleOffer = action === 'reuse' && typeof error === 'object' && error !== null && 'status' in error && error.status === 409
       status = null
     } finally {
       clearTimeout(timeout)
@@ -214,10 +247,11 @@ export class ColabStore {
         if (this.watching) void this.refresh()
         return
       }
-      if (action === 'confirm' || this.openedRequest !== status?.request_id) this.openedRequest = null
-      this.billing = status?.billing ?? (this.billing || action === 'start' || this.cancellable)
+      if (action === 'confirm' || status?.state !== 'authorizing' || this.openedRequest !== status.request_id) this.openedRequest = null
+      this.billing = status?.billing ?? (this.billing || action === 'start' || action === 'reuse' || this.cancellable)
       this.status = status
       this.error = status ? '' : action === 'refresh' ? '无法读取状态，请稍后刷新。'
+        : staleOffer ? '复用请求已失效，请刷新 Colab 状态后重新确认。'
         : action === 'consent' ? '无法打开 Google 授权页，正在核对状态。' : '操作结果未知，正在核对状态。'
       if (status?.state === 'disabled') return
       const interval = !status || this.cancellable || ['stopping', 'allocated', 'bridging', 'checking_drive', 'mounting',

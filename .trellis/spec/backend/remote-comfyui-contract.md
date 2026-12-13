@@ -71,7 +71,9 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 - Host keys are trust-on-first-use with explicit confirmation: scanning uses
   `get_server_host_key` (no authentication); trust requires the scanned
   fingerprint; a mismatch is `409 ssh_host_key_mismatch` until rescan + trust.
-  Changing host/port clears the pin; changing pin/install dir clears the probe.
+  Changing host/port clears the pin. A change of address, pin, SSH user, key,
+  install directory or ComfyUI port clears the probe. Only accept a returning
+  probe for the same complete SSH target, including the ComfyUI port.
 - Remote commands are argv lists joined with `shlex.join`; scripts are static
   strings in `scripts.py` fed to `bash -s --` with values as positional args.
   Host, user, install dir, node names, refs, model names and URLs are validated
@@ -626,7 +628,8 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   retry_at, reason, billing, request_id}`. The timestamp is UTC or null; attempts are 0..12.
   No user names, commands, credentials, endpoint IDs or CLI output in responses.
 - **Contracts:** `NAI_COMFY_COLAB_OWNER_ID` is one canonical workspace user
-  UUID. Missing or different owner: disabled GET, forbidden POST, no host I/O.
+  UUID. Missing or different owner: paid operations are forbidden with no
+  host I/O. The separate external handoff below grants no paid control.
   A paid start needs explicit confirmation in the UI. Retry only the chosen GPU
   after a transient failure and a confirmed empty session list, 300 s apart.
   Check for an external grabber, the fixed path trigger, sessions, bridge and
@@ -655,15 +658,16 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   Reject new website trainings here with `colab_training_unavailable`, even
   without a ComfyUI stop request. Existing monitoring is independent. Apply
   `ColabService.guard` to `root@127.0.0.1:2302` before SSH, including manual connect,
-  probe, direct provision, preflight and queued work. An external controller
-  or active website training blocks drawing before GPU access. Bind the owner,
+  probe, direct provision, preflight and queued work. Active website training
+  or an external controller without a verified handoff blocks drawing. Bind the owner,
   keyed assignment identity, bridge invocation and provisioning job in memory.
   A replacement of the same model is a new runtime. Only a current successful
   job and fresh `/system_stats` health can report `ready`.
 - **Signatures:** Same-origin owner POSTs under `/api/comfy/colab/drive`:
   `/mount` (202 status), `/consent` (200 `{url}`), `/confirm` (202 status).
   The latter two take only `{request_id: <32 lowercase hex>}`. Expose this ID
-  only during `authorizing`. No-store status never includes a consent URL.
+  only during `authorizing` for consent. A handoff request ID is separate and
+  cannot authorize Drive. No-store status never includes a consent URL.
   Expired, stale or replayed requests return 409. Do not store consent data
   in logs, CLI history, analytics, browser state or request paths.
 - **Host:** Require the reviewed [SSH-only artifacts and exact consent policy](../../../deploy/colab/README.md).
@@ -686,6 +690,47 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   cover cold/warm, same-hash contention, stale publication, replacement,
   confirmation expiry, interrupted copy, synthetic publish/read and no render
   after a failed check. Live Google behavior is not exercised by these tests.
+
+## Explicit handoff of an existing external bridge (2026-12-13)
+
+- **Scope:** Allow the previous website operator to reconnect after training
+  without restarting `novelai-grab-nai2.service`. Do not infer training
+  completion from a listening socket, service liveness or an idle GPU.
+- **Signatures:** `GET /api/comfy/colab` can return `reuse_available` and an
+  opaque one-use `request_id` (32 lowercase hex, five minutes). Same-origin
+  `POST /api/comfy/colab/reuse {request_id, confirm_training_finished: true}`
+  returns `ColabStatus` (200). No host, key, account or GPU selection in the body.
+- **Contracts:** Only a unique previous website owner of the exact 2302 root
+  target with `comfy_port=8188`, non-null successful probe and trusted host
+  key, no pending key and a matching local Ed25519 pin qualifies. A configured
+  paid owner must also match. Observation checks local eligibility and the
+  external service instance, never GPU or assignment before confirmation.
+  Bind the offer to that instance and saved target. Confirmation attests that
+  the external queue, trainer and final verification have finished. Check no
+  conflicting service or website training, a stable single `nai2` assignment,
+  a real login with the website connector and pinned saved key, matching GPU,
+  empty compute PID list and existing native mirror. Keep the binding in memory.
+  Recheck the assignment, invocation, owner, training and mount on guarded work.
+  Recheck occupancy on connection, at job entry and immediately before the
+  start script, not after ComfyUI starts using the GPU. A late status poll
+  must not restore a stopped provisioning job.
+- **Validation:** 401 unauthenticated; 403 wrong origin or unauthorized account;
+  422 missing/false/nonboolean confirmation, malformed ID or extra fields;
+  409 expired or replayed offer. `gpu_busy`, `website_login_failed` and
+  `drive_unavailable` require explicit recovery, not automatic retries. Never
+  return SSH output, keys, assignment details or service invocation IDs.
+- **Cases:** Success gives `mounted`, not `ready`; explicitly connect Anima
+  and verify current provisioning and health. Stop allows rechecking and
+  reconnecting. A replacement, including the same GPU model, revokes access.
+  Other remote hosts retain their normal connection profiles.
+- **Tests:** `test_comfy_colab_reuse.py`, `test_comfy_colab_reuse_guards.py`,
+  `test_comfy_colab_host.py` and `comfy-colab.test.ts` cover owner/Origin,
+  replay, instance changes, stale probes, connector selection with fake keys,
+  resumed compute before launch, missing mount, stopped
+  initialization, no silent acquisition, key installation or SFTP fallback.
+- **Wrong vs correct:** Do not enable the generic SSH path when the paid owner
+  is unset. Only the confirmed, previously pinned website target may be reused;
+  paid actions, mounting and training remain independently protected.
 
 ## Colab bridge diagnostics (2026-12-12)
 

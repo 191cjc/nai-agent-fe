@@ -62,6 +62,14 @@ const ColabStart = observer(({ colab }: { colab: ColabStore }) => {
   </div>
 })
 
+const ColabReuse = observer(({ store, requestId }: { store: ComfyStore; requestId: string }) => {
+  const { colab } = store
+  return <button type="button" className="primary" disabled={!!colab.pending || store.acting || !!store.connectConfirm}
+    onClick={() => void colab.reuse(requestId, window.confirm.bind(window))}>
+    {colab.pending === 'reuse' ? '核验中…' : '复用现有 GPU'}
+  </button>
+})
+
 const ColabControls = observer(({ store }: { store: ComfyStore }) => {
   const { colab } = store
   const { status, pending, error } = colab
@@ -73,9 +81,9 @@ const ColabControls = observer(({ store }: { store: ComfyStore }) => {
   if (status?.state === 'disabled') return null
   const label = status ? COLAB_STATES[status.state] : error ? '状态未知' : '查询中…'
   const showAttempt = status && (status.attempt > 0 || colab.cancellable)
-  return <section className="comfy-colab" aria-label="Colab 抢卡">
+  return <section className="comfy-colab" aria-label="Colab GPU">
     <div className="comfy-colab-row">
-      <strong>Colab 抢卡</strong>
+      <strong>Colab GPU</strong>
       <span role="status" className="comfy-colab-status" data-state={status?.state}>
         {status?.gpu && `${status.gpu} · `}{label}{showAttempt && ` · 尝试 ${status.attempt}/12`}
       </span>
@@ -88,9 +96,13 @@ const ColabControls = observer(({ store }: { store: ComfyStore }) => {
       {status.retry_at && <>下次重试 <time dateTime={status.retry_at}>{new Date(status.retry_at).toLocaleTimeString('zh-CN', { hour12: false })}</time></>}
     </p>}
     {colab.billing && (colab.ready ? <p>GPU 正在计费。</p> : <p className="comfy-colab-billing" role="alert">
-      {!status || status.state === 'blocked' || status.state === 'external' || status.state === 'failed'
+      {!status || status.state === 'blocked' || status.state === 'external' || status.state === 'reuse_available' || status.state === 'failed'
         ? 'GPU 可能仍在计费，请核对 Colab 会话。' : 'GPU 已开始计费，尚不能作图。'}关闭页面不会释放 GPU。
     </p>)}
+    {colab.reuseRequestId && !store.colabCommand && <div className="comfy-colab-row">
+      <p>SSH 2302 · 不申请或释放 GPU</p>
+      <ColabReuse store={store} requestId={colab.reuseRequestId} />
+    </div>}
     {colab.startable && <ColabStart colab={colab} />}
     {(colab.startable || colab.cancellable) && <p>每 5 分钟重试，最多尝试 12 次，不切换型号。</p>}
     {(colab.cancellable || status?.state === 'stopping' || status?.state === 'cancelled') && <div className="comfy-colab-row">
@@ -113,7 +125,7 @@ const ColabControls = observer(({ store }: { store: ComfyStore }) => {
       <button type="button" className={colab.canConfirm ? 'primary' : 'secondary'} disabled={!!pending || !colab.canConfirm}
         onClick={() => void colab.confirm(requestId)}>{pending === 'confirm' ? '确认中…' : '我已完成授权'}</button>
     </div>}
-    {colab.mounted && <div className="comfy-colab-row">
+    {colab.mounted && !store.colabCommand && <div className="comfy-colab-row">
       <p>海外模板 · SSH 2302</p>
       <button type="button" className="primary" disabled={!store.canConnectColab || !!store.connectConfirm}
         onClick={() => void store.connect('colab')}>连接 Anima</button>
@@ -125,6 +137,8 @@ const ColabControls = observer(({ store }: { store: ComfyStore }) => {
 const GpuConnectPopover = observer(({ store, onClose }: { store: ComfyStore; onClose: () => void }) => {
   const server = store.servers.find(item => item.id === store.connectServerId)
   const job = server ? store.provisionJobs[server.id] : null
+  const reuseRequestId = store.colabCommand && store.colab.reuseRequestId
+  const hint = store.colabCommand && store.colabConnectionHint
   return <section className="comfy-gpu-popover" aria-label="GPU 服务器连接与选择">
     <div className="comfy-card-head">
       <strong>GPU 服务器</strong>
@@ -141,14 +155,16 @@ const GpuConnectPopover = observer(({ store, onClose }: { store: ComfyStore; onC
     {!store.keys.length && <p className="subtle">⚠ 还没有导入 SSH 密钥，请先按「服务器」页说明导入。</p>}
     <form className="comfy-gpu-connect" onSubmit={event => { event.preventDefault(); void store.connect() }}>
       <label className="field"><span>一键连接模板</span>
-        <select value={store.connectProfile} onChange={event => store.setConnectProfile(event.target.value as ComfyConnectProfile)}>
+        <select value={store.connectProfile} disabled={store.colabCommand} onChange={event => store.setConnectProfile(event.target.value as ComfyConnectProfile)}>
           {CONNECT_PROFILES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select></label>
       <div className="scene-connect-form">
         <input value={store.connectCommand} maxLength={1000} placeholder="粘贴 ssh -p 26130 root@..." aria-label="粘贴 ssh 登录命令"
           onChange={event => store.setConnectCommand(event.target.value)} />
-        <button className="primary" type="submit" disabled={!store.canConnectManual}>连接</button>
+        {reuseRequestId ? <ColabReuse store={store} requestId={reuseRequestId} />
+          : <button className="primary" type="submit" disabled={!store.canConnectManual}>{store.colabCommand ? '连接 Anima' : '连接'}</button>}
       </div>
+      {hint && <span className="subtle" role="status">{hint}</span>}
     </form>
     {store.connectConfirm && (!store.connectConfirm.colab || store.colab.mounted) && <div className="comfy-hostkey">
       <p>首次连接 {store.connectConfirm.server.host}:{store.connectConfirm.server.port}，请核对指纹：<code>{store.connectConfirm.fingerprint}</code></p>
@@ -159,7 +175,7 @@ const GpuConnectPopover = observer(({ store, onClose }: { store: ComfyStore; onC
       </div>
     </div>}
     {server && job && <details className="scene-job" open={job.status !== 'succeeded'}>
-      <summary>准备进度 · {server.name} ({job.status === 'running' ? '进行中' : job.status === 'succeeded' ? '已完成' : '异常'})</summary>
+      <summary>准备进度 · {server.name} ({job.status === 'running' ? '进行中' : job.status === 'succeeded' ? '已完成' : job.status === 'stopped' ? '已停止' : '异常'})</summary>
       <ProvisionJobView store={store} serverId={server.id} job={job} />
     </details>}
   </section>

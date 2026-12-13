@@ -251,14 +251,18 @@ class ServerStore:
         with self._database.connect() as connection:
             return self._view(self._row(connection, user_id, server_id))
 
+    @staticmethod
+    def _target(row) -> SshTarget:
+        return SshTarget(row["host"], row["port"], row["username"], row["key_id"],
+                         row["host_key"], row["comfy_port"])
+
     def target(self, user_id: str, server_id: str) -> SshTarget:
         with self._database.connect() as connection:
             row = self._row(connection, user_id, server_id)
         if not row["host_key"]:
             raise ComfyFailure(409, "ssh_host_key_unpinned",
                                "Confirm the server host key first")
-        return SshTarget(row["host"], row["port"], row["username"], row["key_id"],
-                         row["host_key"], row["comfy_port"])
+        return self._target(row)
 
     def create(self, user_id: str, payload: ComfyServerCreate) -> ComfyServerView:
         self._require_key(payload.key_id)
@@ -290,7 +294,10 @@ class ServerStore:
             ).fetchone():
                 raise ComfyFailure(409, "comfy_server_name_taken", "Server name already used")
             moved = (row["host"], row["port"]) != (payload.host, payload.port)
-            environment_changed = moved or row["install_dir"] != payload.install_dir
+            environment_changed = (moved or row["install_dir"] != payload.install_dir
+                                   or row["username"] != payload.username
+                                   or row["key_id"] != payload.key_id
+                                   or row["comfy_port"] != payload.comfy_port)
             connection.execute(
                 "UPDATE comfy_servers SET name = ?, host = ?, port = ?, username = ?, key_id = ?, "
                 "install_dir = ?, comfy_port = ?, updated_at = ?, "
@@ -406,7 +413,7 @@ class ServerStore:
                    probe: ComfyServerProbe) -> ComfyServerView:
         with self._database.connect(write=True) as connection:
             row = self._row(connection, user_id, server_id)
-            if row["host_key"] != target.host_key or row["host"] != target.host:
+            if self._target(row) != target:
                 raise ComfyFailure(409, "comfy_server_changed", "Server changed during probe")
             now = int(time.time())
             connection.execute(

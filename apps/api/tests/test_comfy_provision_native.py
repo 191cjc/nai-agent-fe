@@ -40,7 +40,7 @@ class Guard:
         self.check("register")
         self.started.append(job_id)
 
-    async def guard_job(self, job_id):
+    async def guard_job(self, job_id, *, check_idle=True):
         assert job_id == self.started[-1]
         self.checked.append(job_id)
         self.check("job")

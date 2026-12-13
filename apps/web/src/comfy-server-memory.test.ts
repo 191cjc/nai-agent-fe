@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ComfyServer } from './comfy-api'
 import {
-  SERVER_STORAGE_KEY, isColabServer, isSavedCommand, rememberedServerId, saveServerId, sshCommand, type ServerStorage,
+  SERVER_STORAGE_KEY, isColabCommand, isColabServer, isSavedCommand, rememberedServerId, saveServerId, sshCommand, type ServerStorage,
 } from './comfy-server-memory.ts'
 
 const server = (id: string, port: number, updated: number, status: ComfyServer['status'] = 'ready') =>
@@ -24,6 +24,14 @@ test('the fixed drawing bridge is not a generic training server', () => {
   assert.equal(isColabServer(drawing), true)
   assert.equal(isColabServer({ ...drawing, host: 'gpu.example.test' }), false)
   assert.equal(isColabServer({ ...drawing, port: 2301 }), false)
+})
+
+test('only the exact pinned SSH command selects the Colab form', () => {
+  assert.equal(isColabCommand(' ssh -p 2302 root@127.0.0.1 '), true)
+  for (const command of ['ssh -p 2302 root@gpu.example.test', 'ssh -p 2301 root@127.0.0.1',
+    'ssh -p 2302 user@127.0.0.1', 'ssh -p 2302 root@localhost', 'ssh -p 2302 root@127.0.0.1 other']) {
+    assert.equal(isColabCommand(command), false)
+  }
 })
 
 test('the remembered ready server wins, else the newest ready one', () => {

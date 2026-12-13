@@ -1,6 +1,7 @@
 """Synthetic CLI output and local file fixtures only. No real host operations."""
 
 import asyncio
+import base64
 import hashlib
 import os
 import re
@@ -20,6 +21,9 @@ EMPTY = b"[colab] No active sessions found on server.\n"
 SESSION = b"[nai2] endpoint | Hardware: A100 | Shape: Standard | Variant: GPU\n"
 PRUNED = b"[colab] Pruned 1 stale local session(s).\n"
 STAGED = Path(__file__).resolve().parents[3] / "deploy/colab"
+SYNTHETIC_PIN = b"ssh-ed25519 " + base64.b64encode(
+    b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(range(32))
+)
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +51,7 @@ def reply(execute, code, output):
 def test_external_grab(execute, code, output, expected):
     reply(execute, code, output)
     assert asyncio.run(ColabHost().external_grab()) is expected
+    execute.assert_awaited_once()
     assert execute.call_args.args == (
         "/usr/bin/systemctl", "show", "novelai-grab-nai2.service", "--property=ActiveState",
         "--value",
@@ -95,6 +100,37 @@ def test_bridge_identity_rejects_ambiguity(execute, output):
     reply(execute, 0, output)
     with pytest.raises(HostError):
         asyncio.run(ColabHost().bridge_id())
+
+
+def test_external_bridge_identity_only_observes_the_fixed_running_service(execute):
+    invocation = b"af12" * 8
+    reply(execute, 0, b"SubState=running\nInvocationID=" + invocation + b"\nActiveState=active\n")
+    assert asyncio.run(ColabHost().external_bridge_id()) == invocation.decode()
+    execute.assert_awaited_once()
+    assert execute.call_args.args == (
+        "/usr/bin/systemctl", "show", "novelai-grab-nai2.service",
+        "--property=ActiveState", "--property=InvocationID", "--property=SubState",
+    )
+
+
+@pytest.mark.parametrize(("code", "states", "invocation"), [
+    (1, b"ActiveState=active\nSubState=running", b"a" * 32),
+    (4, b"", b""),
+    (0, b"ActiveState=active", b"a" * 32),
+    (0, b"ActiveState=inactive\nSubState=dead", b"a" * 32),
+    (0, b"ActiveState=activating\nSubState=running", b"a" * 32),
+    (0, b"ActiveState=active\nSubState=exited", b"a" * 32),
+    (0, b"ActiveState=active\nSubState=running\nSubState=running", b"a" * 32),
+    (0, b"ActiveState=active\nSubState=running", b"0" * 32),
+    (0, b"ActiveState=active\nSubState=running", b"A" * 32),
+    (0, b"ActiveState=active\nSubState=running", b"a" * 31),
+    (0, b"ActiveState=active\nSubState=running", b"a" * 32 + b"\nprivate-sentinel"),
+])
+def test_external_bridge_identity_fails_closed(execute, code, states, invocation):
+    reply(execute, code, states + b"\nInvocationID=" + invocation + b"\n")
+    with pytest.raises(HostError, match="^Colab host operation failed$"):
+        asyncio.run(ColabHost().external_bridge_id())
+    execute.assert_awaited_once()
 
 
 def test_assignment_distinguishes_same_model_replacement_privately(execute, capsys):
@@ -299,21 +335,54 @@ def test_request_only_writes_and_closes_fixed_private_trigger(tmp_path, execute)
     execute.assert_not_called()
 
 
+@pytest.mark.parametrize(("name", "operation"), [
+    ("nai2.request", ColabHost.request_bridge), ("host_ed25519.pub", ColabHost.bridge_host_key),
+])
 @pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo"])
-def test_request_rejects_unsafe_files(kind, tmp_path, execute):
-    request = tmp_path / "nai2.request"
+def test_bridge_rejects_unsafe_files(name, operation, kind, tmp_path, execute):
+    path = tmp_path / name
     other = tmp_path / "other"
-    other.write_bytes(b"untouched")
+    other.write_bytes(SYNTHETIC_PIN)
     if kind == "symlink":
-        request.symlink_to(other)
+        path.symlink_to(other)
     elif kind == "hardlink":
-        request.hardlink_to(other)
+        path.hardlink_to(other)
     else:
-        os.mkfifo(request)
+        os.mkfifo(path)
     with pytest.raises(HostError):
-        asyncio.run(ColabHost().request_bridge())
-    assert other.read_bytes() == b"untouched"
+        asyncio.run(operation(ColabHost()))
+    assert other.read_bytes() == SYNTHETIC_PIN
     execute.assert_not_called()
+
+
+def test_bridge_host_key_is_canonical_private_and_read_only(tmp_path, execute, capsys, caplog):
+    pin_file = tmp_path / "host_ed25519.pub"
+    for content in (SYNTHETIC_PIN, SYNTHETIC_PIN.replace(b" ", b"\t") + b" private-sentinel\n"):
+        pin_file.write_bytes(content)
+        assert asyncio.run(ColabHost().bridge_host_key()) == SYNTHETIC_PIN.decode()
+        assert pin_file.read_bytes() == content
+    assert list(tmp_path.iterdir()) == [pin_file]
+    execute.assert_not_called()
+    assert capsys.readouterr() == ("", "")
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("content", [
+    None, b"", b"ssh-ed25519 private-sentinel", b"ssh-ed25519 " + b"a" * 68,
+    SYNTHETIC_PIN.replace(b"ssh-ed25519", b"ssh-rsa"), SYNTHETIC_PIN + b"!",
+    SYNTHETIC_PIN + b"\n" + SYNTHETIC_PIN, SYNTHETIC_PIN + b"\x00private-sentinel",
+    SYNTHETIC_PIN + b" " * 4096,
+])
+def test_bridge_host_key_rejects_missing_invalid_or_ambiguous_files(
+    content, tmp_path, execute, capsys, caplog,
+):
+    if content is not None:
+        (tmp_path / "host_ed25519.pub").write_bytes(content)
+    with pytest.raises(HostError, match="^Colab host operation failed$"):
+        asyncio.run(ColabHost().bridge_host_key())
+    execute.assert_not_called()
+    assert capsys.readouterr() == ("", "")
+    assert not caplog.records
 
 
 @pytest.mark.parametrize(("code", "output", "expected"), [
@@ -344,6 +413,35 @@ def test_probe_only_uses_pinned_ssh_and_exact_device_query(execute, code, output
 def test_probe_timeout_is_unavailable(execute):
     execute.side_effect = TimeoutError()
     assert asyncio.run(ColabHost().probe()) is None
+
+
+@pytest.mark.parametrize(("output", "idle"), [(b"", True), (b"1", False), (b"12\n34\n", False)])
+def test_gpu_idle_only_checks_compute_pids_over_pinned_ssh(execute, output, idle):
+    reply(execute, 0, output)
+    assert asyncio.run(ColabHost().gpu_idle()) is idle
+    execute.assert_awaited_once()
+    assert execute.call_args.args == (
+        *colab_host._SSH, "nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits",
+    )
+
+
+@pytest.mark.parametrize(("code", "output"), [
+    (255, b""), (1, b"12\n"), (0, b"\n"), (0, b" "), (0, b"0\n"), (0, b"-1\n"),
+    (0, b"12\n\n"), (0, b"12,34\n"), (0, b"12\r34"), (0, b"12\nprivate-sentinel"),
+    (0, b"No running processes found\n"), (0, b"[N/A]\n"), (0, b"\xff\n"),
+])
+def test_gpu_idle_rejects_uncertain_results(execute, code, output):
+    reply(execute, code, output)
+    with pytest.raises(HostError, match="^Colab host operation failed$"):
+        asyncio.run(ColabHost().gpu_idle())
+
+
+@pytest.mark.parametrize("operation", [ColabHost.external_bridge_id, ColabHost.gpu_idle])
+def test_external_observation_timeout_is_not_readiness(execute, operation):
+    execute.side_effect = TimeoutError()
+    with pytest.raises(HostError):
+        asyncio.run(operation(ColabHost()))
+    execute.assert_awaited_once()
 
 
 @pytest.mark.parametrize(("code", "mounted"), [(0, True), (10, False)])

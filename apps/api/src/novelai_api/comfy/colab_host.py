@@ -13,6 +13,8 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Literal
 
+import asyncssh
+
 from .colab_mount import consent_policy, run_mount
 from .colab_mount import valid_consent_url as valid_consent_url
 
@@ -25,6 +27,7 @@ _IDENTITY = _HOME / ".ssh/colab_ed25519"
 _PORT = 2302
 _SYSTEMCTL = "/usr/bin/systemctl"
 _BRIDGE_UNIT = "novelai-colab-bridge@nai2.service"
+_EXTERNAL_UNIT = "novelai-grab-nai2.service"
 _ASSIGNMENT_KEY = secrets.token_bytes(32)
 _STAGED = {
     "bridge.sh": "46772b79237607d1c93750e678aab0ec794f88c503090f299d5bf884e679d8a0",
@@ -130,6 +133,23 @@ async def _active(unit: str, *, stable: bool = False) -> bool:
     raise HostError()
 
 
+async def _bridge_invocation(*, external: bool) -> str:
+    unit = _EXTERNAL_UNIT if external else _BRIDGE_UNIT
+    fields = ["--property=ActiveState", "--property=InvocationID"]
+    if external:
+        fields.append("--property=SubState")
+    code, output = await _run(_SYSTEMCTL, "show", unit, *fields, timeout=5)
+    properties = sorted(output.removesuffix(b"\n").split(b"\n"))
+    if code != 0 or len(properties) != len(fields) or properties[0] != b"ActiveState=active":
+        raise HostError()
+    if external and properties[2] != b"SubState=running":
+        raise HostError()
+    identity = re.fullmatch(rb"InvocationID=([0-9a-f]{32})", properties[1])
+    if not identity or identity[1] == b"0" * 32:
+        raise HostError()
+    return identity[1].decode("ascii")
+
+
 @contextmanager
 def _bridge_file(name: str, flags: int) -> Iterator[int]:
     directory = os.open(_BRIDGE, os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -158,23 +178,33 @@ def _mount_command() -> tuple[str, ...]:
 
 class ColabHost:
     async def external_grab(self) -> bool:
-        return await _active("novelai-grab-nai2.service")
+        return await _active(_EXTERNAL_UNIT)
+
+    async def external_bridge_id(self) -> str:
+        return await _bridge_invocation(external=True)
 
     async def bridge_active(self, *, stable: bool = False) -> bool:
         return await _active(_BRIDGE_UNIT, stable=stable)
 
     async def bridge_id(self) -> str:
-        code, output = await _run(
-            _SYSTEMCTL, "show", _BRIDGE_UNIT, "--property=ActiveState", "--property=InvocationID",
-            timeout=5,
-        )
-        properties = sorted(output.splitlines())
-        if code != 0 or len(properties) != 2 or properties[0] != b"ActiveState=active":
-            raise HostError()
-        identity = re.fullmatch(rb"InvocationID=([0-9a-f]{32})", properties[1])
-        if not identity or identity[1] == b"0" * 32:
-            raise HostError()
-        return identity[1].decode("ascii")
+        return await _bridge_invocation(external=False)
+
+    async def bridge_host_key(self) -> str:
+        try:
+            with _bridge_file("host_ed25519.pub", os.O_RDONLY) as descriptor:
+                data = os.read(descriptor, 4097)
+                if len(data) > 4096 or len(data) != os.fstat(descriptor).st_size:
+                    raise HostError()
+            match = re.fullmatch(rb"ssh-ed25519[ \t]+([A-Za-z0-9+/]+)(?:[ \t][^\r\n\0]*)?\n?", data)
+            if not match:
+                raise HostError()
+            pin = b"ssh-ed25519 " + match[1]
+            key = asyncssh.import_public_key(pin)
+            if key.export_public_key("openssh").removesuffix(b"\n") != pin:
+                raise HostError()
+            return pin.decode("ascii")
+        except (OSError, ValueError):
+            raise HostError() from None
 
     async def port_open(self) -> bool:
         try:
@@ -272,6 +302,20 @@ class ColabHost:
         if code != 0 or not gpu:
             return "mismatch"
         return "A100" if gpu[1] == b"A100" else "H100"
+
+    async def gpu_idle(self) -> bool:
+        code, output = await _run(
+            *_SSH, "nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits",
+            timeout=12,
+        )
+        if code != 0:
+            raise HostError()
+        if not output:
+            return True
+        for pid in output.removesuffix(b"\n").split(b"\n"):
+            if not re.fullmatch(rb"[1-9][0-9]*", pid):
+                raise HostError()
+        return False
 
     async def drive_mounted(self) -> bool:
         code, output = await _run(*_SSH, _DRIVE_CHECK, timeout=12)

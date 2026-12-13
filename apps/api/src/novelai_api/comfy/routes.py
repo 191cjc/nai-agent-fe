@@ -10,7 +10,14 @@ from fastapi import Depends, Query, Request, Response
 from ..thumbnails import ThumbnailBusy
 from .auto_base import AutoBaseService, ComfySceneAutoCreate, ComfySceneAutoList, ComfySceneAutoView
 from .base_uploads import MAX_UPLOAD_BYTES, BaseUploadStore, ComfyBaseUpload, ComfyBaseUploadList
-from .colab import ColabConsent, ColabDriveRequest, ColabService, ColabStart, ColabStatus
+from .colab import (
+    ColabConsent,
+    ColabDriveRequest,
+    ColabReuseRequest,
+    ColabService,
+    ColabStart,
+    ColabStatus,
+)
 from .connect import ComfyConnectRequest, ComfyConnectResult, ConnectService
 from .drafts import (
     ComfySceneDraftSave,
@@ -130,6 +137,11 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
     @app.get("/api/comfy/colab", response_model=ColabStatus, responses=read_errors)
     async def comfy_colab_status(user: Annotated[object, Depends(require_user)]):
         return await colab.status(user.id)
+
+    @app.post("/api/comfy/colab/reuse", response_model=ColabStatus, responses=write_errors)
+    async def comfy_colab_reuse(payload: ColabReuseRequest,
+                                user: Annotated[object, Depends(require_user)]):
+        return await colab.reuse(user.id, payload.request_id)
 
     @app.post("/api/comfy/colab/start", status_code=202, response_model=ColabStatus,
               responses=write_errors)

@@ -313,7 +313,7 @@ class ProvisionService:
     async def _script(self, session, job: _Job, step: str, script: str, args: list[str],
                       code: str) -> None:
         if job.managed:
-            await self._colab.guard_job(job.id)
+            await self._colab.guard_job(job.id, check_idle=step == "start")
         job.step = step
         job.dirty = True
         status = await session.stream(
@@ -378,7 +378,7 @@ class ProvisionService:
                 job.log("[verify] ComfyUI is ready")
                 probe = await run_probe(session, install_dir)
             if job.managed:
-                await self._colab.guard_job(job.id)
+                await self._colab.guard_job(job.id, check_idle=False)
             await asyncio.to_thread(self._servers.save_probe, user_id, server_id, target, probe)
             status = "succeeded"
         except asyncio.CancelledError:

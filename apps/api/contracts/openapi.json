@@ -798,6 +798,27 @@
         "title": "ColabDriveRequest",
         "type": "object"
       },
+      "ColabReuseRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm_training_finished": {
+            "const": true,
+            "title": "Confirm Training Finished",
+            "type": "boolean"
+          },
+          "request_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "confirm_training_finished"
+        ],
+        "title": "ColabReuseRequest",
+        "type": "object"
+      },
       "ColabStart": {
         "additionalProperties": false,
         "properties": {
@@ -864,7 +885,9 @@
                   "drive_unavailable",
                   "consent_expired",
                   "mount_failed",
-                  "provision_failed"
+                  "provision_failed",
+                  "gpu_busy",
+                  "website_login_failed"
                 ],
                 "type": "string"
               },
@@ -907,6 +930,7 @@
               "cancelled",
               "exhausted",
               "external",
+              "reuse_available",
               "allocated",
               "bridging",
               "checking_drive",
@@ -15466,6 +15490,112 @@
           }
         },
         "summary": "Comfy Colab Mount"
+      }
+    },
+    "/api/comfy/colab/reuse": {
+      "post": {
+        "operationId": "comfy_colab_reuse_api_comfy_colab_reuse_post",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ColabReuseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ColabStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Colab Reuse"
       }
     },
     "/api/comfy/colab/start": {
