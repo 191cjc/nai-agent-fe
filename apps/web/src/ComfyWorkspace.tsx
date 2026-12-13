@@ -4,7 +4,7 @@ import { observer } from 'mobx-react-lite'
 import { ChevronDown, Download, ExternalLink, Plus, Type, RefreshCw, Server, Square, Trash2, Upload, Wand2, X } from 'lucide-react'
 import {
   MODEL_FOLDERS, failureText, retentionPending,
-  TRAINING_ACTIVE, type ComfyConnectProfile, type ComfyCustomNode, type ComfyImage, type ComfyLora, type ComfyLoraArch,
+  TRAINING_ACTIVE, type ComfyCustomNode, type ComfyImage, type ComfyLora, type ComfyLoraArch,
   type ComfyTrainingStatus, type ComfyLoraKind, type ComfyLoraLabels, type ComfyModelFile, type ComfyProfile,
   type ComfyProfileDefinition, type ComfyRunDetail, type ComfyServer, type ComfyServerInput, type ComfyTrainingSet, type ComfyTrainingSetStatus,
 } from './comfy-api'
@@ -17,7 +17,6 @@ import { LetteringEditor } from './LetteringEditor'
 import { SceneTab } from './SceneBuilder'
 import { CharacterForm } from './ScenePresets'
 import { isAnimaCheckpoint, normalizeDraft } from './scene-geometry'
-import { SkeletonPreview } from './SkeletonEditor'
 
 const PRIMARY_TABS: [ComfyTab, string][] = [['scene', '场景作图'], ['gallery', '图库']]
 const MANAGE_TABS: [ComfyTab, string][] = [['loras', 'LoRA 库'], ['training', 'LoRA 训练'], ['servers', '服务器'], ['profiles', '环境配置']]
@@ -38,10 +37,9 @@ const ComfyImg = observer(({ store, path, alt, className }: { store: ComfyStore;
   return url ? <img className={className} src={url} alt={alt} /> : <div className={`comfy-img-loading ${className ?? ''}`} aria-label="加载中" />
 })
 
-const CONNECT_PROFILES: [ComfyConnectProfile, string][] = [
+const CONNECT_PROFILES: [ComfyStore['connectProfile'], string][] = [
   ['anima', 'Anima v1.0（海外 / Colab）'],
   ['anima-mirror', 'Anima v1.0（国内镜像）'],
-  ['sdxl', 'NoobAI-XL（旧版）'],
 ]
 
 const ColabStart = observer(({ colab }: { colab: ColabStore }) => {
@@ -155,7 +153,7 @@ const GpuConnectPopover = observer(({ store, onClose }: { store: ComfyStore; onC
     {!store.keys.length && <p className="subtle">⚠ 还没有导入 SSH 密钥，请先按「服务器」页说明导入。</p>}
     <form className="comfy-gpu-connect" onSubmit={event => { event.preventDefault(); void store.connect() }}>
       <label className="field"><span>一键连接模板</span>
-        <select value={store.connectProfile} disabled={store.colabCommand} onChange={event => store.setConnectProfile(event.target.value as ComfyConnectProfile)}>
+        <select value={store.connectProfile} disabled={store.colabCommand} onChange={event => store.setConnectProfile(event.target.value)}>
           {CONNECT_PROFILES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select></label>
       <div className="scene-connect-form">
@@ -298,7 +296,6 @@ const RunDetailView = observer(({ store, run, onView }: { store: ComfyStore; run
   </div>
 })
 
-/** Frozen scene of a scene run: skeleton thumbnail, model badge, size, figures and characters. */
 const SceneSummary = observer(({ store, scene }: { store: ComfyStore; scene: Record<string, unknown> }) => {
   const draft = normalizeDraft(scene)
   const anima = isAnimaCheckpoint(draft.sampler.checkpoint)
@@ -312,7 +309,6 @@ const SceneSummary = observer(({ store, scene }: { store: ComfyStore; scene: Rec
       ? '单人直出'
       : { t4: `T4 ×${draft.repaint.scale} · ${draft.repaint.passes.join(' / ')}${keep > 0 ? ` · 角色 LoRA ×${keep}` : ''}`, regional: `区域重绘 ×${draft.repaint.scale}`, off: '不修复' }[draft.repaint.mode]
   return <div className="scene-summary">
-    <SkeletonPreview className="scene-summary-thumb" scene={draft} />
     <div>
       <p className="subtle">
         <span className={`lora-arch-badge ${anima ? 'anima' : 'sdxl'}`}>{anima ? 'Anima' : 'NoobAI'}</span>{' '}
@@ -391,7 +387,8 @@ const ServerCard = observer(({ store, server, onEdit }: { store: ComfyStore; ser
   const healthy = store.isComfyReady(server)
   const colab = isColabServer(server)
   const canProvision = !store.acting && !running && (!colab || store.canConnectColab)
-  const selectedProfile = profileId || store.profiles[0]?.id || ''
+  const profiles = store.initializationProfiles
+  const selectedProfile = profiles.some(profile => profile.id === profileId) ? profileId : profiles[0]?.id ?? ''
   return <section className="comfy-card" aria-label={server.name}>
     <div className="comfy-card-head"><strong>{server.name}</strong><span className="subtle">{server.username}@{server.host}:{server.port} · 密钥 {server.key_name ?? '（缺失）'}</span>
       <span className={`comfy-badge ${healthy ? 'ok' : ''}`}>{server.status !== 'ready' ? '待确认主机密钥' : healthy ? 'ComfyUI 就绪' : colab ? 'Colab 未就绪' : probe?.comfyui_installed ? 'ComfyUI 未运行' : probe ? '未安装 ComfyUI' : '未检测'}</span></div>
@@ -414,7 +411,7 @@ const ServerCard = observer(({ store, server, onEdit }: { store: ComfyStore; ser
     </div>
     {server.status === 'ready' && <div className="comfy-provision">
       <label className="field"><span>环境配置</span><select value={selectedProfile} onChange={event => setProfileId(event.target.value)}>
-        {!store.profiles.length && <option value="">先在「环境配置」创建</option>}{store.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
+        {!profiles.length && <option value="">先在「环境配置」创建 Anima 配置</option>}{profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
       <button className="primary" type="button" disabled={!canProvision || !selectedProfile} onClick={() => void store.provision(server.id, 'full', selectedProfile)}>初始化并启动</button>
       <button className="secondary" type="button" disabled={!canProvision} onClick={() => void store.provision(server.id, 'start', null)}>仅启动</button>
       <button className="text-action" type="button" disabled={store.acting || running || !probe?.comfyui_running} onClick={() => void store.stopComfy(server.id)}>停止</button>
@@ -537,9 +534,9 @@ const LoraEditor = observer(({ store, item, onDone }: { store: ComfyStore; item:
   const [presetOpen, setPresetOpen] = useState(false)
   const scene = store.scene
   useEffect(() => { if (!scene.characters.length) void scene.loadPresets().catch(() => undefined) }, [scene])
-  const bound = scene.characters.filter(preset => preset.anima_lora_name === item.file_name || preset.lora_name === item.file_name)
+  const bound = scene.characters.filter(preset => (item.arch === 'anima' ? preset.anima_lora_name : preset.lora_name) === item.file_name)
   const preset = bound[0] ?? null
-  const isAnima = (labels.arch ?? item.arch) === 'anima'
+  const isAnima = item.arch === 'anima' && labels.arch === 'anima'
   const set = <K extends keyof ComfyLoraLabels>(key: K, value: ComfyLoraLabels[K]) => setLabels(current => ({ ...current, [key]: value }))
   return <div className="lora-editor">
     <form onSubmit={event => { event.preventDefault(); void store.labelLora(item.sha256, labels).then(saved => { if (saved && labels.kind !== 'character') onDone() }) }}>
@@ -566,17 +563,15 @@ const LoraEditor = observer(({ store, item, onDone }: { store: ComfyStore; item:
           onClick={() => void store.sliceLora(item.sha256, 'nostyleleak')}>生成纯降 cross_attn×0.2 版</button>
       </div>
     </div>}
-    {labels.kind === 'character' && <div className="lora-editor-preset">
+    {labels.kind === 'character' && (isAnima || preset) && <div className="lora-editor-preset">
       <strong>关联角色预设</strong>
       <span className="subtle">{preset ? `已绑定「${preset.name}」` : '尚未绑定角色预设'}{bound.length > 1 ? `（另有 ${bound.length - 1} 个预设引用此文件）` : ''}</span>
-      {presetOpen
-        ? <CharacterForm key={preset?.id ?? 'new'} scene={scene} loras={store.loras} preset={preset} lockLora={isAnima ? 'anima' : 'sdxl'}
-            defaults={isAnima
-              ? { name: labels.display_name || item.file_name.replace(/\.safetensors$/, ''), anima_lora_name: item.file_name, anima_strength: 1 }
-              : { name: labels.display_name || item.file_name.replace(/\.safetensors$/, ''), lora_name: item.file_name, strength: 0.7 }}
+      {isAnima && presetOpen
+        ? <CharacterForm key={preset?.id ?? 'new'} scene={scene} loras={store.loras} preset={preset} lockLora
+            defaults={{ name: labels.display_name || item.file_name.replace(/\.safetensors$/, ''), anima_lora_name: item.file_name }}
             onDone={() => setPresetOpen(false)} />
         : <><p className="scene-ellipsis" title={preset?.positive}>{preset ? <>触发词 <code>{preset.trigger || '—'}</code> · {preset.positive || '（无特征词）'}</> : '—'}</p>
-          <button className="secondary" type="button" onClick={() => setPresetOpen(true)}>{preset ? '编辑角色预设' : '新建角色预设'}</button></>}
+          {isAnima && <button className="secondary" type="button" onClick={() => setPresetOpen(true)}>{preset ? '编辑角色预设' : '新建角色预设'}</button>}</>}
     </div>}
   </div>
 })

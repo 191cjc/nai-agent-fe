@@ -1,0 +1,16 @@
+.field.scene-prompt { gap: 4px; }
+.scene-prompt-heading { display: flex; align-items: center; gap: 8px; }
+.scene-prompt-heading > span { min-width: 0; overflow-wrap: anywhere; }
+.scene-prompt-heading button { min-height: 28px; }
+.scene-prompt .prompt-tag-view { padding: 6px; }
+.scene-prompt .prompt-tag-list { gap: 5px; }
+.scene-prompt .prompt-tag-text { padding: 4px 6px; }
+.scene-prompt .prompt-weight-controls { flex-basis: 28px; }
+.scene-prompt .prompt-weight-button { width: 28px; min-height: 24px; }
+.scene-tag-search { display: grid; gap: 4px; min-width: 0; font-weight: 400; }
+.scene-tag-results { overflow: auto; max-height: min(200px, 35dvh); }
+.scene-tag-results button { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px; padding: 5px 7px; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: inherit; font-size: 12px; }
+.scene-tag-results button:hover, .scene-tag-results button:focus-visible { background: var(--surface-raised); outline-offset: -2px; }
+.scene-tag-results button > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.scene-tag-results .tag-cn { display: block; }
+.scene-tag-results svg { color: var(--teal); flex-shrink: 0; }

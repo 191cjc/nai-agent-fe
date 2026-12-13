@@ -65,9 +65,14 @@ export function formatDecimal(units: bigint, places: number): string {
   return `${negative ? '-' : ''}${whole}.${fraction}`
 }
 
-function normalizedWeight(value: string): string {
+export function normalizedWeight(value: string): string {
   const { units, places } = decimalParts(value)
   return formatDecimal(units, places)
+}
+
+export function stepPromptWeight(weight: string, direction: -1 | 1): string {
+  const { units, places } = decimalParts(weight)
+  return formatDecimal(units + BigInt(direction) * 10n ** BigInt(places - 1), places)
 }
 
 /**
@@ -254,9 +259,7 @@ export function togglePromptTagHidden(source: string, tag: PromptTag): string | 
 /** Replace only the selected source span, preserving every other character. */
 export function adjustPromptTagWeight(source: string, tag: PromptTag, direction: -1 | 1): string | null {
   if (tag.weight === null || source.slice(tag.start, tag.end) !== tag.source) return null
-  const { units, places } = decimalParts(tag.weight)
-  const nextWeight = formatDecimal(units + BigInt(direction) * 10n ** BigInt(places - 1), places)
-  return setPromptTagWeight(source, tag, nextWeight)
+  return setPromptTagWeight(source, tag, stepPromptWeight(tag.weight, direction))
 }
 
 /** Set an absolute exact weight without changing the tag body or its siblings. */

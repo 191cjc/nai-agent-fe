@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronUp, Eye, EyeOff, Pencil } from 'lucide-react'
 import { adjustPromptTagWeight, formatPromptTags, parsePromptTags, togglePromptTagHidden, type PromptTag } from './prompt-weights'
+import { adjustScenePromptWeight, parseScenePromptTags, type ScenePromptDialect } from './scene-prompt'
 
 interface PromptEditorProps {
   id: string
@@ -11,15 +12,19 @@ interface PromptEditorProps {
   maxLength?: number
   onChange: (value: string) => void
   onFocus?: () => void
+  scene?: { dialect: ScenePromptDialect; lookup: ReactNode }
 }
 
-export function PromptEditor({ id, label, value, placeholder, rows = 2, maxLength = 3000, onChange, onFocus }: PromptEditorProps) {
-  const [editing, setEditing] = useState(() => value.length === 0)
+export function PromptEditor({ id, label, value, placeholder, rows = 2, maxLength = 3000, onChange, onFocus, scene }: PromptEditorProps) {
+  const [editing, setEditing] = useState(() => !scene && value.length === 0)
+  const showTextarea = editing || Boolean(scene && !value)
   const [fieldHeight, setFieldHeight] = useState<number | null>(null)
   const [weightError, setWeightError] = useState<{ value: string; text: string } | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const focusOnEdit = useRef(false)
-  const tags = parsePromptTags(value, true)
+  const dialect = scene?.dialect
+  const tags = useMemo(() => dialect ? (showTextarea ? [] : parseScenePromptTags(value, dialect)) : parsePromptTags(value, true),
+    [dialect, showTextarea, value])
   const error = weightError?.value === value ? weightError.text : ''
   const hasOriginalSyntax = tags.some(tag => tag.weight === null)
   const manualOnly = tags.some(tag => tag.manualOnly)
@@ -32,7 +37,7 @@ export function PromptEditor({ id, label, value, placeholder, rows = 2, maxLengt
   }, [editing])
 
   function adjust(tag: PromptTag, direction: -1 | 1) {
-    const next = adjustPromptTagWeight(value, tag, direction)
+    const next = dialect ? adjustScenePromptWeight(value, tag, direction, dialect) : adjustPromptTagWeight(value, tag, direction)
     if (next === null) return
     if (next.length > maxLength) {
       setWeightError({ value, text: `调整后将超过 ${maxLength} 字符，请先手动精简提示词。` })
@@ -53,13 +58,21 @@ export function PromptEditor({ id, label, value, placeholder, rows = 2, maxLengt
     onChange(next)
   }
 
-  return <div className="prompt-editor" role="group" aria-label={label} onFocus={onFocus}>
-    {editing ? <textarea ref={textareaRef} id={id} aria-label={label} value={value} maxLength={maxLength} rows={rows}
+  const editButton = <button className="prompt-manual-edit" type="button" aria-label={`手动编辑${label}`} disabled={showTextarea}
+    style={{ visibility: showTextarea ? 'hidden' : undefined }}
+    onClick={() => { setWeightError(null); focusOnEdit.current = true; setEditing(true) }}>
+    <Pencil size={12} aria-hidden="true" /> 手动编辑
+  </button>
+
+  const editor = <div className="prompt-editor" role="group" aria-label={label} onFocus={onFocus}>
+    {showTextarea ? <textarea ref={textareaRef} id={id} aria-label={label} value={value} maxLength={maxLength} rows={rows}
+      onFocus={() => setEditing(true)}
       style={fieldHeight === null ? undefined : { height: fieldHeight }}
       placeholder={placeholder} onBlur={event => {
         // Keep the pending pointer click at the same position when tags replace
         // a short textarea, including after the textarea was manually resized.
         setFieldHeight(event.currentTarget.getBoundingClientRect().height)
+        if (scene) { setEditing(false); return }
         const next = formatPromptTags(value)
         if (next.length > maxLength) {
           setWeightError({ value, text: `每行一个标签将超过 ${maxLength} 字符，已保留原文，请手动精简后再编辑。` })
@@ -89,24 +102,24 @@ export function PromptEditor({ id, label, value, placeholder, rows = 2, maxLengt
                 <ChevronDown size={12} aria-hidden="true" />
               </button>
             </span>
-            <button className="prompt-tag-visibility" type="button" disabled={manualOnly}
+            {!scene && <button className="prompt-tag-visibility" type="button" disabled={manualOnly}
               aria-label={`${label}：${tag.hidden ? '恢复' : '隐藏'}${tag.text}`} aria-pressed={Boolean(tag.hidden)}
               title={manualOnly ? '复杂多行或行首标记请手动编辑，保留原文' : tag.hidden ? '恢复此标签' : '暂时隐藏此标签'}
               onClick={() => toggleHidden(tag)}>
               {tag.hidden ? <Eye size={13} aria-hidden="true" /> : <EyeOff size={13} aria-hidden="true" />}
-            </button>
+            </button>}
           </li>)}
         </ul> : <p className="prompt-tag-placeholder">{placeholder}</p>}
       </div>}
-    <div className="prompt-editor-footer">
+    {(!scene || error) && <div className="prompt-editor-footer">
       {error ? <p className="prompt-weight-error" role="alert">{error}</p>
         : <span className="prompt-edit-hint" title={manualOnly ? '复杂多行表达式或行首 // 原文保持不变，请手动编辑隐藏标记。' : undefined}>
           {editing ? '失焦后每行一个标签；// 隐藏整行' : manualOnly ? '复杂多行或行首标记保留原文，请手动编辑。' : hasOriginalSyntax ? '复杂语法保留原文，可手动编辑。' : '权重每次调整 0.1；隐藏的标签不参与生成'}</span>}
-      <button className="prompt-manual-edit" type="button" aria-label={`手动编辑${label}`} disabled={editing}
-        style={{ visibility: editing ? 'hidden' : undefined }}
-        onClick={() => { setWeightError(null); focusOnEdit.current = true; setEditing(true) }}>
-        <Pencil size={12} aria-hidden="true" /> 手动编辑
-      </button>
-    </div>
+      {!scene && editButton}
+    </div>}
   </div>
+  return scene ? <>
+    <div className="scene-prompt-heading"><span>{label}</span>{editButton}{scene.lookup}</div>
+    {editor}
+  </> : editor
 }

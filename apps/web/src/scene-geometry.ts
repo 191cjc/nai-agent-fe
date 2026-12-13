@@ -1,6 +1,4 @@
-// Scene builder model and pure geometry. Mirrors apps/api/src/novelai_api/comfy/scene.py
-// (ComfyScene v1, COCO-18 limb table/colours, line-width and auto-region rules) so the
-// browser preview matches the pose image the server renders for ControlNet.
+// Scene builder model and pure geometry, including ComfyScene v1 legacy pose data.
 // No imports with runtime effects: this module is loaded directly by `node --test`.
 
 export type Point = [number, number]
@@ -315,6 +313,19 @@ export function figureRegion(figure: Pick<SceneFigure, 'joints' | 'region'>): Re
   return figure.region ?? autoRegion(figure.joints)
 }
 
+export function positionBox(centerX: number, centerY: number, count: number): Region {
+  const width = Math.min(0.18, 0.8 / count)
+  return {
+    x: pyRound(clamp(centerX, 0.1, 0.9), 3) - width / 2,
+    y: pyRound(clamp(centerY, 0.1, 0.9), 3) - 0.1,
+    w: width, h: 0.2,
+  }
+}
+
+export function evenlySpacedPosition(index: number, count: number): Region {
+  return positionBox((index + 0.5) / count, 0.5, count)
+}
+
 /** Half line width in pixels: `max(4, round(fraction * h))`. */
 export function lineWidthPx(canvas: Scene['canvas']): number {
   return Math.max(4, pyRound((canvas.line_width ?? DEFAULT_LINE_WIDTH) * canvas.h))
@@ -505,11 +516,7 @@ export function switchArchitecture(draft: SceneDraft, arch: SceneArchitecture): 
   const next = defaultDraft(arch)
   const swapText = (value: string, oldDefault: string, newDefault: string) =>
     !value.trim() || value.trim() === oldDefault ? newDefault : value
-  const swapStyle = draft.style.lora === prev.style.lora ? next.style.lora : draft.style.lora
-  const style: SceneStyle = {
-    lora: swapStyle, strength: draft.style.strength, trigger: draft.style.trigger,
-    ...(arch === 'anima' && draft.style.negative_lora ? { negative_lora: draft.style.negative_lora, negative_strength: draft.style.negative_strength ?? 0 } : {}),
-  }
+  const style: SceneStyle = draft.style.lora ? next.style : { lora: null, strength: draft.style.strength, trigger: '' }
   const prevBaseDenoise = currentlyAnima ? ANIMA_BASE_DENOISE : DEFAULT_BASE_DENOISE
   const nextBaseDenoise = arch === 'anima' ? ANIMA_BASE_DENOISE : DEFAULT_BASE_DENOISE
   const prevUpDenoise = currentlyAnima ? ANIMA_UPSCALE_DENOISE : DEFAULT_UPSCALE_DENOISE
@@ -533,6 +540,7 @@ export function switchArchitecture(draft: SceneDraft, arch: SceneArchitecture): 
     quality: swapText(draft.quality, prev.quality, next.quality),
     negative: swapText(draft.negative, prev.negative, next.negative),
     style,
+    figures: draft.figures.map(figure => ({ ...figure, lora_name: null, lora_strength: null, negative_lora: null, negative_strength: null })),
     sampler: { ...next.sampler, name: arch === 'sdxl' && draft.base ? 'euler' : next.sampler.name },
     structure: { ...next.structure, enabled: draft.structure.enabled, passes: draft.structure.passes },
     face_detail: {
@@ -579,12 +587,15 @@ export function withBase(draft: SceneDraft, base: BaseSource, w: number, h: numb
     const fromNovelAi = source?.prompt !== undefined
     return { ...newFigure(w / h), joints: Array.from({ length: JOINTS }, () => null), region: count > 1 ? regions[index] : null,
       character_preset: fromNovelAi ? source.preset ?? null : previous?.character_preset ?? null,
+      lora_name: fromNovelAi ? null : previous?.lora_name ?? null,
       lora_strength: fromNovelAi ? null : previous?.lora_strength ?? null,
+      negative_lora: fromNovelAi ? null : previous?.negative_lora ?? null,
+      negative_strength: fromNovelAi ? null : previous?.negative_strength ?? null,
       prompt: fromNovelAi ? source.prompt ?? '' : previous?.prompt ?? '', action: fromNovelAi ? '' : previous?.action ?? '',
       extra_negative: fromNovelAi ? '' : previous?.extra_negative ?? '' }
   })
   return {
-    ...draft, ...(basePrompt !== undefined ? { base_prompt: basePrompt } : {}), canvas: { ...draft.canvas, w: canvasSize(w), h: canvasSize(h) }, figures,
+    ...draft, novelai: null, ...(basePrompt !== undefined ? { base_prompt: basePrompt } : {}), canvas: { ...draft.canvas, w: canvasSize(w), h: canvasSize(h) }, figures,
     // Multi-figure NovelAI bases have small faces; detailing them was the verified fix (11-28).
     face_detail: { ...draft.face_detail, enabled: draft.base ? draft.face_detail.enabled : true },
     sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
@@ -618,6 +629,22 @@ export function withComfyBase(draft: SceneDraft, image: { id: string; width: num
   }
 }
 
+export function withoutBase(draft: SceneDraft): SceneDraft {
+  const { canvas, figures } = draft
+  return {
+    ...draft, base: null, novelai: null,
+    figures: figures.map((figure, index) => {
+      const next = { ...figure, mask: null }
+      delete next.repaint
+      if (draft.base) {
+        next.region = null
+        next.joints = standingJoints(canvas.w / canvas.h, (index + 0.5) / figures.length)
+      }
+      return next
+    }),
+  }
+}
+
 /** The API scene (extra browser fields removed). */
 export function toScene(draft: SceneDraft): Scene {
   const copy = JSON.parse(JSON.stringify(draft)) as SceneDraft
@@ -634,8 +661,8 @@ export function toScene(draft: SceneDraft): Scene {
       lora_strength,
       ...(negative_lora !== undefined && negative_lora !== null ? { negative_lora } : {}),
       ...(negative_strength !== undefined && negative_strength !== null ? { negative_strength } : {}),
-      prompt: joinPrompt(prompt, action), extra_negative, mask: mask ?? null,
-      ...(repaint === false ? { repaint } : {}),
+      prompt: joinPrompt(prompt, action), extra_negative, mask: copy.base ? mask ?? null : null,
+      ...(copy.base && repaint === false ? { repaint } : {}),
     })),
   }
 }
@@ -714,6 +741,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
   const rawCheckpoint = str(sampler.checkpoint, '', 200).trim()
   const arch: SceneArchitecture = rawCheckpoint ? (isAnimaCheckpoint(rawCheckpoint) ? 'anima' : 'sdxl') : 'anima'
   const base = defaultDraft(arch)
+  const imageBase = normalizeBase(raw.base, arch)
   const coupling = obj(raw.coupling), repaint = obj(raw.repaint), seeds = obj(raw.seeds), face = obj(raw.face_detail)
   const hand = obj(raw.hand_detail), lock = obj(raw.structure)
   const low = num(lock.low, base.structure.low, 0.01, 0.99)
@@ -736,8 +764,8 @@ export function normalizeDraft(value: unknown): SceneDraft {
         : {}),
       ...(nullableNum(figure.negative_strength, -4, 4) !== null ? { negative_strength: nullableNum(figure.negative_strength, -4, 4) } : {}),
       prompt: stripAction(str(figure.prompt, ''), str(figure.action, '', 2000)), extra_negative: str(figure.extra_negative, ''),
-      mask: typeof figure.mask === 'string' && figure.mask.length <= 400000 && /^\d+(,\d+)*$/.test(figure.mask) ? figure.mask : null,
-      ...(figure.repaint === false ? { repaint: false } : {}),
+      mask: imageBase && typeof figure.mask === 'string' && figure.mask.length <= 400000 && /^\d+(,\d+)*$/.test(figure.mask) ? figure.mask : null,
+      ...(imageBase && figure.repaint === false ? { repaint: false } : {}),
     }
   }) : base.figures
   const seedValue = nullableNum(seeds.value, 0, Number.MAX_SAFE_INTEGER)
@@ -777,7 +805,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
       regional_lora_scale: num(repaint.regional_lora_scale, 0.5, 0, 1),
       character_lora_scale: num(repaint.character_lora_scale, DEFAULT_CHARACTER_LORA_SCALE, 0, 1),
       upscale_method: pick(repaint.upscale_method, UPSCALE_METHODS, 'lanczos') },
-    base: normalizeBase(raw.base, arch),
+    base: imageBase,
     novelai: normalizeNovelAi(raw.novelai, arch),
     face_detail: { enabled: bool(face.enabled, false), denoise: num(face.denoise, base.face_detail.denoise, 0.05, 1), steps: int(face.steps, 20, 1, 150),
       threshold: num(face.threshold, 0.4, 0.05, 0.95) },
@@ -809,9 +837,17 @@ export function joinPrompt(features: string, action: string): string {
   return [tagText(features) || '1girl', tagText(action)].filter(Boolean).join(', ')
 }
 
+export function figurePromptLimits(figure: Pick<DraftFigure, 'prompt' | 'action'>) {
+  const action = tagText(figure.action)
+  return {
+    prompt: 20_000 - (action ? action.length + 2 : 0),
+    action: clamp(20_000 - joinPrompt(figure.prompt, '').length - 2, 0, 2_000),
+  }
+}
+
 /** Features part of a stored prompt that was composed as `features, action` (older drafts too). */
 export function stripAction(prompt: string, action: string): string {
-  const old = action.trim()
+  const old = tagText(action)
   const at = old ? prompt.lastIndexOf(old) : -1
   if (at < 0) return prompt
   return `${prompt.slice(0, at)}${prompt.slice(at + old.length)}`.replace(/,\s*,/g, ',').replace(/^\s*,|,\s*$/g, '').trim()

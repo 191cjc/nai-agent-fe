@@ -2,11 +2,11 @@ import { makeAutoObservable, runInAction } from 'mobx'
 import type { GenerationView, WorkspaceApi } from './api'
 import {
   ComfyApi, comfyErrorText, retentionPending,
-  TRAINING_ACTIVE, type ComfyConnectProfile, type ComfyKey, type ComfyLora, type ComfyLoraArch, type ComfyLoraKind, type ComfyLoraLabels, type ComfyLoraSliceRecipe, type ComfyPreset, type ComfyTraining, type ComfyProfile, type ComfyProfileDefinition,
+  TRAINING_ACTIVE, type ComfyKey, type ComfyLora, type ComfyLoraArch, type ComfyLoraKind, type ComfyLoraLabels, type ComfyLoraSliceRecipe, type ComfyPreset, type ComfyTraining, type ComfyProfile, type ComfyProfileDefinition,
   type ComfyImage, type ComfyProvisionJob, type ComfyRun, type ComfyTrainingSet, type ComfyRunDetail, type ComfyServer, type ComfyServerInput,
 } from './comfy-api'
 import { ColabStore } from './comfy-colab.ts'
-import { ANIMA_STYLE_LORA, DEFAULT_STYLE_LORA, isAnimaCheckpoint } from './scene-geometry.ts'
+import { ANIMA_STYLE_LORA, isAnimaCheckpoint } from './scene-geometry.ts'
 import { SceneStore, type DraftStorage } from './scene-store'
 import { COLAB_COMMAND, isColabCommand, isColabServer, isSavedCommand, localServerStorage, rememberedServerId, saveServerId, sshCommand, type ServerStorage } from './comfy-server-memory.ts'
 
@@ -43,7 +43,7 @@ export class ComfyStore {
   private selectedServerId = ''
   // One-line connect
   connectCommand = ''
-  private manualProfile: ComfyConnectProfile = 'anima'
+  private manualProfile: 'anima' | 'anima-mirror' = 'anima'
   connectConfirm: { fingerprint: string; server: ComfyServer; colab: boolean } | null = null
   connectServerId = ''
   readonly colab: ColabStore
@@ -85,6 +85,10 @@ export class ComfyStore {
   }
   get activeRuns(): ComfyRun[] { return this.runs.filter(unfinished) }
   get activeTrainings(): ComfyTraining[] { return this.trainings.filter(item => TRAINING_ACTIVE.includes(item.status)) }
+  get initializationProfiles(): ComfyProfile[] {
+    return this.profiles.filter(profile => profile.definition.models.some(model =>
+      ['diffusion_models', 'unet', 'checkpoints'].includes(model.folder) && isAnimaCheckpoint(model.file_name)))
+  }
 
   // Lifecycle ---------------------------------------------------------------------------
   async show(tab?: ComfyTab): Promise<void> {
@@ -186,7 +190,8 @@ export class ComfyStore {
         this.client.keys(), this.client.servers(), this.client.profiles(), this.client.presets(), this.client.loras()])
       if (epoch !== this.epoch) return
       runInAction(() => {
-        this.loras = loras; this.keys = keys; this.servers = servers; this.profiles = profiles; this.presets = presets
+        this.loras = loras; this.keys = keys; this.servers = servers; this.profiles = profiles
+        this.presets = presets.filter(preset => preset.key === 'anima-colab' || preset.key === 'anima-mirror')
         if (!this.activeServer) this.selectedServerId = rememberedServerId(servers, this.storage)
         this.restoreConnect()
       })
@@ -235,8 +240,10 @@ export class ComfyStore {
   // One-line connect -----------------------------------------------------------------
   setConnectCommand(value: string): void { this.connectCommand = value; this.connectConfirm = null }
   get colabCommand(): boolean { return isColabCommand(this.connectCommand) }
-  get connectProfile(): ComfyConnectProfile { return this.colabCommand ? 'anima' : this.manualProfile }
-  setConnectProfile(value: ComfyConnectProfile): void { if (!this.colabCommand) this.manualProfile = value }
+  get connectProfile() { return this.colabCommand ? 'anima' : this.manualProfile }
+  setConnectProfile(value: string): void {
+    if (!this.colabCommand && (value === 'anima' || value === 'anima-mirror')) this.manualProfile = value
+  }
   dismissConnectConfirm(): void { this.connectConfirm = null }
 
   get colabConnectionHint(): string {
@@ -269,17 +276,14 @@ export class ComfyStore {
     const fingerprint = confirmation?.fingerprint ?? null
     const profile = colab ? 'anima' : this.connectProfile
     const draft = this.scene.draft
-    const draftAnima = isAnimaCheckpoint(draft.sampler.checkpoint)
-    const styleLora = profile === 'sdxl'
-      ? (draftAnima ? DEFAULT_STYLE_LORA : draft.style.lora)
-      : (draftAnima ? draft.style.lora : ANIMA_STYLE_LORA)
-    const negativeLora = profile !== 'sdxl' && draftAnima ? (draft.style.negative_lora ?? null) : null
-    const extraLoras = profile === 'sdxl' ? [] : Array.from(new Set(
+    const styleLora = this.scene.isAnima ? draft.style.lora : ANIMA_STYLE_LORA
+    const negativeLora = this.scene.isAnima ? (draft.style.negative_lora ?? null) : null
+    const extraLoras = this.scene.isAnima ? Array.from(new Set(
       draft.figures.flatMap(figure => [
         ...(figure.lora_name ? [figure.lora_name] : []),
         ...(figure.negative_lora ? [figure.negative_lora] : []),
       ]),
-    ))
+    )) : []
     const result = await this.guarded(() => this.client.connect(command, fingerprint, {
       profile, style_lora: styleLora, negative_lora: negativeLora, extra_loras: extraLoras,
     }), '', colab ? 'Colab 连接失败，请核对 SSH 密钥和会话状态。' : undefined)
@@ -310,6 +314,7 @@ export class ComfyStore {
   }
 
   async provision(id: string, mode: 'full' | 'start', profileId: string | null): Promise<void> {
+    if (mode === 'full' && !this.initializationProfiles.some(profile => profile.id === profileId)) return
     const server = this.servers.find(item => item.id === id)
     const colab = server && isColabServer(server)
     if (colab && !this.canConnectColab) return

@@ -1,8 +1,9 @@
 /// <reference types="node" />
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import type { GenerationView } from './api'
 import type { ComfyCharacterPreset, ComfyPosePreset, ComfyPosePresetInput, ComfyRunDetail, ComfySceneDraft, ComfySceneDraftSave } from './comfy-api'
-import { JOINTS, defaultNovelAi, standingJoints, toScene, type Scene } from './scene-geometry.ts'
+import { ANIMA_STYLE_LORA, JOINTS, defaultDraft, defaultNovelAi, standingJoints, toScene, type Scene } from './scene-geometry.ts'
 import { DRAFT_KEY, SceneStore, type SceneClient } from './scene-store.ts'
 
 const character = (id: string, name: string, lora: string | null, positive: string, animaLora: string | null = null): ComfyCharacterPreset => ({
@@ -393,7 +394,7 @@ test('assigning a character fills untouched prompts and asks before overwriting 
   assert.equal(store.draft.figures[0].prompt, '1girl')
 })
 
-test('more than two character LoRAs is a warning, not a block (SDXL); Anima checks dual LoRAs & base requirement', async () => {
+test('legacy drafts are read-only until converted; Anima checks dual LoRAs and base requirement', async () => {
   const { store, calls } = makeStore()
   await store.loadPresets()
   store.setArchitecture('sdxl')
@@ -402,9 +403,10 @@ test('more than two character LoRAs is a warning, not a block (SDXL); Anima chec
   ;['c1', 'c2', 'c3', 'c4'].forEach((preset, index) => store.assignCharacter(ids[index], preset, true))
   assert.equal(store.characterLoraCount, 3)
   assert.equal(store.warnings.length, 1)
-  assert.equal(store.problems.length, 0)
+  assert.match(store.problems[0], /转为 Anima/)
+  await store.checkWorkflow('server-1')
   await store.run('server-1')
-  assert.ok(calls.some(call => call.method === 'createSceneRun'))
+  assert.ok(!calls.some(call => ['compileScene', 'createSceneRun', 'posePresets'].includes(call.method)))
 
   // Switch back to Anima: counts anima_lora_name (c1 & c2 = 2), warns on c3 (SDXL only), blocks multi-figure without base.
   store.setArchitecture('anima')
@@ -434,7 +436,7 @@ test('loading a pose preset keeps characters by index and is undoable', async ()
   assert.equal(store.draft.figures.length, 1)
 })
 
-test('pose presets save the current skeleton; rename keeps the stored skeleton', async () => {
+test('legacy pose API still works without fetching poses during normal entry', async () => {
   const { store, calls } = makeStore()
   await store.loadPresets()
   store.update(draft => { draft.figures[0].action = 'waving' })
@@ -451,7 +453,17 @@ test('pose presets save the current skeleton; rename keeps the stored skeleton',
   const overwrite = calls.filter(call => call.method === 'updatePosePreset')[1].args[1] as ComfyPosePresetInput
   assert.equal(overwrite.name, 'renamed'); assert.equal(overwrite.figures.length, 2)
   await store.deletePose('own')
-  assert.deepEqual(store.poses.map(pose => pose.id), ['p1'])
+  assert.ok(!calls.some(call => call.method === 'posePresets'))
+  assert.deepEqual(store.poses.map(pose => pose.id), [])
+})
+
+test('cleaning action tags preserves legacy and Anima weight settings', async () => {
+  const preset = { ...CHARACTERS[0], positive: 'white hair, standing', anima_negative_lora: 'strip.safetensors', anima_negative_strength: -0.75 }
+  const { client } = fakeClient({ characterPresets: async () => [preset] })
+  const { store } = makeStore({ client })
+  await store.loadPresets()
+  assert.equal(await store.cleanCharacterActions(), 1)
+  assert.deepEqual(clone(store.characters[0]), { ...preset, positive: 'white hair', updated_at: 2, created_at: 1 })
 })
 
 test('deleting a character preset unassigns its figures', async () => {
@@ -477,20 +489,124 @@ test('run posts the API scene with a fresh id and name, and reports the run', as
   assert.equal(runs.length, 1)
 })
 
-test('run is blocked by Anima multi-figure without base or missing regions; server errors are shown', async () => {
+test('run is blocked by Anima multi-figure without base; server errors are shown', async () => {
   const failing = fakeClient({ createSceneRun: () => Promise.reject(new Error('boom')) })
   const { store } = makeStore({ client: failing.client })
   store.addFigure()
   assert.equal(await store.run('server-1'), undefined)
   assert.match(store.error, /底图/)
-  store.setArchitecture('sdxl')
   const id = store.draft.figures[1].id
-  for (let joint = 0; joint < JOINTS; joint += 1) store.toggleJoint(id, joint)
-  assert.equal(await store.run('server-1'), undefined)
-  assert.match(store.error, /区域框/)
   store.removeFigure(id)
   assert.equal(await store.run('server-1'), undefined)
   assert.equal(store.error, 'ERR:boom')
+})
+
+test('legacy gallery previews never replace the saved draft; conversion drops incompatible LoRAs and undoes cleanly', async () => {
+  const server = new DraftServer()
+  const { store } = makeStore({ server })
+  await store.loadDraft()
+  const initial = store.payload
+  const draft = defaultDraft('sdxl')
+  draft.style.lora = 'old-style.safetensors'
+  draft.figures[0].lora_name = 'old-character.safetensors'
+  draft.figures[0].lora_strength = 0.2
+  draft.figures[0].prompt = 'blue hair'
+  const legacy = toScene(draft)
+  store.openScene(legacy)
+  await store.save()
+  assert.equal(server.saves.length, 0)
+  assert.equal(store.payload, initial)
+  assert.ok(store.legacyScene)
+  store.dismissLegacyPreview()
+  assert.equal(store.legacyScene, null)
+  store.refineImage(legacy, { id: 'test', width: 832, height: 1216 }, null)
+  store.setArchitecture('anima')
+  assert.equal(store.scene.base?.comfy_image_id, 'test')
+  assert.equal(store.scene.style.lora, ANIMA_STYLE_LORA)
+  assert.equal(store.scene.figures[0].lora_name, undefined)
+  assert.equal(store.scene.figures[0].lora_strength, null)
+  assert.equal(store.scene.figures[0].prompt, 'blue hair')
+  store.undo()
+  assert.equal(store.payload, initial)
+  server.draft = { scene: legacy, actions: [''], revision: 3, updated_at: 12 }
+  await store.loadDraft()
+  await store.save()
+  assert.equal(store.isAnima, false)
+  assert.equal(server.saves.length, 0)
+  store.setArchitecture('anima')
+  store.undo()
+  assert.equal(store.scene.style.lora, 'old-style.safetensors')
+  assert.equal(store.scene.figures[0].lora_name, 'old-character.safetensors')
+  store.dispose()
+})
+
+test('multi-person auto positions follow pointer offsets, clamp to provider centers, and survive save and undo', async () => {
+  const server = new DraftServer()
+  const { store } = makeStore({ server })
+  await store.loadDraft()
+  store.update(draft => { draft.novelai = defaultNovelAi() })
+  assert.equal(store.positionsMode, false)
+  store.addFigure()
+  assert.equal(store.positionsMode, true)
+  const centers = (scene: SceneStore) => scene.draft.figures.map(figure => {
+    const region = scene.positionRegion(figure)
+    return [region.x + region.w / 2, region.y + region.h / 2]
+  })
+  const initial = [[0.25, 0.5], [0.75, 0.5]]
+  assert.deepEqual(centers(store), initial)
+  const first = store.draft.figures[0].id
+  store.beginGesture(first)
+  store.dragPosition(first, 0.1, -0.2)
+  store.dragPosition(first, 1, -1)
+  assert.ok(store.endGesture())
+  const moved = [[0.9, 0.1], [0.75, 0.5]]
+  assert.deepEqual(centers(store), moved)
+  store.undo()
+  assert.deepEqual(centers(store), initial)
+  store.beginGesture(first)
+  assert.equal(store.endGesture(), false)
+  assert.equal(store.canRedo, true)
+  store.redo()
+  store.setCanvas(832, 1216)
+  assert.deepEqual(centers(store), moved)
+  await store.save()
+  const restored = makeStore({ server }).store
+  await restored.loadDraft()
+  assert.deepEqual(centers(restored), moved)
+  restored.resetPositions()
+  assert.deepEqual(centers(restored), initial)
+  restored.undo()
+  assert.deepEqual(centers(restored), moved)
+  restored.duplicateFigure(restored.draft.figures[0].id)
+  assert.equal(new Set(centers(restored).map(center => center[0])).size, 3)
+  assert.deepEqual(centers(restored)[0], moved[0])
+  store.dispose(); restored.dispose()
+})
+
+test('implicit auto positions and base repaint strips match backend fallbacks without modifying saved regions', () => {
+  const { store } = makeStore()
+  store.addFigure()
+  store.update(draft => {
+    draft.novelai = defaultNovelAi()
+    draft.figures.forEach(figure => { figure.region = null; figure.joints.fill(null) })
+    draft.figures[0].joints[1] = [0.4, 0.4]
+  })
+  const before = store.payload
+  const [first, second] = store.draft.figures
+  assert.equal(store.positionRegion(first).x + 0.09, 0.4)
+  assert.equal(store.positionRegion(second).x + 0.09, 0.75)
+  assert.deepEqual(store.problems, [])
+  assert.equal(store.payload, before)
+  store.useUploadedBase(upload)
+  const baseFigure = store.draft.figures[0]
+  store.setRegionManual(baseFigure.id, false)
+  assert.deepEqual(store.baseRegion(baseFigure), { x: 0, y: 0, w: 0.5, h: 1 })
+  store.beginGesture(baseFigure.id)
+  store.dragRegion(baseFigure.id, 'se', -0.1, -0.25)
+  store.endGesture()
+  assert.deepEqual(clone(store.draft.figures[0].region), { x: 0, y: 0, w: 0.4, h: 0.75 })
+  store.undo()
+  assert.equal(store.draft.figures[0].region, null)
 })
 
 test('check workflow keeps compile warnings; opening a frozen scene is undoable', async () => {
@@ -542,8 +658,152 @@ test('brush strokes paint the selected figure and take the cells from others', a
   assert.equal(store.draft.figures[0].mask, null)
 })
 
+const upload = { id: '00000000-0000-4000-8000-0000000000bb', width: 1256, height: 840, source_width: 3000, source_height: 2000, byte_size: 9, created_at: 1 }
+const repaintJob: GenerationView = {
+  id: '00000000-0000-4000-8000-0000000000aa', status: 'succeeded', created_at: 0, updated_at: 1, effective_seed: 1,
+  error_code: null, image_count: 1, image_urls: [], result_expires_at: null, provider_request: null,
+  parameters: { positive_prompt: '1.1::sky::', style_prompt: '', negative_prompt: '', character_prompts: [],
+    model: 'nai-diffusion-5-full', width: 1216, height: 832, steps: 28, cfg_scale: 5, sampler: 'k_euler', seed: 1, sample_count: 1, quality: true },
+}
+
+test('repaint imports wait for explicit conversion before replacing a legacy draft', async () => {
+  const server = new DraftServer()
+  server.draft = { scene: toScene(defaultDraft('sdxl')), actions: [], revision: 1, updated_at: 1 }
+  const { store } = makeStore({ server })
+  await store.useBase(repaintJob, 0)
+  await store.loadDraft()
+  await store.save()
+  assert.equal(store.draft.base, null)
+  assert.equal(store.legacyPreview?.base?.generation_id, repaintJob.id)
+  assert.equal(server.saves.length, 0)
+  store.setArchitecture('anima')
+  assert.equal(store.scene.base?.generation_id, repaintJob.id)
+  assert.equal(store.scene.base_prompt, '(sky:1.1)')
+  store.undo()
+  assert.equal(store.isAnima, false)
+  store.useUploadedBase(upload)
+  assert.equal(store.legacyPreview?.base?.upload_id, upload.id)
+  store.dismissLegacyPreview()
+  await store.save()
+  assert.equal(server.saves.length, 0)
+  store.dispose()
+})
+
+test('session reset discards pending repaint imports and recent uploads', async () => {
+  const { client } = fakeClient({ baseUploads: async () => [upload] })
+  const { store } = makeStore({ client })
+  await store.loadBaseUploads()
+  assert.equal(store.baseUploads.length, 1)
+  await store.useBase(repaintJob, 0)
+  store.reset()
+  assert.equal(store.baseUploads.length, 0)
+  await store.loadDraft()
+  assert.equal(store.draft.base, null)
+  const loading = store.useBase(repaintJob, 0)
+  store.reset()
+  await loading
+  await store.loadDraft()
+  assert.equal(store.draft.base, null)
+  store.dispose()
+})
+
+test('removing a painted base clears repaint state before a direct run and is undoable', async () => {
+  const { store, calls } = makeStore()
+  store.useUploadedBase(upload)
+  store.setBrush('paint')
+  store.paintStroke(store.selectedId!, [0.2, 0.4], [0.5, 0.4], false)
+  store.updateFigure(store.selectedId!, figure => { figure.repaint = false })
+  const painted = store.scene
+  assert.ok(painted.figures[0].mask)
+  store.clearBase()
+  assert.equal(store.draft.figures[0].mask, null)
+  assert.equal(store.draft.figures[0].repaint, undefined)
+  assert.equal(store.brushMode, 'off')
+  assert.equal(store.notice, '')
+  store.undo()
+  assert.deepEqual(store.scene, painted)
+  store.redo()
+  assert.ok(store.useDirectMode(() => assert.fail('one figure needs no confirmation')))
+  await store.run('server-1')
+  const { scene } = calls.find(call => call.method === 'createSceneRun')!.args[0] as { scene: Scene }
+  assert.equal(scene.base, null)
+  assert.equal(scene.novelai, null)
+  assert.equal(scene.figures[0].mask, null)
+  assert.equal(scene.figures[0].repaint, undefined)
+})
+
+test('older no-base drafts lose stale brush data before submit, even without a mode click', async () => {
+  const server = new DraftServer()
+  const { store, calls } = makeStore({ server })
+  const stale = store.scene
+  stale.figures[0].mask = '1,2,15805'
+  stale.figures[0].repaint = false
+  server.draft = { scene: stale, actions: [], revision: 3, updated_at: 9 }
+  await store.loadDraft()
+  assert.equal(store.draft.figures[0].mask, null)
+  assert.equal(store.draft.figures[0].repaint, undefined)
+  await store.run('server-1')
+  const { scene } = calls.find(call => call.method === 'createSceneRun')!.args[0] as { scene: Scene }
+  assert.equal(scene.figures[0].mask, null)
+  assert.equal(scene.figures[0].repaint, undefined)
+})
+
+test('Anima direct mode confirms keeping the selected figure and exits NovelAI in one undo step', async () => {
+  const { store, calls } = makeStore()
+  store.addFigure()
+  store.useUploadedBase(upload)
+  const chosen = store.draft.figures[1].id
+  store.select(chosen)
+  store.updateFigure(chosen, figure => {
+    figure.character_preset = 'c2'; figure.prompt = 'blue hair'; figure.action = 'waving'; figure.extra_negative = 'hat'
+    figure.lora_name = 'custom.safetensors'; figure.lora_strength = 0.8
+    figure.negative_lora = 'custom_negative.safetensors'; figure.negative_strength = -0.5
+  })
+  store.clearBase()
+  assert.equal(store.draft.figures.length, 2)
+  await store.run('server-1')
+  assert.match(store.error, /底图/)
+  store.update(draft => { draft.novelai = defaultNovelAi() })
+  const before = clone(store.draft)
+  const history = store.past.length
+  assert.equal(store.useDirectMode(index => { assert.equal(index, 1); return false }), false)
+  assert.deepEqual(clone(store.draft), before)
+  assert.equal(store.past.length, history)
+  assert.ok(store.useDirectMode(index => { assert.equal(index, 1); return true }))
+  assert.equal(store.error, '')
+  assert.equal(store.selectedId, chosen)
+  assert.deepEqual(clone(store.draft.figures), [before.figures[1]])
+  store.undo()
+  assert.deepEqual(clone(store.draft), before)
+  store.redo()
+  await store.run('server-1')
+  const { scene } = calls.find(call => call.method === 'createSceneRun')!.args[0] as { scene: Scene }
+  assert.equal(scene.base, null)
+  assert.equal(scene.novelai, null)
+  assert.equal(scene.figures.length, 1)
+  assert.equal(scene.figures[0].prompt, 'blue hair, waving')
+  assert.equal(scene.figures[0].lora_name, 'custom.safetensors')
+  assert.equal(scene.figures[0].negative_strength, -0.5)
+})
+
+test('direct mode falls back to the first Anima figure but keeps the full SDXL skeleton', () => {
+  const { store } = makeStore()
+  store.addFigure()
+  store.select(null)
+  const first = store.draft.figures[0].id
+  assert.ok(store.useDirectMode(index => { assert.equal(index, 0); return true }))
+  assert.equal(store.selectedId, first)
+  assert.equal(store.draft.figures.length, 1)
+  store.undo()
+  store.setArchitecture('sdxl')
+  store.update(draft => { draft.novelai = defaultNovelAi('sdxl') })
+  const figures = clone(store.draft.figures)
+  assert.ok(store.useDirectMode(() => assert.fail('SDXL supports multiple figures')))
+  assert.equal(store.draft.novelai, null)
+  assert.deepEqual(clone(store.draft.figures), figures)
+})
+
 test('an uploaded picture becomes the base: stored size, figures kept, list and delete', async () => {
-  const upload = { id: '00000000-0000-4000-8000-0000000000bb', width: 1256, height: 840, source_width: 3000, source_height: 2000, byte_size: 9, created_at: 1 }
   const old = { ...upload, id: '00000000-0000-4000-8000-0000000000cc', width: 1024, height: 1024, source_width: 1024, source_height: 1024 }
   const fake = fakeClient({
     uploadBase: () => Promise.resolve(upload),
@@ -552,7 +812,9 @@ test('an uploaded picture becomes the base: stored size, figures kept, list and 
   })
   const { store } = makeStore({ client: fake.client })
   store.addFigure()
-  store.updateFigure(store.draft.figures[0].id, figure => { figure.prompt = 'white hair' })
+  store.updateFigure(store.draft.figures[0].id, figure => {
+    figure.prompt = 'white hair'; figure.lora_name = 'custom.safetensors'; figure.negative_lora = ''; figure.negative_strength = 0
+  })
   store.update(draft => { draft.novelai = { ...defaultNovelAi() } })
   await store.loadBaseUploads()
   assert.deepEqual(store.baseUploads.map(item => item.id), [old.id])
@@ -565,6 +827,9 @@ test('an uploaded picture becomes the base: stored size, figures kept, list and 
   assert.deepEqual([store.draft.canvas.w, store.draft.canvas.h], [1256, 840])
   assert.equal(store.draft.figures.length, 2)
   assert.equal(store.draft.figures[0].prompt, 'white hair')
+  assert.equal(store.scene.figures[0].lora_name, 'custom.safetensors')
+  assert.equal(store.scene.figures[0].negative_lora, '')
+  assert.equal(store.scene.figures[0].negative_strength, 0)
   assert.deepEqual(store.draft.figures.map(figure => figure.region?.x), [0, 0.5])
   assert.match(store.notice, /3000×2000/)
   store.undo()
@@ -572,9 +837,61 @@ test('an uploaded picture becomes the base: stored size, figures kept, list and 
   store.redo()
   await store.deleteBaseUpload(upload.id)
   assert.deepEqual(store.baseUploads.map(item => item.id), [old.id])
+  assert.equal(store.draft.base, null)
+  assert.equal(store.draft.figures.length, 2)
   assert.match(store.notice, /已删除/)
 })
 
+test('deletion completing after a base switch keeps the replacement and undo cannot revive the deleted upload', async () => {
+  const fake = fakeClient({ deleteBaseUpload: () => Promise.resolve() })
+  const { store } = makeStore({ client: fake.client })
+  store.useUploadedBase(upload)
+  const deletion = store.deleteBaseUpload(upload.id)
+  const replacement = { ...upload, id: '00000000-0000-4000-8000-0000000000cc' }
+  store.useUploadedBase(replacement)
+  const notice = store.notice
+  await deletion
+  assert.equal(store.draft.base?.upload_id, replacement.id)
+  assert.equal(store.notice, notice)
+  store.undo()
+  assert.equal(store.draft.base, null)
+  store.redo()
+  assert.equal(store.scene.base?.upload_id, replacement.id)
+})
+
+test('late deletion failures cannot affect the next session', async () => {
+  const fake = fakeClient({ deleteBaseUpload: () => Promise.reject(new Error('offline')) })
+  const { store } = makeStore({ client: fake.client })
+  const deletion = store.deleteBaseUpload(upload.id)
+  store.reset()
+  store.useUploadedBase(upload)
+  await deletion
+  assert.equal(store.error, '')
+  assert.equal(store.draft.base?.upload_id, upload.id)
+})
+
+test('accepting a conflicting draft keeps its edits but persists removal of a deleted upload', async () => {
+  const server = new DraftServer()
+  const fake = fakeClient({ sceneDraft: server.sceneDraft, saveSceneDraft: server.saveSceneDraft, deleteBaseUpload: () => Promise.resolve() })
+  const { store } = makeStore({ client: fake.client })
+  await store.loadDraft()
+  store.useUploadedBase(upload)
+  store.paintStroke(store.selectedId!, [0.2, 0.4], [0.5, 0.4], false)
+  await store.save()
+  server.external(scene => { scene.count = 2 })
+  store.clearBase()
+  await store.deleteBaseUpload(upload.id)
+  await store.save()
+  assert.equal(store.syncStatus, 'conflict')
+  store.useServerDraft()
+  await store.save()
+  store.reset()
+  await store.loadDraft()
+  assert.equal(store.draft.count, 2)
+  assert.equal(store.draft.base, null)
+  assert.equal(store.draft.figures[0].mask, null)
+  store.dispose()
+})
 
 test('refining a gallery image is undoable and inpaint boxes every figure', () => {
   const { store } = makeStore()

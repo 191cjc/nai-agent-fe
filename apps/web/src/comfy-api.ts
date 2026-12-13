@@ -167,6 +167,8 @@ export interface StylePreset extends StylePresetInput { id: string; created_at: 
 export class ComfyApi {
   constructor(private readonly api: WorkspaceApi) {}
 
+  search(query: string, signal?: AbortSignal) { return this.api.search(query, signal) }
+
   keys() { return this.api.comfy<{ items: ComfyKey[] }>('/api/comfy/keys').then(page => page.items) }
   servers() { return this.api.comfy<{ items: ComfyServer[] }>('/api/comfy/servers').then(page => page.items) }
   createServer(input: ComfyServerInput) { return this.api.comfy<ComfyServer>('/api/comfy/servers', json(input)) }

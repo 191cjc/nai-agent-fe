@@ -5,8 +5,8 @@ import type {
 } from './comfy-api'
 import {
   MAX_FIGURES, applyPosePreset, dragJointPose, isAnimaCheckpoint, splitActionTags, switchArchitecture, type JointDragMode, type SceneArchitecture, autoRegion, defaultDraft, featurePrompt, dragRegion, freeSlot, mirrorFigure, newFigure,
-  normalizeDraft, refitFigure, restoreJoint, rotateFigure, scaleFigure, stripRegions, toScene, translateFigure, withBase, withComfyBase,
-  type DraftFigure, type Point, type Scene, type SceneDraft,
+  normalizeDraft, refitFigure, restoreJoint, rotateFigure, scaleFigure, stripRegions, toScene, translateFigure, withBase, withComfyBase, withoutBase,
+  evenlySpacedPosition, figureRegion, positionBox, type DraftFigure, type Point, type Region, type Scene, type SceneDraft,
 } from './scene-geometry.ts'
 import { repaintSource, type RepaintSource } from './repaint-base.ts'
 import { decodeMask, encodeMask, maskGrid, strokeCells } from './mask-paint.ts'
@@ -48,12 +48,13 @@ function draftFromServer(view: ComfySceneDraft): SceneDraft {
 }
 
 /**
- * The scene builder draft: skeleton editing with undo/redo, figure assignments, settings,
- * character/pose presets and run submission. The draft lives on the server (one per owner),
+ * The scene builder draft: layout, repaint, figure assignments, settings and run
+ * submission. The draft lives on the server (one per owner),
  * saved about a second after edits and when the page is hidden, with revision checks.
  */
 export class SceneStore {
   draft: SceneDraft
+  legacyPreview: SceneDraft | null = null
   selectedId: string | null = null
   selectedJoint: number | null = null
   /** Dragging a joint also moves its children (face with the nose, hand with the elbow...). */
@@ -77,6 +78,7 @@ export class SceneStore {
   serverCheck: ComfyRequirementResult | null = null
   /** Recently uploaded repaint bases (newest first); loaded on demand. */
   baseUploads: ComfyBaseUpload[] = []
+  private deletedUploads = new Set<string>()
   past: string[] = []
   future: string[] = []
   // Server draft sync
@@ -92,7 +94,7 @@ export class SceneStore {
   private readonly options: SceneStoreOptions
   private lastKey = ''
   private lastAt = 0
-  private gesture: { id: string; base: DraftFigure } | null = null
+  private gesture: { id: string; base: DraftFigure; before: string } | null = null
   private persistence: (() => void) | null = null
   private epoch = 0
   private saveAgain = false
@@ -105,7 +107,8 @@ export class SceneStore {
     makeAutoObservable<SceneStore, 'options' | 'lastKey' | 'lastAt' | 'gesture' | 'persistence' | 'epoch' | 'saveAgain' | 'autoTimer' | 'announced'>(this,
       { options: false, lastKey: false, lastAt: false, gesture: false, persistence: false, epoch: false, saveAgain: false,
         autoTimer: false, announced: false,
-        character: false, characterLora: false, figureLora: false, figureNegativeLora: false, isPromptAuto: false, poseInput: false },
+        character: false, characterLora: false, figureLora: false, figureNegativeLora: false, isPromptAuto: false, poseInput: false,
+        positionRegion: false, baseRegion: false },
       { autoBind: true })
     const stop = reaction(() => this.payload, () => { void this.save() }, { delay: SAVE_DELAY_MS })
     // A reload or tab switch right after an edit must not lose it: save when the page is hidden.
@@ -156,6 +159,25 @@ export class SceneStore {
   get canRedo(): boolean { return this.future.length > 0 }
 
   get isAnima(): boolean { return isAnimaCheckpoint(this.draft.sampler.checkpoint) }
+  get positionsMode(): boolean { return this.isAnima && !this.draft.base && !!this.draft.novelai && this.draft.figures.length > 1 }
+  get legacyScene(): SceneDraft | null { return this.legacyPreview ?? (this.isAnima ? null : this.draft) }
+
+  baseRegion(figure: DraftFigure): Region {
+    if (figure.region) return figure.region
+    const figures = this.draft.figures
+    const index = figures.findIndex(item => item.id === figure.id)
+    return { x: index / figures.length, y: 0, w: 1 / figures.length, h: 1 }
+  }
+
+  positionRegion(figure: DraftFigure): Region {
+    const region = figureRegion(figure) ?? this.baseRegion(figure)
+    return positionBox(region.x + region.w / 2, region.y + region.h / 2, this.draft.figures.length)
+  }
+
+  resetPositions(): void {
+    if (!this.positionsMode) return
+    this.update(({ figures }) => figures.forEach((figure, index) => { figure.region = evenlySpacedPosition(index, figures.length) }))
+  }
 
   character(id: string | null): ComfyCharacterPreset | undefined {
     return id ? this.characters.find(item => item.id === id) : undefined
@@ -222,12 +244,13 @@ export class SceneStore {
 
   /** Client-side problems shown before a run (the server validates again). */
   get problems(): string[] {
+    if (this.legacyScene) return ['旧版场景需先转为 Anima。']
     const problems: string[] = []
-    if (this.isAnima && this.draft.figures.length > 1 && !this.draft.base && !this.draft.novelai) {
+    if (this.draft.figures.length > 1 && !this.draft.base && !this.draft.novelai) {
       problems.push('Anima 多人场景需要先上传底图或开启「NovelAI 自动底图」（无底图模式仅支持单人直出）。')
     }
-    if (this.draft.figures.length > 1 && this.draft.figures.some(figure => !figure.region && !autoRegion(figure.joints))) {
-      problems.push('多人场景中每个人物都需要区域框或至少一个可见关节。')
+    if (!this.draft.base && this.draft.novelai && (this.draft.figures.length < 1 || this.draft.figures.length > 6)) {
+      problems.push('NovelAI 自动底图需要 1 至 6 个人物。')
     }
     if (this.draft.figures.some(figure => figure.character_preset && this.characters.length && !this.character(figure.character_preset))) {
       problems.push('有人物使用的角色预设已不存在，请重新选择。')
@@ -252,10 +275,12 @@ export class SceneStore {
     return warnings
   }
 
-  /** Switch the draft between Anima v1.0 and legacy NoobAI-XL (undoable). */
+  dismissLegacyPreview(): void { this.legacyPreview = null }
+
   setArchitecture(arch: SceneArchitecture): void {
-    const next = switchArchitecture(this.draft, arch)
+    const next = switchArchitecture(this.legacyPreview ?? this.draft, arch)
     if (next === this.draft) return
+    this.legacyPreview = null
     this.checkpoint()
     this.replace(next)
   }
@@ -303,7 +328,7 @@ export class SceneStore {
     this.replace(draft)
     this.selectedId = draft.figures[0]?.id ?? null
     this.revision = view.revision
-    this.savedPayload = this.payload
+    this.savedPayload = draftPayload(draft)
   }
 
   /**
@@ -397,6 +422,7 @@ export class SceneStore {
     if (!view) return
     this.conflict = null
     this.adopt(view, true)
+    if (this.payload !== this.savedPayload) void this.save()
   }
 
   /** Conflict choice: keep the local draft and overwrite the server copy. */
@@ -417,12 +443,17 @@ export class SceneStore {
     const coalesce = key !== '' && key === this.lastKey && now - this.lastAt < COALESCE_MS
     this.lastKey = key; this.lastAt = now
     if (coalesce) return
-    this.past.push(JSON.stringify(this.draft))
+    this.recordHistory(JSON.stringify(this.draft))
+  }
+
+  private recordHistory(snapshot: string): void {
+    this.past.push(snapshot)
     if (this.past.length > HISTORY_LIMIT) this.past.splice(0, this.past.length - HISTORY_LIMIT)
     this.future = []
   }
 
   undo(): void {
+    if (this.legacyPreview) { this.dismissLegacyPreview(); return }
     const previous = this.past.pop()
     if (previous === undefined) return
     this.future.push(JSON.stringify(this.draft))
@@ -430,6 +461,7 @@ export class SceneStore {
   }
 
   redo(): void {
+    if (this.legacyPreview) return
     const next = this.future.pop()
     if (next === undefined) return
     this.past.push(JSON.stringify(this.draft))
@@ -437,7 +469,11 @@ export class SceneStore {
   }
 
   private replace(draft: SceneDraft): void {
+    if (draft.base?.upload_id && this.deletedUploads.has(draft.base.upload_id)) draft = withoutBase(draft)
+    if (this.draft.base !== draft.base) this.setZoom(1, 0, 0)
     this.draft = draft
+    if (!draft.base) this.brushMode = 'off'
+    this.clearMessages()
     this.lastKey = ''; this.gesture = null; this.compiled = null; this.serverCheck = null
     if (!draft.figures.some(figure => figure.id === this.selectedId)) this.selectedId = draft.figures[0]?.id ?? null
     this.selectedJoint = null
@@ -470,7 +506,11 @@ export class SceneStore {
     if (from.w === w && from.h === h) return
     this.update(draft => {
       draft.canvas.w = w; draft.canvas.h = h
-      draft.figures = draft.figures.map(figure => refitFigure(figure, from, { w, h }))
+      draft.figures = draft.figures.map(figure => {
+        if (this.positionsMode) return { ...figure, region: this.positionRegion(figure) }
+        const next = refitFigure(figure, from, { w, h })
+        return this.isAnima ? { ...next, region: figure.region } : next
+      })
     })
   }
 
@@ -480,7 +520,27 @@ export class SceneStore {
   addFigure(): void {
     if (this.draft.figures.length >= MAX_FIGURES) return
     const figure = newFigure(this.aspect, freeSlot(this.draft.figures))
-    this.update(draft => { draft.figures.push(figure) })
+    this.insertFigure(figure, this.draft.figures.length)
+  }
+
+  private insertFigure(figure: DraftFigure, index: number): void {
+    this.update(({ figures, base }) => {
+      if (this.isAnima && !base && figures.length) {
+        const centers = figures.map(item => this.positionRegion(item)).map(region => region.x + region.w / 2)
+        const uniform = centers.every((center, slot) => Math.abs(center - (slot + 0.5) / figures.length) < 0.001
+          && Math.abs(this.positionRegion(figures[slot]).y - 0.4) < 0.001)
+        const count = figures.length + 1
+        if (uniform || (figures.length === 1 && !figures[0].region)) {
+          figures.splice(index, 0, figure)
+          figures.forEach((item, slot) => { item.region = evenlySpacedPosition(slot, count) })
+          return
+        }
+        const candidates = Array.from({ length: count }, (_, slot) => evenlySpacedPosition(slot, count))
+        const distance = (box: Region) => Math.min(...centers.map(center => Math.abs(center - (box.x + box.w / 2))))
+        figure.region = candidates.reduce((best, box) => distance(box) > distance(best) ? box : best)
+      }
+      figures.splice(index, 0, figure)
+    })
     this.selectedId = figure.id
   }
 
@@ -495,8 +555,7 @@ export class SceneStore {
     const source = this.draft.figures.find(figure => figure.id === id)
     if (!source || this.draft.figures.length >= MAX_FIGURES) return
     const copy = { ...translateFigure(JSON.parse(JSON.stringify(source)) as DraftFigure, 0.08, 0), id: this.newKey() }
-    this.update(draft => { draft.figures.splice(this.draft.figures.indexOf(source) + 1, 0, copy) })
-    this.selectedId = copy.id
+    this.insertFigure(copy, this.draft.figures.indexOf(source) + 1)
   }
 
   private newKey(): string { return this.options.newId?.() ?? globalThis.crypto.randomUUID() }
@@ -505,20 +564,16 @@ export class SceneStore {
   beginGesture(id: string): void {
     const figure = this.draft.figures.find(item => item.id === id)
     if (!figure) return
-    this.checkpoint()
     this.lastKey = ''
-    this.gesture = { id, base: JSON.parse(JSON.stringify(figure)) as DraftFigure }
+    this.gesture = { id, base: JSON.parse(JSON.stringify(figure)) as DraftFigure, before: JSON.stringify(this.draft) }
     this.selectedId = id
   }
 
-  /** Finish a drag; a click that changed nothing leaves no undo step. */
-  /** Ends a drag; true when it changed something (its undo checkpoint was kept). */
   endGesture(): boolean {
     const gesture = this.gesture
     this.gesture = null
-    if (!gesture) return false
-    const figure = this.draft.figures.find(item => item.id === gesture.id)
-    if (figure && JSON.stringify(figure) === JSON.stringify(gesture.base)) { this.past.pop(); return false }
+    if (!gesture || JSON.stringify(this.draft) === gesture.before) return false
+    this.recordHistory(gesture.before)
     return true
   }
 
@@ -541,8 +596,18 @@ export class SceneStore {
   }
 
   dragRegion(id: string, handle: RegionHandle, dx: number, dy: number): void {
-    if (this.gesture?.id !== id || !this.gesture.base.region) return
-    this.setFigure(id, { ...this.gesture.base, region: dragRegion(this.gesture.base.region, handle, dx, dy) })
+    if (this.gesture?.id !== id) return
+    const { base } = this.gesture
+    const region = dragRegion(this.baseRegion(base), handle, dx, dy)
+    this.setFigure(id, { ...base, region: dx || dy ? region : base.region })
+  }
+
+  dragPosition(id: string, dx: number, dy: number): void {
+    if (this.gesture?.id !== id || !this.positionsMode) return
+    const { base } = this.gesture
+    const start = this.positionRegion(base)
+    const next = positionBox(start.x + start.w / 2 + dx, start.y + start.h / 2 + dy, this.draft.figures.length)
+    this.setFigure(id, { ...base, region: next.x === start.x && next.y === start.y ? base.region : next })
   }
 
   // One-shot transforms ---------------------------------------------------------------------
@@ -564,7 +629,6 @@ export class SceneStore {
     this.updateFigure(id, item => { item.joints[joint] = next })
   }
 
-  /** Inpaint needs a box per figure: figures without one get their skeleton box or a strip. */
   setInpaint(on: boolean): void {
     if (on) this.brushMode = 'off'
     this.update(draft => {
@@ -572,14 +636,14 @@ export class SceneStore {
       draft.base.inpaint = on
       if (!on) return
       const strips = stripRegions(Math.max(1, draft.figures.length))
-      draft.figures.forEach((figure, index) => { if (!figure.region) figure.region = autoRegion(figure.joints) ?? strips[index] })
+      draft.figures.forEach((figure, index) => { figure.region ??= strips[index] })
     })
   }
 
   /** Manual regions start from the current automatic box (or the whole canvas). */
   setRegionManual(id: string, manual: boolean): void {
     this.updateFigure(id, figure => {
-      figure.region = manual ? { ...(autoRegion(figure.joints) ?? { x: 0, y: 0, w: 1, h: 1 }) } : null
+      figure.region = manual ? this.draft.base ? this.baseRegion(figure) : autoRegion(figure.joints) : null
     })
   }
 
@@ -600,24 +664,28 @@ export class SceneStore {
 
   // Presets -------------------------------------------------------------------------------
   private async guarded<T>(action: () => Promise<T>, notice = ''): Promise<T | undefined> {
+    const epoch = this.epoch
     this.acting = true; this.error = ''; this.notice = ''
     try {
       const result = await action()
-      runInAction(() => { this.notice = notice })
+      if (epoch !== this.epoch) return undefined
+      if (notice) runInAction(() => { this.notice = notice })
       return result
     } catch (error) {
-      runInAction(() => { this.error = this.options.errorText(error) })
+      if (epoch === this.epoch) runInAction(() => { this.error = this.options.errorText(error) })
       return undefined
     } finally {
-      runInAction(() => { this.acting = false })
+      if (epoch === this.epoch) runInAction(() => { this.acting = false })
     }
   }
 
   clearMessages(): void { this.error = ''; this.notice = '' }
 
   async loadPresets(): Promise<void> {
-    const [characters, poses] = await Promise.all([this.options.client.characterPresets(), this.options.client.posePresets()])
-    runInAction(() => { this.characters = characters; this.poses = poses })
+    const epoch = this.epoch
+    const characters = await this.options.client.characterPresets()
+    if (epoch !== this.epoch) return
+    runInAction(() => { this.characters = characters })
     void this.loadAutos().then(() => {
       if (this.autos.some(chain => chain.status === 'generating' || chain.status === 'repainting')) this.pollAutos()
     })
@@ -643,8 +711,9 @@ export class SceneStore {
   async cleanCharacterActions(): Promise<number> {
     let changed = 0
     for (const preset of this.charactersWithActions) {
-      const { name, lora_name, anima_lora_name, trigger, strength, anima_strength, negative } = preset
-      const saved = await this.saveCharacter({ name, lora_name, anima_lora_name, trigger, strength, anima_strength, negative, positive: splitActionTags(preset.positive).features }, preset.id)
+      const { name, lora_name, anima_lora_name, trigger, strength, anima_strength, negative, anima_negative_lora, anima_negative_strength } = preset
+      const saved = await this.saveCharacter({ name, lora_name, anima_lora_name, trigger, strength, anima_strength, negative,
+        anima_negative_lora, anima_negative_strength, positive: splitActionTags(preset.positive).features }, preset.id)
       if (!saved) break
       changed += 1
     }
@@ -712,7 +781,12 @@ export class SceneStore {
 
   /** Re-open a frozen run scene in the editor (undoable). */
   openScene(scene: unknown): void {
-    const draft = normalizeDraft(scene)
+    this.openDraft(normalizeDraft(scene))
+  }
+
+  private openDraft(draft: SceneDraft): void {
+    this.legacyPreview = isAnimaCheckpoint(draft.sampler.checkpoint) ? null : draft
+    if (this.legacyPreview) return
     this.checkpoint()
     this.replace(draft)
     this.selectedId = draft.figures[0]?.id ?? null
@@ -722,9 +796,7 @@ export class SceneStore {
   refineImage(scene: unknown, image: { id: string; width: number; height: number }, runId: string | null): void {
     const draft = withComfyBase(normalizeDraft(scene), image, runId)
     this.brushMode = 'off'
-    this.checkpoint()
-    this.replace(draft)
-    this.selectedId = draft.figures[0]?.id ?? null
+    this.openDraft(draft)
   }
 
   /**
@@ -737,9 +809,11 @@ export class SceneStore {
    * position (presets are loaded first so matching can run).
    */
   async useBase(job: GenerationView, imageIndex: number): Promise<void> {
+    const epoch = this.epoch
     if (!this.characters.length) {
       try { await this.loadPresets() } catch { /* match nothing; the user picks presets */ }
     }
+    if (epoch !== this.epoch) return
     runInAction(() => {
       const source = repaintSource(job, this.characters)
       this.pendingBase = { base: { generation_id: job.id, image_index: imageIndex }, w: job.parameters.width, h: job.parameters.height, source }
@@ -752,10 +826,8 @@ export class SceneStore {
     this.pendingBase = null
     if (!pending) return
     const { characters, basePrompt } = pending.source
-    const draft = withBase(this.draft, pending.base, pending.w, pending.h, characters, basePrompt)
-    this.checkpoint()
-    this.replace(draft)
-    this.selectedId = draft.figures[0]?.id ?? null
+    this.openDraft(withBase(this.draft, pending.base, pending.w, pending.h, characters, basePrompt))
+    if (this.legacyPreview) return
     const missing = characters.map((item, index) => item.preset ? null : index + 1).filter(item => item !== null)
     this.notice = `已载入 NovelAI 底图和原提示词，重绘区域按人物位置自动划分。${missing.length
       ? `人物 ${missing.join('、')} 没有匹配到角色预设，请手动选择。` : '每个人物都已自动匹配角色预设，确认后点「开始作图」。'}`
@@ -781,11 +853,8 @@ export class SceneStore {
 
   /** Repaint an uploaded picture: canvas = its stored size; the current figures are kept. */
   useUploadedBase(item: ComfyBaseUpload): void {
-    // An uploaded base replaces any full-auto NovelAI base setting.
-    const draft = { ...withBase(this.draft, { upload_id: item.id }, item.width, item.height), novelai: null }
-    this.checkpoint()
-    this.replace(draft)
-    this.selectedId = draft.figures[0]?.id ?? null
+    this.openDraft(withBase(this.draft, { upload_id: item.id }, item.width, item.height))
+    if (this.legacyPreview) return
     const scaled = item.source_width !== item.width || item.source_height !== item.height
     this.notice = `已载入上传的底图${scaled ? `（原图 ${item.source_width}×${item.source_height}，已缩放为 ${item.width}×${item.height}）` : ''}。`
       + '上传的图没有提示词：请为每个人物选择角色、填写特征，并调整区域框或用画笔涂出范围。'
@@ -794,35 +863,58 @@ export class SceneStore {
   async deleteBaseUpload(id: string): Promise<void> {
     const remove = this.options.client.deleteBaseUpload
     if (!remove) return
+    const epoch = this.epoch
     const done = await this.guarded(async () => { await remove.call(this.options.client, id); return true })
-    if (done) runInAction(() => {
+    if (done && epoch === this.epoch) runInAction(() => {
+      this.deletedUploads.add(id)
       this.baseUploads = this.baseUploads.filter(item => item.id !== id)
-      if (this.draft.base?.upload_id === id) this.notice = '当前使用的底图已删除，作图前请重新上传或换一张底图。'
+      if (this.draft.base?.upload_id === id) {
+        this.replace(withoutBase(this.draft))
+        this.notice = '当前底图已删除。'
+      }
     })
   }
 
-  /** Back to drawing from the skeleton: standing poses spread across the canvas. */
   clearBase(): void {
-    this.update(draft => {
-      const count = draft.figures.length
-      draft.base = null
-      draft.figures = draft.figures.map((figure, index) => ({ ...figure, region: null,
-        joints: newFigure(draft.canvas.w / draft.canvas.h, (index + 0.5) / count).joints }))
-    })
+    if (!this.draft.base) return
+    this.checkpoint()
+    this.replace(withoutBase(this.draft))
+  }
+
+  useDirectMode(confirmKeep: (index: number) => boolean): boolean {
+    const { base, novelai, figures } = this.draft
+    const single = this.isAnima && figures.length > 1
+    const index = Math.max(0, this.selectedIndex)
+    if (single && !confirmKeep(index)) return false
+    if (base || novelai || single || figures.some(figure => figure.mask || figure.repaint !== undefined)) {
+      const next = withoutBase(this.draft)
+      if (single) next.figures = [next.figures[index]]
+      this.checkpoint()
+      this.replace(next)
+    } else {
+      this.brushMode = 'off'
+      this.clearMessages()
+    }
+    return true
   }
 
   resetDraft(): void {
+    this.legacyPreview = null
     this.checkpoint()
     this.replace(defaultDraft())
   }
 
   // Server actions ------------------------------------------------------------------------
   async checkWorkflow(serverId?: string): Promise<void> {
-    const result = await this.guarded(() => this.options.client.compileScene(this.scene))
-    if (!result) return
+    if (this.legacyScene) { this.error = this.problems[0]; return }
+    const scene = this.scene
+    const payload = this.payload
+    const result = await this.guarded(() => this.options.client.compileScene(scene))
+    if (!result || this.payload !== payload || this.legacyScene) return
     let check: ComfyRequirementResult | null = null
     if (serverId && this.options.client.checkScene) {
-      check = await this.guarded(() => this.options.client.checkScene!(serverId, this.scene)) ?? null
+      check = await this.guarded(() => this.options.client.checkScene!(serverId, scene)) ?? null
+      if (this.payload !== payload || this.legacyScene) return
     }
     runInAction(() => {
       this.compiled = result
@@ -934,6 +1026,9 @@ export class SceneStore {
   reset(): void {
     if (this.autoTimer) { clearTimeout(this.autoTimer); this.autoTimer = null }
     this.autos = []; this.announced.clear()
+    this.deletedUploads.clear()
+    this.pendingBase = null; this.baseUploads = []
+    this.legacyPreview = null
     this.epoch += 1
     this.characters = []; this.poses = []; this.compiled = null; this.serverCheck = null
     this.error = ''; this.notice = ''; this.acting = false

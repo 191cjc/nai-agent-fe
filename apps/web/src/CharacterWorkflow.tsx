@@ -550,27 +550,27 @@ const PresetFromWorkflow = observer(({ app }: { app: AppStore }) => {
   useEffect(() => {
     if (!open || loras) return
     let live = true
-    app.comfy.api.loras().then(items => { if (live) setLoras(items) }).catch(() => { if (live) { setLoras([]); setMessage('无法读取 LoRA 库。') } })
+    app.comfy.api.loras().then(items => { if (live) setLoras(items.filter(item => item.arch === 'anima')) }).catch(() => { if (live) { setLoras([]); setMessage('无法读取 LoRA 库。') } })
     return () => { live = false }
   }, [app, open, loras])
   const prompts = presetPrompts(draft.traits, draft.key_traits ?? '', draft.avoid_traits ?? '')
   const strength = Number(form.strength)
   const name = (form.name || store.detail?.name || '').trim()
-  const valid = Boolean(name && form.lora && form.trigger.trim() && prompts.positive && Number.isFinite(strength) && strength >= -4 && strength <= 4)
+  const picked = loras?.find(item => item.file_name === form.lora)
+  const valid = Boolean(name && picked && form.trigger.trim() && prompts.positive && Number.isFinite(strength) && strength >= -4 && strength <= 4)
   const create = async () => {
+    if (!valid || !picked) return
     setBusy(true); setMessage('')
     try {
       const existing = await app.comfy.api.characterPresets()
       if (existing.some(preset => preset.name === name)) { setMessage(`已有名为「${name}」的预设，请换一个名称。`); return }
-      const picked = (loras ?? []).find(item => item.file_name === form.lora)
-      const isAnimaLora = picked ? picked.arch === 'anima' : form.lora.toLowerCase().includes('anima')
       await app.comfy.api.createCharacterPreset({
         name,
-        lora_name: isAnimaLora ? null : form.lora,
-        anima_lora_name: isAnimaLora ? form.lora : null,
+        lora_name: null,
+        anima_lora_name: picked.file_name,
         trigger: form.trigger.trim(),
-        strength: isAnimaLora ? 0.7 : strength,
-        anima_strength: isAnimaLora ? strength : 1,
+        strength: 0.7,
+        anima_strength: strength,
         ...prompts,
       })
       setMessage(`已创建角色预设「${name}」，场景作图中可直接选用。`)
@@ -582,9 +582,9 @@ const PresetFromWorkflow = observer(({ app }: { app: AppStore }) => {
   return <div className="workflow-preset">
     <strong>生成角色预设</strong>
     <label className="field"><span>名称</span><input value={form.name} placeholder={store.detail?.name} maxLength={200} onChange={event => setForm({ ...form, name: event.target.value })} /></label>
-    <label className="field"><span>LoRA</span><select value={form.lora} onChange={event => setForm({ ...form, lora: event.target.value })}>
-      <option value="">{loras === null ? '读取中…' : '选择 LoRA 库中的文件'}</option>
-      {(loras ?? []).map(lora => <option key={lora.sha256} value={lora.file_name}>[{lora.arch === 'anima' ? 'Anima' : lora.arch === 'sdxl' ? 'SDXL' : '其他'}] {lora.file_name}</option>)}
+    <label className="field"><span>Anima LoRA</span><select value={form.lora} onChange={event => setForm({ ...form, lora: event.target.value })}>
+      <option value="">{loras === null ? '读取中…' : loras.length ? '选择 LoRA 库中的文件' : '库中暂无 Anima LoRA'}</option>
+      {loras?.map(lora => <option key={lora.sha256} value={lora.file_name}>{lora.file_name}</option>)}
     </select></label>
     <label className="field"><span>触发词</span><input value={form.trigger} maxLength={200} spellCheck={false} placeholder="例如 aoqinuoya" onChange={event => setForm({ ...form, trigger: event.target.value })} /></label>
     <label className="field"><span>强度</span><input type="number" step="0.05" min={-4} max={4} value={form.strength} onChange={event => setForm({ ...form, strength: event.target.value })} /></label>

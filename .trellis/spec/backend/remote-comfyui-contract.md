@@ -205,7 +205,7 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   (missing library entries are logged and skipped). `NODE` treats an existing non-empty
   node directory as installed (installs publish by atomic rename).
 
-- Web (`SceneBuilder.tsx`, `SkeletonEditor.tsx`, `ScenePresets.tsx`, `scene-store.ts`,
+- Web (`SceneBuilder.tsx`, `SceneCanvas.tsx`, `ScenePresets.tsx`, `scene-store.ts`,
   `scene-geometry.ts`): "场景" is the default ComfyUI tab. The scene-builder server
   is remembered in `localStorage['comfy-scene-server']` (id only, `comfy-server-memory.ts`;
   operator request 2026-11-29): reopening picks it while it is still `ready`, else the most
@@ -586,9 +586,11 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
     CFG 4.5)` + optional 1.5× AnimeSharp upscale + detailers; multi-figure without a base raises
     422 `comfy_scene_anima_base_required`.
 - Anima v1.0 LoRA training (`comfy/scripts.py`, `comfy/training.py`, `TrainingLauncher.tsx`):
-  - `POST /api/comfy/trainings` accepts `arch: "sdxl" | "anima"` (API default `"sdxl"`; web defaults
-    to `"anima"` with `epochs 12, save_every 2, repeats 3, batch 4, res 1024, dim 32, alpha 16,
+  - `POST /api/comfy/trainings` accepts `arch: "sdxl" | "anima"` (API default `"sdxl"`; web explicitly
+    sends `"anima"` with `epochs 12, save_every 2, repeats 3, batch 4, res 1024, dim 32, alpha 16,
     unet_lr 1e-4, text_encoder_lr 0`).
+  - The optional SDXL quality prefix is for ZIP export only; `TrainingLauncher` passes an empty
+    prefix to `trainingItems` for Anima dataset launches.
   - `TRAIN_ANIMA_PREPARE` / `TRAIN_ANIMA_LAUNCH` run `anima_train_network.py` (`networks.lora_anima`,
     `--network_train_unet_only`, `AdamW8bit`, `cosine`, `lr_warmup_steps 50`,
     `--timestep_sampling sigmoid`, `--discrete_flow_shift 1.0`, `--vae_chunk_size 64`,
@@ -598,24 +600,35 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
     matching `trigger` (case-insensitive) to preserve the single shared feature-tag dictionary, or
     creates a new preset with `lora_name=None, anima_lora_name=...` if none exists.
 - Web studio UI (`scene-geometry.ts`, `scene-store.ts`, `comfy-store.ts`, `ComfyWorkspace.tsx`,
-  `SceneBuilder.tsx`, `ScenePresets.tsx`, `SkeletonEditor.tsx`, `TrainingLauncher.tsx`, `TasksPage.tsx`):
-  - Fresh scenes default to Anima v1.0 (`defaultDraft('anima')`); `switchArchitecture()` toggles
-    cleanly between Anima v1.0 and NoobAI-XL while `normalizeDraft()` infers architecture from
-    checkpoint so legacy SDXL drafts and frozen runs retain SDXL defaults.
+  `SceneBuilder.tsx`, `ScenePresets.tsx`, `SceneCanvas.tsx`, `TrainingLauncher.tsx`, `TasksPage.tsx`):
+  - New scenes, GPU initialization, training and new character bindings use Anima. Offer the
+    `anima-colab` and `anima-mirror` presets; the Colab bridge stays pinned to Anima. Keep saved
+    profiles, library metadata, historical badges and the hidden SDXL character slots intact.
+    `normalizeDraft()` infers architecture from checkpoint. Legacy gallery previews must not
+    autosave over the current draft. Block check/run until explicit undoable conversion; reset
+    incompatible LoRA overrides and retain prompts, people and base-image selections.
+  - No pose controls or pose-preset fetch on entry. Direct and single-person automatic modes
+    have no position canvas. For 2–6 NovelAI figures show move-only positions centered on
+    `figure.region ?? autoRegion(figure.joints) ?? equalStrip`, clamped to 0.1–0.9 on both axes
+    and rounded to 3 decimals as in `auto_base.novelai_request`. Store deliberate moves in
+    `region`; selection alone must not dirty a draft or clear redo. Image repaint instead uses
+    an explicit rectangle or equal strip (no joint fallback), brush masks and local inpainting.
   - `SceneStore.clearBase()` removes image-specific boxes, masks and inpaint flags, not people.
     `useDirectMode` leaves automatic generation and, only for multi-figure Anima, asks before
     keeping the selected figure (first if none). Cancel must not mutate the draft; undo restores
     the previous composition. No-base drafts must load and submit with `mask: null` and without
     per-figure `repaint`, including drafts saved by older clients. Preserve scene-level `repaint`
     for direct upscaling and keep multi-figure SDXL skeletons intact.
-  - Decluttered workspace: header GPU status pill + popover connect panel (removed permanent
-    `ConnectBox` from right sidebar), dedicated `LoRA 库` tab with arch/kind filters and one-click
-    Anima slicing buttons (removed from `ProfilesTab`), modal preset managers (`CharacterPresetManager`
-    / `PosePresetDrawer`), unified canvas region toolbar (removed duplicate `BrushTools`), 2-tab
-    right sidebar (`底图与重绘` / `画风与采样`) with sticky run footer + real server pre-flight
-    `检查` button + `keep_first_pass` checkbox, context-aware toolbar hiding SDXL skeleton controls
-    in Anima / base-image modes, and Anima/SDXL switcher + badges in `TrainingLauncher`, `TrainingTab`,
-    and `TasksPage`.
+  - `ScenePromptField` reuses `PromptEditor` with a scene dialect. Adjust a safe tag by exactly
+    0.1 without reformatting siblings or enabling line comments. `(sky:1.1)` is the shared
+    Comfy syntax; `sd_to_novelai()` translates it for automatic bases. Only NovelAI's dedicated
+    style/negative fields use `1.1::sky::` directly. Neutral 1.0 unwraps, ambiguous expressions
+    stay manual, and exceeding the field length leaves the original intact. Appearance and action
+    share the 20,000-character joined limit including the separator; action is at most 2,000. Explicit lookup
+    calls `WorkspaceApi.search(query, signal)` with just a query, never the prompt; append only
+    `candidate.tag` to the originating field. Cancel stale requests on query change or unmount.
+    Regression checks: duplicate spans, both dialects, untouched main workspace formatting,
+    legacy preview/undo, saved position centers and base-mask cleanup with synthetic fixtures.
 
 ## Colab acquisition from the GPU popover (2026-12-13)
 

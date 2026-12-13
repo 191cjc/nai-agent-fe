@@ -10,7 +10,7 @@ import { RecipeEditor, type RecipeDraftResult } from './RecipeEditor'
 import { translatePrompt } from './prompt-zh'
 import { supportsNativeCharacters } from './store'
 import { defaultCharacterEntries, defaultDatasetEntries } from './dataset-defaults'
-import { ANIMAGINE_QUALITY_PREFIX, NOOBAI_QUALITY_PREFIX, buildDatasetZip, downloadZip, experimentJobs, selectedJobs, type DatasetExportProgress } from './dataset-export'
+import { ANIMAGINE_QUALITY_PREFIX, buildDatasetZip, downloadZip, experimentJobs, selectedJobs, type DatasetExportProgress } from './dataset-export'
 import { CharacterRunSettings, characterSnapshotSummary, useCharacterSettings } from './CharacterDataset'
 import { downloadText, formatPrompts, parsePrompts } from './prompt-io'
 import { TrainingLauncher } from './TrainingLauncher'
@@ -451,13 +451,12 @@ export function DatasetExportPanel({ api, source, fileName, onClose }: { api: Wo
     <label className="field"><span>触发词（可选，加在每个 caption 开头）</span>
       <input type="text" value={trigger} maxLength={100} spellCheck={false} disabled={running} placeholder="例如 mystyle"
         onChange={event => setTrigger(event.target.value)} /></label>
-    <label className="field"><span>质量词前缀（可选，仅 SDXL 对应底模使用；Anima 训练请留空）</span>
+    <label className="field"><span>质量词前缀（仅导出 ZIP，Anima 训练不使用）</span>
       <input type="text" value={prefix} maxLength={300} spellCheck={false} disabled={running} placeholder="Anima 请留空；SDXL 例如 masterpiece, best quality, newest, absurdres, highres"
         onChange={event => setPrefix(event.target.value)} /></label>
     <label className="history-select"><input type="checkbox" checked={characterStyle} disabled={running}
       onChange={event => setCharacterStyle(event.target.checked)} /> 角色训练集：caption 写入每张图使用的画风（推荐，默认开启；画风训练集不受影响）</label>
     <div className="experiment-config-actions">
-      <button className="text-action" type="button" disabled={running} title="仅用于 NoobAI-XL (SDXL) 底模训练；Anima 训练请留空" onClick={() => setPrefix(NOOBAI_QUALITY_PREFIX)}>NoobAI-XL 预设（仅 SDXL）</button>
       <button className="text-action" type="button" disabled={running} title="仅用于 Animagine XL 4.0 (SDXL) 底模训练；Anima 训练请留空" onClick={() => setPrefix(ANIMAGINE_QUALITY_PREFIX)}>Animagine XL 4.0 预设（仅 SDXL）</button>
       {prefix && <button className="text-action" type="button" disabled={running} onClick={() => setPrefix('')}>清空前缀</button>}
     </div>
@@ -495,7 +494,7 @@ export function DatasetExportPanel({ api, source, fileName, onClose }: { api: Wo
       {!training && <button className="secondary" type="button" disabled={running} onClick={() => setTraining(true)}>发送到 GPU 服务器训练…</button>}
       <button className="text-action" type="button" disabled={running} onClick={onClose}>关闭</button>
     </div>
-    {training && <TrainingLauncher api={api} source={{ kind: 'dataset', trigger, prefix, characterStyle,
+    {training && <TrainingLauncher api={api} source={{ kind: 'dataset', trigger, characterStyle,
       loadJobs: async signal => (await sourceJobs(api, source, signal)).filter(job => !excluded.has(job.id)) }} onClose={() => setTraining(false)} />}
   </div>
 }

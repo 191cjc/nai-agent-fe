@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
-  JOINTS, LIMBS, applyPosePreset, baseImagePath, dragJointPose, splitActionTags, autoRegion, canvasForAspect, defaultDraft, defaultHandDetail, featurePrompt, joinPrompt, stripAction, freeSlot, dragRegion, figureCenter,
+  JOINTS, LIMBS, applyPosePreset, baseImagePath, dragJointPose, splitActionTags, autoRegion, canvasForAspect, defaultDraft, defaultHandDetail, featurePrompt, figurePromptLimits, joinPrompt, stripAction, freeSlot, dragRegion, figureCenter,
   limbColor, limbPolygon, lineWidthPx, mirrorFigure, normalizeDraft, pyRound, refitFigure, restoreJoint,
   ANIMA_CHECKPOINT, ANIMA_LLLITE_ANY, ANIMA_STYLE_LORA, DEFAULT_CHECKPOINT, DEFAULT_STYLE_LORA, isAnimaCheckpoint, loraSiblingVariants, loraVariantKind,
   rotateFigure, scaleFigure, standingJoints, switchArchitecture, toScene, translateFigure, withBase, type Joint, type Point, type Region, type SceneDraft,
@@ -153,6 +153,19 @@ test('character features and action are kept apart and joined only for the serve
   const back = normalizeDraft({ ...scene, figures: scene.figures.map(figure => ({ ...figure, action: 'full body, standing' })) })
   assert.equal(back.figures[0].prompt, '1girl, white hair')
   assert.equal(back.figures[0].action, 'full body, standing')
+})
+
+test('scene weight and lookup fields share the joined figure budget, including the separator', () => {
+  const figure = { prompt: 'x'.repeat(19_985), action: '(waving:1.1), ' }
+  const limits = figurePromptLimits(figure)
+  assert.equal(limits.action, 13)
+  assert.equal(limits.prompt, 19_986)
+  const prompt = 'x'.repeat(limits.prompt)
+  const joined = joinPrompt(prompt, figure.action)
+  assert.equal(joined.length, 20_000)
+  assert.equal(stripAction(joined, figure.action), prompt)
+  assert.equal(figurePromptLimits({ prompt: 'x'.repeat(20_000), action: '' }).action, 0)
+  assert.equal(figurePromptLimits({ prompt: '', action: '' }).action, 2_000)
 })
 
 test('pose preset load maps characters by index and replaces canvas/figures', () => {
