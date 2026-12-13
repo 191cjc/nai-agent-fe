@@ -83,6 +83,20 @@ cancels initialization, not the rental. On the same verified idle bridge,
 choose **连接 Anima** again to retry. Reconfirm after an API restart or a
 change of runtime; do not rent again to recover a stale offer.
 
+The drawing list shows only ready servers. A missing entry does not establish
+that Colab released the GPU. After successful verification, an inconclusive
+assignment, SSH mount check or ComfyUI health check pauses new work for a
+recheck window of up to 60 seconds. Only the same fully verified session may
+resume. A confirmed change, lost mount, training conflict or expiry requires
+fresh confirmation. Do not resubmit an uncertain item or replay a failed batch.
+
+An idle ComfyUI can retain GPU memory after drawing. On explicit reuse, the
+website can recognize its own previously verified process only when it is the
+sole compute process, owns the expected listener, has an empty queue and no
+other website work is active. **连接 Anima** then verifies that process without
+reinstalling models or restarting it. An unknown process or unreadable queue
+still blocks reuse. Do not kill it to clear the warning.
+
 ## Optional LoRA recovery and publication
 
 `NAI_COMFY_LORA_RETENTION=1` enrolls new website trainings only. Default `0`.

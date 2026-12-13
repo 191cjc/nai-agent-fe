@@ -20,6 +20,7 @@ from novelai_api.auth import create_token, issue_session
 from novelai_api.comfy import colab
 from novelai_api.comfy.colab_host import HostError
 from novelai_api.comfy.keys import KeyStore, key_root
+from novelai_api.comfy.runs import ComfyRunCreate
 from novelai_api.comfy.servers import ComfyFailure, ComfyServerCreate, ComfyServerProbe, ServerStore
 from novelai_api.comfy.ssh import RemoteError, SshTarget
 from novelai_api.config import Settings
@@ -42,6 +43,7 @@ class ExternalHost(Host):
         self.probe = AsyncMock(wraps=self.probe)
         self.drive_mounted = AsyncMock(wraps=self.drive_mounted)
         self.gpu_idle = AsyncMock(wraps=self.gpu_idle)
+        self.only_idle_comfy = AsyncMock(return_value=False)
 
     async def external_bridge_id(self) -> str:
         if not self.external:
@@ -185,6 +187,98 @@ def test_reuse_requires_current_anima_provision_before_drawing(bridge):
     refused = client.post(check, headers=ORIGIN, json=payload)
     assert refused.status_code == 409 and refused.json()["code"] == "colab_not_ready"
     assert len(connector.sessions) == sessions
+
+
+@pytest.fixture
+def resident(bridge):
+    client, host, connector, server = bridge
+    confirm(client, offer(client))
+    result = client.post(CONNECT, headers=ORIGIN, json=ANIMA).json()
+    assert connect.wait_job(client, result["job"]["id"])["status"] == "succeeded"
+    wait_status(client, "ready")
+    assert connector.host.running
+    host.idle = host.mounted = False
+    assert client.post(CONNECT, headers=ORIGIN, json=ANIMA).status_code == 409
+    host.mounted = host.only_idle_comfy.return_value = True
+    connector.host.calls.clear()
+    return client, host, connector, server
+
+
+def test_explicit_resident_handoff_only_verifies_without_reinstall_or_start(resident):
+    client, host, connector, server = resident
+    confirm(client, offer(client))
+    host.only_idle_comfy.assert_awaited_once_with(server.install_dir)
+    assert not connector.host.calls
+    result = client.post(CONNECT, headers=ORIGIN, json=ANIMA).json()
+    job = connect.wait_job(client, result["job"]["id"])
+    assert job["status"] == "succeeded" and job["step"] == "verify"
+    wait_status(client, "ready")
+    assert {name for name, _ in connector.host.calls} == {"probe", "http"}
+    assert host.only_idle_comfy.await_count >= 3
+
+
+def test_resident_process_needs_a_previous_successful_website_verification(bridge):
+    client, host, connector, _ = bridge
+    host.idle = False
+    host.only_idle_comfy.return_value = True
+    response = client.post(REUSE, headers=ORIGIN, json=offer(client)).json()
+    assert response["reason"] == "gpu_busy"
+    host.only_idle_comfy.assert_not_awaited()
+    assert not connector.host.calls
+
+
+@pytest.mark.parametrize("busy", ["process", "run", "provision"])
+def test_resident_handoff_refuses_active_work(resident, database, busy):
+    client, host, connector, server = resident
+    owner = client.get("/api/auth/session").json()["id"]
+    if busy == "run":
+        template = client.post("/api/comfy/templates", headers=ORIGIN,
+                               json={"name": "synthetic", "workflow": TXT2IMG}).json()
+        client.app.state.comfy_runs.store.create(owner, ComfyRunCreate(
+            id=uuid4(), server_id=server.id, template_id=template["id"]))
+    elif busy == "provision":
+        with database.connect(write=True) as connection:
+            connection.execute(
+                "INSERT INTO comfy_provision_jobs (id, user_id, server_id, mode, status, "
+                "created_at, updated_at) VALUES (?, ?, ?, 'start', 'running', 0, 0)",
+                (str(uuid4()), owner, server.id),
+            )
+    else:
+        host.only_idle_comfy.return_value = False
+    response = client.post(REUSE, headers=ORIGIN, json=offer(client)).json()
+    assert response["state"] == "reuse_available" and response["reason"] == "gpu_busy"
+    if busy != "process":
+        host.only_idle_comfy.assert_not_awaited()
+    assert not connector.host.calls
+
+
+@pytest.mark.parametrize("failure", ["busy", "timeout"])
+def test_resident_verification_failure_cannot_mark_ready_or_mutate(resident, monkeypatch, failure):
+    client, host, connector, _ = resident
+    confirm(client, offer(client))
+
+    async def verify(session, job):
+        host.only_idle_comfy.return_value = False
+        return failure == "busy"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client.app.state.comfy_provisioning, "_verify", verify)
+        result = client.post(CONNECT, headers=ORIGIN, json=ANIMA).json()
+        job = connect.wait_job(client, result["job"]["id"])
+        assert job["status"] == "failed"
+        assert job["error_code"] == ("colab_not_ready" if failure == "busy"
+                                     else "comfy_start_timeout")
+    assert {name for name, _ in connector.host.calls} == {"probe", "http"}
+    if failure == "busy":
+        host.only_idle_comfy.return_value = True
+        confirm(client, offer(client))
+    else:
+        assert client.get(BASE).json()["state"] == "mounted"
+        host.only_idle_comfy.return_value = True
+    retry = client.post(CONNECT, headers=ORIGIN, json=ANIMA).json()
+    assert connect.wait_job(client, retry["job"]["id"])["status"] == "succeeded"
+    wait_status(client, "ready")
+    assert {name for name, _ in connector.host.calls} == {"probe", "http"}
 
 
 def test_stopped_anima_initialization_can_retry_on_same_handoff(bridge, monkeypatch):

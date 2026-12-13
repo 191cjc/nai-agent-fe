@@ -709,15 +709,16 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   the external queue, trainer and final verification have finished. Check no
   conflicting service or website training, a stable single `nai2` assignment,
   a real login with the website connector and pinned saved key, matching GPU,
-  empty compute PID list and existing native mirror. Keep the binding in memory.
+  empty compute PID list (or the verified idle process below) and existing
+  native mirror. Keep the binding in memory.
   Recheck the assignment, invocation, owner, training and mount on guarded work.
   Recheck occupancy on connection, at job entry and immediately before the
   start script, not after ComfyUI starts using the GPU. A late status poll
   must not restore a stopped provisioning job.
 - **Validation:** 401 unauthenticated; 403 wrong origin or unauthorized account;
   422 missing/false/nonboolean confirmation, malformed ID or extra fields;
-  409 expired or replayed offer. `gpu_busy`, `website_login_failed` and
-  `drive_unavailable` require explicit recovery, not automatic retries. Never
+  409 expired or replayed offer. During handoff `gpu_busy`, `website_login_failed`
+  and `drive_unavailable` require explicit recovery, not automatic retries. Never
   return SSH output, keys, assignment details or service invocation IDs.
 - **Cases:** Success gives `mounted`, not `ready`; explicitly connect Anima
   and verify current provisioning and health. Stop allows rechecking and
@@ -731,6 +732,43 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 - **Wrong vs correct:** Do not enable the generic SSH path when the paid owner
   is unset. Only the confirmed, previously pinned website target may be reused;
   paid actions, mounting and training remain independently protected.
+
+### Loss of readiness after successful external handoff
+
+- **Trigger:** An inconclusive read can otherwise discard the drawing owner.
+  The next claim then fails with `colab_forbidden` even for the original owner.
+  Absence from `readyServers` does not prove the rental ended.
+- **Guard contract:** Only a verified external runtime can pause for an
+  inconclusive assignment read, Drive SSH timeout/exit 255 or unavailable
+  ComfyUI health check. Return `blocked` with a billing warning and no offer;
+  `guard(..., drawing=True)` raises retryable 409 `colab_not_ready`. Do not
+  authorize work from the previous positive check. Keep a single monotonic
+  60-second deadline, checked before and after revalidation. Never extend it
+  for another failed probe. Recheck owner, pin, service instance, training,
+  assignment, mount and health before returning to `ready`.
+- **Hard loss:** An absent or changed assignment, changed service or target,
+  conflicting training, definite mount loss or expired window revokes the
+  handoff. Never follow a same-model replacement. No grace period during
+  initial handoff or provisioning. Return to explicit confirmation when eligible.
+- **Worker:** Cap the wait on the retryable guard error at five seconds so
+  normal 15/30/60-second backoff cannot skip the end of the recovery window.
+  Never resubmit an uncertain prompt or restart a failed batch. Normal terminal
+  authorization failures remain terminal when there is no in-flight item.
+  Reject a new handoff while drawing or another provision is unfinished, even
+  if a replacement GPU reports no compute PIDs.
+- **Resident process:** On explicit reuse only, require prior `succeeded` at
+  `verify` for this owner/server, no other active provisioning or drawing,
+  and a fresh `only_idle_comfy(install_dir)` plus health check. Verify the sole
+  compute PID against the website PID file, interpreter, working directory,
+  exact launch arguments and loopback listener before and after reading only
+  `GET /prompt`'s integer `exec_info.queue_remaining == 0`. Reject unknowns.
+  Reuse gives `mounted`; the next explicit Anima connection must verify this
+  process again, including occupancy at job entry and exit. No install, model
+  transfer, restart or remote log tail in this path.
+- **Tests:** `test_comfy_colab_recheck_runs.py` checks two-item batches across
+  lost polls, failed guards and replacement. The reuse guard, HTTP reuse and
+  host suites cover deadline races, wrong owners, resumed work, failed verify,
+  foreign PID/listener, malformed queue responses and a read-only reconnect.
 
 ## Colab bridge diagnostics (2026-12-12)
 

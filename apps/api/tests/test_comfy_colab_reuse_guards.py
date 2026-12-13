@@ -43,6 +43,109 @@ async def accept(service):
     return offer.request_id
 
 
+async def ready(service, target):
+    await accept(service)
+    service.provision_started(OWNER, "server", "job")
+    service.provision_finished("job", True)
+    await service.guard(OWNER, target, drawing=True)
+
+
+@pytest.mark.parametrize("fault", ["assignment", "transport", "health"])
+def test_inconclusive_read_pauses_only_verified_owner_until_fresh_checks(handoff, fault):
+    service, host, target = handoff
+
+    async def scenario():
+        await ready(service, target)
+        if fault == "assignment":
+            host.session_gpu = "error"
+        elif fault == "transport":
+            host.drive_mounted.side_effect = colab.colab_host.HostUnavailable()
+        else:
+            host.healthy = False
+        with pytest.raises(ComfyFailure) as paused:
+            await service.guard(OWNER, target, drawing=True)
+        assert paused.value.code == "colab_not_ready" and paused.value.retryable
+        view = await service.status(OWNER)
+        assert view.state == "blocked" and view.billing and not view.request_id
+        assert (await service.status("other")).state == "disabled"
+        with pytest.raises(ComfyFailure) as forbidden:
+            await service.guard("other", target, drawing=True)
+        assert forbidden.value.status == 403
+        host.session_gpu, host.healthy = host.hardware, True
+        host.drive_mounted.side_effect = None
+        lookups = host.lookups
+        checks = host.drive_mounted.await_count
+        await service.guard(OWNER, target, drawing=True)
+        assert host.lookups == lookups + 2 and host.drive_mounted.await_count == checks + 1
+        assert (await service.status(OWNER)).state == "ready"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("slow_recovery", [False, True])
+def test_rechecks_never_extend_deadline_or_accept_late_success(handoff, monkeypatch, slow_recovery):
+    service, host, target = handoff
+    clock = Mock(return_value=0)
+    monkeypatch.setattr(colab, "time", SimpleNamespace(monotonic=clock))
+
+    async def slow_check():
+        clock.return_value = colab.RECHECK_SECONDS
+        return True
+
+    async def scenario():
+        await ready(service, target)
+        host.session_gpu = "error"
+        for elapsed in (0, colab.RECHECK_SECONDS - 1):
+            clock.return_value = elapsed
+            with pytest.raises(ComfyFailure) as paused:
+                await service.guard(OWNER, target, drawing=True)
+            assert paused.value.retryable
+        host.session_gpu = host.hardware
+        if slow_recovery:
+            host.drive_mounted.side_effect = slow_check
+        else:
+            clock.return_value = colab.RECHECK_SECONDS
+        with pytest.raises(ComfyFailure) as expired:
+            await service.guard(OWNER, target, drawing=True)
+        assert not expired.value.retryable
+        assert (await service.status(OWNER)).state == "reuse_available"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fault", ["empty", "changed", "mount", "training", "service", "pin"])
+def test_confirmed_loss_during_recheck_revokes_without_waiting(handoff, monkeypatch, fault):
+    service, host, target = handoff
+
+    async def scenario():
+        await ready(service, target)
+        host.healthy = False
+        with pytest.raises(ComfyFailure) as paused:
+            await service.guard(OWNER, target, drawing=True)
+        assert paused.value.retryable
+        host.healthy = True
+        if fault == "empty":
+            host.session_gpu = "empty"
+        elif fault == "changed":
+            host.identity = "replacement"
+        elif fault == "mount":
+            host.mounted = False
+        elif fault == "training":
+            monkeypatch.setattr(service, "_training_active", lambda: True)
+        elif fault == "service":
+            host.external = False
+        else:
+            host.pin = "replacement"
+        with pytest.raises(ComfyFailure) as revoked:
+            await service.guard(OWNER, target, drawing=True)
+        assert not revoked.value.retryable
+        with pytest.raises(ComfyFailure) as forbidden:
+            await service.guard(OWNER, target, drawing=True)
+        assert forbidden.value.status == 403
+
+    asyncio.run(scenario())
+
+
 def test_offer_expiring_during_verification_cannot_authorize_drawing(handoff, monkeypatch):
     service, host, target = handoff
     clock = Mock(return_value=0)

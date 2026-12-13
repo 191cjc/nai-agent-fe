@@ -17,6 +17,7 @@ import asyncssh
 
 from .colab_mount import consent_policy, run_mount
 from .colab_mount import valid_consent_url as valid_consent_url
+from .servers import validate_install_dir
 
 Gpu = Literal["A100", "H100"]
 
@@ -64,6 +65,89 @@ _HEALTH_CHECK = (
     "/usr/bin/curl -q --noproxy '*' --silent --connect-timeout 2 --max-time 5 "
     "--output /dev/null --write-out '%{http_code}' http://127.0.0.1:8188/system_stats"
 )
+_IDLE_COMFY_CHECK = r"""
+import json, os, re, stat, subprocess, sys
+from contextlib import closing
+from http.client import HTTPConnection
+from pathlib import Path
+
+def require(condition):
+    if not condition:
+        raise SystemExit(1)
+
+def install_dir(saved):
+    if saved:
+        return Path(saved)
+    base = Path('/hy-tmp')
+    if not (base.is_dir() and os.access(base, os.W_OK)):
+        base = Path(os.environ['HOME'])
+    return base / 'comfyui-nai'
+
+def listener(proc, process):
+    with (proc / 'net/tcp').open('rb') as table:
+        data = table.read(1048576)
+    require(len(data) < 1048576 and data.endswith(b'\n'))
+    header, *rows = data.splitlines()
+    require(header.split()[:4] == [b'sl', b'local_address', b'rem_address', b'st'])
+    listeners = []
+    for row in rows:
+        fields = row.split()
+        require(len(fields) >= 10)
+        require(re.fullmatch(rb'[0-9A-F]{8}:[0-9A-F]{4}', fields[1]))
+        require(re.fullmatch(rb'[0-9A-F]{2}', fields[3]))
+        if fields[3] == b'0A' and fields[1].endswith(b':1FFC'):
+            require(fields[1] == b'0100007F:1FFC' and re.fullmatch(rb'[1-9][0-9]*', fields[9]))
+            listeners.append(fields[9].decode('ascii'))
+    inode, = listeners
+    require(any(os.readlink(fd) == f'socket:[{inode}]' for fd in (process / 'fd').iterdir()))
+    return inode
+
+def identity(directory):
+    require(directory.is_absolute() and directory.resolve(strict=True) == directory)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(directory / 'comfyui.pid', flags), 'rb') as marker:
+        info = os.fstat(marker.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+        pid = marker.read(16)
+    require(re.fullmatch(rb'[1-9][0-9]{0,6}\n', pid))
+    compute = subprocess.run(
+        ['nvidia-smi', '--query-compute-apps=pid', '--format=csv,noheader,nounits'],
+        capture_output=True, timeout=3, check=True,
+    )
+    require(not compute.stderr and compute.stdout in (pid, pid[:-1]))
+    proc = Path('/proc')
+    process = proc / pid[:-1].decode('ascii')
+    python = directory / 'venv/bin/python'
+    require((process / 'cwd').readlink() == directory / 'ComfyUI')
+    require((process / 'exe').samefile(python))
+    expected = [os.fsencode(python), b'main.py', b'--listen', b'127.0.0.1', b'--port',
+                b'8188', b'--disable-auto-launch']
+    with (process / 'cmdline').open('rb') as command:
+        args = command.read(512).split(b'\0')
+    require(args in (expected + [b''], expected + [b'--disable-dynamic-vram', b'']))
+    return pid, listener(proc, process)
+
+def single_field(pairs):
+    require(len(pairs) == 1)
+    return dict(pairs)
+
+try:
+    directory = install_dir(sys.argv[1])
+    before = identity(directory)
+    with closing(HTTPConnection('127.0.0.1', 8188, timeout=2)) as connection:
+        connection.request('GET', '/prompt')
+        with connection.getresponse() as response:
+            require(response.status == 200)
+            length = response.length
+            body = response.read(1025)
+            require(len(body) <= 1024 and length in (None, len(body)))
+    remaining = json.loads(body.decode('utf-8'), object_pairs_hook=single_field)
+    count = remaining['exec_info']['queue_remaining']
+    require(type(count) is int and count == 0)
+    require(identity(directory) == before)
+except Exception:
+    raise SystemExit(1)
+"""
 _ENV = {
     "PATH": "/usr/local/bin:/usr/bin:/bin",
     "HOME": str(_HOME),
@@ -83,6 +167,10 @@ _SESSION = re.compile(
 class HostError(Exception):
     def __init__(self) -> None:
         super().__init__("Colab host operation failed")
+
+
+class HostUnavailable(HostError):
+    """The SSH transport did not return a remote check result."""
 
 
 async def _run(*args: str, timeout: float) -> tuple[int | None, bytes]:
@@ -317,8 +405,26 @@ class ColabHost:
                 raise HostError()
         return False
 
+    async def only_idle_comfy(self, directory: str | None) -> bool:
+        try:
+            if directory is not None and (
+                not isinstance(directory, str) or len(directory) > 200
+                or validate_install_dir(directory) != directory
+                or (directory + "/").startswith(("/content/drive/", "/proc/", "/dev/", "/sys/"))
+            ):
+                return False
+            command = shlex.join((
+                "/usr/bin/python3", "-IBS", "-c", _IDLE_COMFY_CHECK, directory or "",
+            ))
+            code, output = await _run(*_SSH, command, timeout=12)
+        except (ValueError, HostError):
+            return False
+        return code == 0 and output == b""
+
     async def drive_mounted(self) -> bool:
         code, output = await _run(*_SSH, _DRIVE_CHECK, timeout=12)
+        if code in (None, 255):
+            raise HostUnavailable()
         if output or code not in (0, 10):
             raise HostError()
         return code == 0

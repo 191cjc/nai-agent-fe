@@ -23,7 +23,7 @@ from ..db import Database
 from . import scripts
 from .colab import ColabService, is_colab_target
 from .loras import FILE_NAME, MAX_LORA_BYTES, LoraInfo, LoraLibrary, valid_sha
-from .profiles import COMFY_REPO, ComfyProfileDefinition, ProfileStore
+from .profiles import ANIMA_IMAGE, COMFY_REPO, ComfyProfileDefinition, ProfileStore
 from .servers import ComfyFailure, ServerStore, remote_failure, run_probe
 from .ssh import RemoteConnector, RemoteError, SshTarget
 
@@ -329,8 +329,7 @@ class ProvisionService:
         flusher = asyncio.create_task(self._flusher(job))
         status, error_code = "failed", None
         try:
-            if job.managed:
-                await self._colab.guard_job(job.id)
+            verify_only = job.managed and await self._colab.guard_job(job.id)
             async with self._connector.session(target) as session:
                 job.step = "detect"
                 probe = await run_probe(session, install_dir)
@@ -343,7 +342,11 @@ class ProvisionService:
                     job.log(f"[detect] free disk {probe.disk_free_bytes / 1024**3:.1f} GiB")
                 if probe.gpu_name is None:
                     job.log("[detect] warning: nvidia-smi not found; ComfyUI may run on CPU")
-                if definition is not None:
+                if verify_only:
+                    if not probe.comfyui_ready or definition not in (None, ANIMA_IMAGE):
+                        raise ComfyFailure(409, "colab_not_ready", "Cannot reuse this process")
+                    job.log("[detect] verifying the existing ComfyUI process")
+                elif definition is not None:
                     needed = sum(model.size or 0 for model in definition.models)
                     if probe.disk_free_bytes is not None and needed > probe.disk_free_bytes:
                         job.log("[detect] note: models may not fit if none are present yet")
@@ -366,10 +369,14 @@ class ProvisionService:
                         ], "provision_model_failed")
                     for sha in definition.library_loras:
                         await self._library_lora(session, job, directory, sha)
-                await self._script(session, job, "start", scripts.START,
-                                   [directory, str(target.comfy_port)], "provision_start_failed")
+                if not verify_only:
+                    await self._script(session, job, "start", scripts.START, [
+                        directory, str(target.comfy_port),
+                    ], "provision_start_failed")
                 job.step = "verify"
                 if not await self._verify(session, job):
+                    if verify_only:
+                        raise _StepFailed("comfy_start_timeout")
                     result = await session.run(["bash", "-s", "--", directory],
                                                stdin=scripts.LOG_TAIL, timeout=30)
                     for line in result.stdout.splitlines()[-40:]:
@@ -377,6 +384,8 @@ class ProvisionService:
                     raise _StepFailed("comfy_start_timeout")
                 job.log("[verify] ComfyUI is ready")
                 probe = await run_probe(session, install_dir)
+                if verify_only and not probe.comfyui_ready:
+                    raise _StepFailed("comfy_start_timeout")
             if job.managed:
                 await self._colab.guard_job(job.id, check_idle=False)
             await asyncio.to_thread(self._servers.save_probe, user_id, server_id, target, probe)

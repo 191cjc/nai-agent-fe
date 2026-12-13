@@ -5,7 +5,7 @@ import ipaddress
 import socket
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -21,6 +21,8 @@ MAX_ATTEMPTS = 12
 RETRY_SECONDS = 300
 BRIDGE_SECONDS = 240
 STATUS_SECONDS = 15
+RECHECK_SECONDS = 60
+RECHECK_INTERVAL = 5
 CONSENT_SECONDS = 300
 COLAB_BRIDGE = ("127.0.0.1", 2302, "root")
 _LOCAL_NAMES = ("localhost", "localhost.localdomain", "ip6-localhost")
@@ -122,6 +124,7 @@ class _Runtime:
     assignment: str = field(repr=False)
     bridge: str = field(repr=False)
     external: _SavedBridge | None = field(default=None, repr=False)
+    resident: bool = False
 
 
 @dataclass
@@ -137,6 +140,10 @@ class _Challenge:
 class _Blocked(Exception):
     def __init__(self, view: ColabStatus):
         self.view = view
+
+
+class _Recheck(_Blocked):
+    """A read was inconclusive; never authorize work from the cached result."""
 
 
 class ColabService:
@@ -156,6 +163,7 @@ class ColabService:
         self._stop = asyncio.Event()
         self._lock = asyncio.Lock()
         self._refresh_at = 0.0
+        self._recheck_until = 0.0
 
     def _require_owner(self, user_id: str) -> None:
         if not self._owner or user_id != self._owner:
@@ -206,6 +214,29 @@ class ColabService:
         if self._database and await asyncio.to_thread(self._training_active):
             raise _Blocked(ColabStatus(state="blocked", reason="training_active"))
 
+    def _handoff_candidate(self, saved: _SavedBridge, current_job: str | None):
+        if not self._database:
+            return None
+        with self._database.connect() as connection:
+            return connection.execute(
+                "SELECT server.install_dir, EXISTS (SELECT 1 FROM comfy_provision_jobs job "
+                "WHERE job.server_id = server.id AND job.user_id = server.user_id "
+                "AND job.status = 'succeeded' AND job.step = 'verify') AS verified "
+                "FROM comfy_servers server WHERE server.id = ? AND server.user_id = ? "
+                "AND NOT EXISTS (SELECT 1 FROM comfy_provision_jobs job "
+                "WHERE job.server_id = server.id AND job.status = 'running' AND job.id IS NOT ?) "
+                "AND NOT EXISTS (SELECT 1 FROM comfy_runs run "
+                "WHERE run.server_id = server.id AND run.status IN ('running','stopping'))",
+                (saved.server_id, saved.owner, current_job),
+            ).fetchone()
+
+    async def _idle_comfy(self, saved: _SavedBridge) -> bool:
+        current_job = self._job[2] if self._job else None
+        candidate = await asyncio.to_thread(self._handoff_candidate, saved, current_job)
+        return bool(candidate and candidate["verified"]
+                    and await self._host.only_idle_comfy(candidate["install_dir"])
+                    and await self._host.comfy_ready())
+
     async def _reuse_offer(self, user_id: str, reason: str | None = None) -> ColabStatus:
         saved = await asyncio.to_thread(self._saved_bridge, user_id)
         unavailable = ColabStatus(state="external" if self._owner else "disabled")
@@ -243,7 +274,12 @@ class ColabService:
 
     async def _check_reuse(self, runtime: _Runtime) -> None:
         await self._check_external(runtime.external, runtime.bridge)
-        if await self._host.assignment() != (runtime.gpu, runtime.assignment):
+        try:
+            assignment = await self._host.assignment()
+        except (HostError, OSError):
+            raise _Recheck(ColabStatus(state="blocked", gpu=runtime.gpu,
+                                       reason="session_unknown")) from None
+        if assignment != (runtime.gpu, runtime.assignment):
             raise _Blocked(ColabStatus(state="external", reason="runtime_changed"))
         await self._check_external(runtime.external, runtime.bridge)
 
@@ -274,7 +310,9 @@ class ColabService:
                 if await self._host.probe() != runtime.gpu:
                     raise _Blocked(ColabStatus(state="external", reason="gpu_mismatch"))
                 if not await self._host.gpu_idle():
-                    raise _Blocked(ColabStatus(state="external", reason="gpu_busy"))
+                    if not await self._idle_comfy(offer.saved):
+                        raise _Blocked(ColabStatus(state="external", reason="gpu_busy"))
+                    runtime = replace(runtime, resident=True)
                 try:
                     mounted = await self._host.drive_mounted()
                 except HostError:
@@ -282,6 +320,10 @@ class ColabService:
                 if not mounted:
                     raise _Blocked(ColabStatus(state="external", reason="drive_unavailable"))
                 await self._check_reuse(runtime)
+                if self._database and not await asyncio.to_thread(
+                    self._handoff_candidate, offer.saved, None,
+                ):
+                    raise _Blocked(ColabStatus(state="external", reason="gpu_busy"))
             except _Blocked as error:
                 return await self._reuse_offer(user_id, error.view.reason)
             except RemoteError:
@@ -313,11 +355,25 @@ class ColabService:
     async def _refresh(self, *, check_idle: bool = False) -> None:
         previous = self._view
         try:
+            if self._recheck_until and time.monotonic() >= self._recheck_until:
+                raise _Blocked(previous)
             current = await self._inspect(check_idle=check_idle)
+            if self._recheck_until and time.monotonic() >= self._recheck_until:
+                raise _Blocked(previous)
+        except _Recheck as error:
+            now = time.monotonic()
+            if (self._runtime and self._runtime.external and self._healthy and not self._job
+                    and (not self._recheck_until or now < self._recheck_until)):
+                self._recheck_until = self._recheck_until or now + RECHECK_SECONDS
+                self._refresh_at = min(now + RECHECK_INTERVAL, self._recheck_until)
+                self._view = error.view
+                return
+            current = error.view
         except _Blocked as error:
             current = error.view
         except Exception:
             current = ColabStatus(state="blocked", reason="session_unknown")
+        self._recheck_until = 0.0
         if (self._view is not previous and current is not None
                 and current.state in ("mounted", "provisioning", "ready")):
             return
@@ -367,9 +423,15 @@ class ColabService:
             view = await self._drive_status(runtime, self._view.attempt)
             if view.state in ("drive_required", "blocked"):
                 raise _Blocked(ColabStatus(state="external", reason="drive_unavailable"))
-            if check_idle and not await self._host.gpu_idle():
-                raise _Blocked(ColabStatus(state="external", reason="gpu_busy"))
+            if check_idle:
+                idle = (await self._idle_comfy(runtime.external) if runtime.resident
+                        else await self._host.gpu_idle())
+                if not idle:
+                    raise _Blocked(ColabStatus(state="external", reason="gpu_busy"))
             await self._check_reuse(runtime)
+            if self._healthy and view.state == "mounted":
+                raise _Recheck(ColabStatus(state="blocked", gpu=runtime.gpu,
+                                           reason="provision_failed"))
             return view
         await self._check_ownership()
         if not await self._host.controller_ready():
@@ -399,7 +461,10 @@ class ColabService:
         gpu = runtime.gpu
         try:
             mounted = await self._host.drive_mounted()
-        except HostError:
+        except HostError as error:
+            if runtime.external and isinstance(error, colab_host.HostUnavailable):
+                raise _Recheck(ColabStatus(state="blocked", gpu=gpu,
+                                           reason="drive_unavailable")) from None
             return ColabStatus(state="blocked", gpu=gpu, reason="drive_unavailable")
         if not mounted:
             reason = self._view.reason if self._view.state == "drive_required" else None
@@ -431,6 +496,9 @@ class ColabService:
                 raise ComfyFailure(409, "colab_not_ready", "The saved bridge has changed")
             if self._task is None:
                 await self._refresh(check_idle=not drawing and not self._job and not self._healthy)
+                if self._recheck_until:
+                    raise ComfyFailure(409, "colab_not_ready", "Rechecking Colab connectivity",
+                                       retryable=True)
                 if (getattr(target, "comfy_port", DEFAULT_COMFY_PORT) == DEFAULT_COMFY_PORT
                         and (self._view.state == "ready"
                              or not drawing and self._view.state == "mounted")):
@@ -458,19 +526,20 @@ class ColabService:
                                      reason=None if success else "provision_failed")
             self._refresh_at = 0
 
-    async def guard_job(self, job_id: str, *, check_idle: bool = True) -> None:
+    async def guard_job(self, job_id: str, *, check_idle: bool = True) -> bool:
+        """Return whether the job may only verify an already running website process."""
         async with self._lock:
             job = self._job
             if job and job[2] == job_id:
                 if job[0].external:
-                    await self._refresh(check_idle=check_idle)
+                    await self._refresh(check_idle=check_idle or job[0].resident)
                     if self._job is job and self._view.state == "provisioning":
-                        return
+                        return job[0].resident
                 else:
                     try:
                         await self._check_runtime(job[0])
                         if await self._host.drive_mounted() and self._job is job:
-                            return
+                            return False
                     except (_Blocked, HostError, OSError):
                         pass
         raise ComfyFailure(409, "colab_not_ready", "Colab provisioning is no longer valid")

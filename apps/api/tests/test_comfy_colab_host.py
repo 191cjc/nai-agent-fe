@@ -3,18 +3,21 @@
 import asyncio
 import base64
 import hashlib
+import http.client
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock, call
 
 import pytest
 
 from novelai_api.comfy import colab_host
-from novelai_api.comfy.colab_host import ColabHost, HostError
+from novelai_api.comfy.colab_host import ColabHost, HostError, HostUnavailable
 
 CLI = "/var/lib/novelai/colab-cli/colab.sh"
 EMPTY = b"[colab] No active sessions found on server.\n"
@@ -444,6 +447,202 @@ def test_external_observation_timeout_is_not_readiness(execute, operation):
     execute.assert_awaited_once()
 
 
+@pytest.mark.parametrize("directory", [
+    "", " ", "/", ".", "relative", "/dir/", "/dir/.", "/dir/../root", "/dir//other",
+    "/bad\n", "/two words", "/$(false)", "/dir;false", "/" + "a" * 200, 12,
+    "/content/drive", "/content/drive/MyDrive", "/proc/self", "/dev/fd", "/sys",
+])
+def test_only_idle_comfy_rejects_unsafe_saved_paths_before_ssh(execute, directory):
+    assert not asyncio.run(ColabHost().only_idle_comfy(directory))
+    execute.assert_not_called()
+
+
+@pytest.mark.parametrize(("directory", "code", "output", "expected"), [
+    (None, 0, b"", True), ("/custom/dir", 0, b"", True), (None, 1, b"", False),
+    (None, 255, b"private-sentinel", False), (None, 0, b"unexpected", False),
+    (None, None, b"", False),
+])
+def test_only_idle_comfy_uses_pinned_ssh(execute, directory, code, output, expected, capsys):
+    if code is None:
+        execute.side_effect = TimeoutError()
+    else:
+        reply(execute, code, output)
+    assert asyncio.run(ColabHost().only_idle_comfy(directory)) is expected
+    execute.assert_awaited_once()
+    *transport, command = execute.call_args.args
+    assert tuple(transport) == colab_host._SSH
+    assert shlex.split(command) == [
+        "/usr/bin/python3", "-IBS", "-c", colab_host._IDLE_COMFY_CHECK, directory or "",
+    ]
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.fixture
+def idle_comfy(tmp_path, monkeypatch, capsys, caplog):
+    directory = tmp_path / "comfyui-nai"
+    (directory / "ComfyUI").mkdir(parents=True)
+    marker = directory / "comfyui.pid"
+    marker.write_bytes(b"4321\n")
+    python = directory / "venv/bin/python"
+    python.parent.mkdir(parents=True)
+    interpreter = tmp_path / "python3"
+    interpreter.touch()
+    python.symlink_to(interpreter)
+    proc = tmp_path / "proc"
+    process = proc / "4321"
+    (process / "fd").mkdir(parents=True)
+    (process / "cwd").symlink_to(directory / "ComfyUI")
+    (process / "exe").symlink_to(interpreter)
+    (process / "fd/5").symlink_to("socket:[456]")
+    command = process / "cmdline"
+    args = [str(python), "main.py", "--listen", "127.0.0.1", "--port", "8188",
+            "--disable-auto-launch", ""]
+    command.write_bytes("\0".join(args).encode())
+    tcp = proc / "net/tcp"
+    tcp.parent.mkdir()
+    tcp.write_bytes(
+        b"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when "
+        b"retrnsmt uid timeout inode\n"
+        b"  0: 0100007F:1FFC 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 456\n"
+    )
+    gpu = Mock(return_value=Mock(stdout=b"4321\n", stderr=b""))
+    monkeypatch.setattr(subprocess, "run", gpu)
+    client = MagicMock()
+    monkeypatch.setattr(http.client, "HTTPConnection", client)
+    response = client.return_value.getresponse.return_value.__enter__.return_value
+    response.status = 200
+    response.read.return_value = b'{"exec_info":{"queue_remaining":0}}'
+    response.length = len(response.read.return_value)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def check(saved=str(directory), hy_tmp=None):
+        roots = {"/proc": proc, "/hy-tmp": hy_tmp or tmp_path / "absent"}
+        paths = SimpleNamespace(Path=lambda name: roots.get(name, Path(name)))
+        with monkeypatch.context() as patch:
+            patch.setitem(sys.modules, "pathlib", paths)
+            patch.setattr(sys, "argv", ["-c", saved])
+            try:
+                exec(colab_host._IDLE_COMFY_CHECK, {})
+            except SystemExit as error:
+                assert error.code == 1
+                return False
+        return True
+
+    yield SimpleNamespace(check=check, directory=directory, marker=marker, command=command,
+                          process=process, tcp=tcp, gpu=gpu, client=client, response=response)
+    assert capsys.readouterr() == ("", "")
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("dynamic", [True, False])
+def test_idle_comfy_verifies_both_start_variants_and_reads_only_count(idle_comfy, dynamic):
+    probe = idle_comfy
+    if dynamic:
+        probe.command.write_bytes(probe.command.read_bytes() + b"--disable-dynamic-vram\0")
+    assert probe.check()
+    assert probe.gpu.call_args_list == [call(
+        ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"],
+        capture_output=True, timeout=3, check=True,
+    )] * 2
+    probe.client.assert_called_once_with("127.0.0.1", 8188, timeout=2)
+    probe.client.return_value.request.assert_called_once_with("GET", "/prompt")
+    probe.response.read.assert_called_once_with(1025)
+    probe.client.return_value.close.assert_called_once_with()
+
+
+def test_idle_comfy_default_matches_probe_without_searching_other_directories(idle_comfy, tmp_path):
+    assert idle_comfy.check(saved="")
+    assert not idle_comfy.check(saved="", hy_tmp=idle_comfy.directory)
+    assert idle_comfy.check(saved="", hy_tmp=tmp_path)
+    assert not idle_comfy.check(saved=str(tmp_path / "another"))
+
+
+@pytest.mark.parametrize("output", [b"", b"888\n", b"4321\n888\n", b"4321\n4321\n",
+                                    b"4321\n\n", b"4321\r\n", b"private-sentinel"])
+def test_idle_comfy_requires_one_exact_compute_pid(idle_comfy, output):
+    idle_comfy.gpu.return_value.stdout = output
+    assert not idle_comfy.check()
+    idle_comfy.client.assert_not_called()
+
+
+@pytest.mark.parametrize("problem", [
+    "missing", "symlink", "hardlink", "fifo", "two-pids", "cwd", "exe", "fd", "directory-link",
+])
+def test_idle_comfy_requires_own_marker_process_and_socket(idle_comfy, tmp_path, problem):
+    probe = idle_comfy
+    directory = probe.directory
+    if problem == "missing":
+        probe.marker.unlink()
+    elif problem == "symlink":
+        target = probe.marker.rename(tmp_path / "other")
+        probe.marker.symlink_to(target)
+    elif problem == "hardlink":
+        (tmp_path / "other").hardlink_to(probe.marker)
+    elif problem == "fifo":
+        probe.marker.unlink()
+        os.mkfifo(probe.marker)
+    elif problem == "two-pids":
+        probe.marker.write_bytes(b"4321\n4321\n")
+    elif problem == "directory-link":
+        directory = tmp_path / "link"
+        directory.symlink_to(probe.directory)
+    else:
+        link = probe.process / ("fd/5" if problem == "fd" else problem)
+        link.unlink()
+        link.symlink_to("socket:[789]" if problem == "fd" else tmp_path)
+    assert not probe.check(saved=str(directory))
+    probe.client.assert_not_called()
+
+
+@pytest.mark.parametrize(("field", "old", "new"), [
+    ("command", b"venv", b"other"), ("command", b"main.py", b"other/main.py"),
+    ("command", b"127.0.0.1", b"0.0.0.0"), ("command", b"8188", b"8189"),
+    ("command", b"--disable-auto-launch", b"--disable-auto-launch\0--extra"),
+    ("tcp", b"0100007F", b"00000000"), ("tcp", b"1FFC", b"1FFD"),
+    ("tcp", b"0A", b"01"), ("tcp", b"456", b"0"), ("tcp", b"456", b"private-sentinel"),
+])
+def test_idle_comfy_rejects_foreign_process_or_listener(idle_comfy, field, old, new):
+    path = getattr(idle_comfy, field)
+    path.write_bytes(path.read_bytes().replace(old, new))
+    assert not idle_comfy.check()
+    idle_comfy.client.assert_not_called()
+
+
+def test_idle_comfy_rejects_ambiguous_listener(idle_comfy):
+    table = idle_comfy.tcp.read_bytes()
+    idle_comfy.tcp.write_bytes(table + table.splitlines(keepends=True)[1])
+    assert not idle_comfy.check()
+    idle_comfy.client.assert_not_called()
+
+
+@pytest.mark.parametrize("body", [
+    b"", b"private-sentinel", b"{}", b'{"exec_info":{}}', b'{"exec_info":{"queue_remaining":1}}',
+    b'{"exec_info":{"queue_remaining":false}}', b'{"exec_info":{"queue_remaining":"0"}}',
+    b'{"exec_info":{"queue_remaining":0.0}}', b'{"exec_info":{"queue_remaining":-1}}',
+    b'{"exec_info":{"queue_remaining":1,"queue_remaining":0}}',
+    b'{"exec_info":{"queue_remaining":0}}' + b" " * 1024,
+])
+def test_idle_comfy_rejects_busy_and_invalid_queue_counts(idle_comfy, body):
+    idle_comfy.response.read.return_value = body
+    idle_comfy.response.length = len(body)
+    assert not idle_comfy.check()
+
+
+@pytest.mark.parametrize("problem", ["redirect", "timeout", "truncated", "gpu-changed"])
+def test_idle_comfy_fails_closed_on_http_error_or_resumed_compute(idle_comfy, problem):
+    if problem == "redirect":
+        idle_comfy.response.status = 302
+    elif problem == "timeout":
+        idle_comfy.response.read.side_effect = TimeoutError("private-sentinel")
+    elif problem == "truncated":
+        idle_comfy.response.length += 1
+    else:
+        resumed = Mock(stdout=b"4321\n789\n", stderr=b"")
+        idle_comfy.gpu.side_effect = [idle_comfy.gpu.return_value, resumed]
+    assert not idle_comfy.check()
+    idle_comfy.client.return_value.request.assert_called_once_with("GET", "/prompt")
+
+
 @pytest.mark.parametrize(("code", "mounted"), [(0, True), (10, False)])
 def test_drive_probe_checks_only_fixed_mount_and_directory(execute, code, mounted):
     reply(execute, code, b"")
@@ -455,13 +654,26 @@ def test_drive_probe_checks_only_fixed_mount_and_directory(execute, code, mounte
     assert "listdir" not in command and "scandir" not in command
 
 
+@pytest.mark.parametrize("timeout", [True, False])
+def test_drive_probe_distinguishes_inconclusive_ssh_transport(execute, timeout, capsys):
+    if timeout:
+        execute.side_effect = TimeoutError()
+    else:
+        reply(execute, 255, b"private ssh error")
+    with pytest.raises(HostUnavailable, match="^Colab host operation failed$"):
+        asyncio.run(ColabHost().drive_mounted())
+    execute.assert_awaited_once()
+    assert capsys.readouterr() == ("", "")
+
+
 @pytest.mark.parametrize(("code", "output"), [
-    (255, b"private ssh error"), (1, b""), (127, b""), (0, b"unexpected"), (10, b"private"),
+    (1, b""), (127, b""), (0, b"unexpected"), (10, b"private"),
 ])
 def test_drive_probe_never_turns_errors_into_mount_attempts(execute, code, output):
     reply(execute, code, output)
-    with pytest.raises(HostError, match="^Colab host operation failed$"):
+    with pytest.raises(HostError, match="^Colab host operation failed$") as failure:
         asyncio.run(ColabHost().drive_mounted())
+    assert failure.type is HostError
 
 
 @pytest.mark.parametrize(("mountpoint", "readable", "expected"), [

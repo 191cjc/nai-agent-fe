@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..db import Database
 from . import scripts
-from .colab import ColabService, is_colab_target
+from .colab import RECHECK_INTERVAL, ColabService, is_colab_target
 from .images import FORMATS, ComfyImageStore, InvalidImage, StorageUnavailable, inspect_image
 from .profiles import CUSTOM_IMAGE_DIR
 from .scene import (
@@ -822,7 +822,9 @@ class RunService:
                     await self._drive(session, server_id, target,
                                       managed_run=run["id"] if managed else None)
             except (RemoteError, ComfyFailure) as exception:
-                if (managed and isinstance(exception, ComfyFailure)
+                rechecking = (managed and isinstance(exception, ComfyFailure)
+                              and exception.code == "colab_not_ready" and exception.retryable)
+                if (managed and isinstance(exception, ComfyFailure) and not rechecking
                         and await asyncio.to_thread(self.store.inflight_item, run["id"]) is None):
                     if run["status"] == "stopping":
                         await asyncio.to_thread(self.store.finish_run, run["id"], "stopped")
@@ -839,6 +841,9 @@ class RunService:
                 if exception.code == "comfy_unreachable":
                     await self._auto_start(run["user_id"], server_id)
                 await self._settle_stopping_offline(server_id)
+                if rechecking:
+                    await self._sleep(server_id, min(delay, RECHECK_INTERVAL))
+                    continue
                 await self._sleep(server_id, delay)
                 delay = min(delay * 2, self._backoff[1])
             except asyncio.CancelledError:
