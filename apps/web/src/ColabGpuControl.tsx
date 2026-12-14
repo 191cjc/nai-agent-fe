@@ -1,11 +1,38 @@
 import { useEffect, useState } from 'react'
 import { observer } from 'mobx-react-lite'
-import { ChevronDown, ExternalLink, RefreshCw, Square, X } from 'lucide-react'
+import { Check, ChevronDown, Copy, ExternalLink, RefreshCw, Square, X } from 'lucide-react'
 import { COLAB_REASONS, COLAB_STATES, type ColabGpu, type ColabStore } from './comfy-colab.ts'
 import type { ComfyStore } from './comfy-store'
 import { ProvisionJobView, time } from './ComfyShared'
 
 const gib = (bytes: number | null) => bytes === null ? '—' : `${(bytes / 1024 ** 3).toFixed(1)} GiB`
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Fall back to temporary textarea selection copy when async clipboard fails.
+  }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    area.style.pointerEvents = 'none'
+    document.body.appendChild(area)
+    area.focus()
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
 
 const ColabStart = observer(({ colab }: { colab: ColabStore }) => {
   const [gpu, setGpu] = useState<ColabGpu>('A100')
@@ -82,9 +109,38 @@ export const ColabGpuPopover = observer(({ store, onClose }: { store: ComfyStore
     return colab.dismissConsent
   }, [store, colab])
 
+  const [copiedRequestId, setCopiedRequestId] = useState<string | null>(null)
+  const [manualLink, setManualLink] = useState<string | null>(null)
+
   useEffect(() => {
     if (status?.state !== 'mounted' && store.connectConfirm?.colab) store.dismissConnectConfirm()
   }, [status?.state, store])
+
+  useEffect(() => {
+    if (status?.state !== 'authorizing' || !requestId) {
+      setCopiedRequestId(null)
+      setManualLink(null)
+    } else if (copiedRequestId && copiedRequestId !== requestId) {
+      setCopiedRequestId(null)
+      setManualLink(null)
+    }
+  }, [status?.state, requestId, copiedRequestId])
+
+  const copyConsent = async (id: string) => {
+    setManualLink(null)
+    const outcome = await colab.copyConsent(id, copyTextToClipboard)
+    if (!outcome) {
+      setCopiedRequestId(null)
+      return
+    }
+    if (outcome.copied) {
+      setCopiedRequestId(id)
+      setManualLink(null)
+    } else {
+      setCopiedRequestId(null)
+      setManualLink(outcome.fallbackUrl)
+    }
+  }
 
   const label = status ? COLAB_STATES[status.state] : error ? '状态未知' : '查询中…'
   const showAttempt = Boolean(status && (status.attempt > 0 || colab.cancellable))
@@ -144,13 +200,27 @@ export const ColabGpuPopover = observer(({ store, onClose }: { store: ComfyStore
           </button>
         </div>}
 
-        {status?.state === 'authorizing' && requestId && <div className="comfy-colab-actions">
-          <button type="button" className={colab.canConfirm ? 'secondary' : 'primary'} disabled={!!pending}
-            onClick={() => void colab.consent(requestId, window.open.bind(window))}>
-            <ExternalLink size={14} aria-hidden="true" />{pending === 'consent' ? '核对中…' : colab.canConfirm ? '重新打开授权页' : '前往 Google 授权'}
-          </button>
-          <button type="button" className={colab.canConfirm ? 'primary' : 'secondary'} disabled={!!pending || !colab.canConfirm}
-            onClick={() => void colab.confirm(requestId)}>{pending === 'confirm' ? '确认中…' : '我已完成授权'}</button>
+        {status?.state === 'authorizing' && requestId && <div className="comfy-colab-auth">
+          <div className="comfy-colab-actions">
+            <button type="button" className={colab.canConfirm ? 'secondary' : 'primary'} disabled={!!pending}
+              onClick={() => { setManualLink(null); void colab.consent(requestId, window.open.bind(window)) }}>
+              <ExternalLink size={14} aria-hidden="true" />{pending === 'consent' ? '核对中…' : colab.canConfirm ? '重新打开授权页' : '前往 Google 授权'}
+            </button>
+            <button type="button" className="secondary" disabled={!!pending}
+              onClick={() => void copyConsent(requestId)}>
+              {copiedRequestId === requestId ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+              {pending === 'copy' ? '获取中…' : copiedRequestId === requestId ? '已复制链接' : '复制授权链接'}
+            </button>
+            <button type="button" className={colab.canConfirm ? 'primary' : 'secondary'} disabled={!!pending || !colab.canConfirm}
+              onClick={() => { setManualLink(null); setCopiedRequestId(null); void colab.confirm(requestId) }}>
+              {pending === 'confirm' ? '确认中…' : '我已完成授权'}
+            </button>
+          </div>
+          {manualLink && <div className="comfy-colab-copy-fallback">
+            <input type="text" readOnly value={manualLink} aria-label="Google Drive 授权链接"
+              onFocus={event => event.currentTarget.select()} onClick={event => event.currentTarget.select()} />
+            <p className="subtle">未能自动写入剪贴板，请手动复制上方链接并在已登录 Google 的浏览器打开，完成后点击「我已完成授权」。</p>
+          </div>}
         </div>}
 
         {colab.mounted && <div className="comfy-colab-row">

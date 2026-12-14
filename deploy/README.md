@@ -24,9 +24,10 @@ rclone, SFTP fallback or new website training on this bridge.
 
 Follow [the SSH-only host and consent setup](colab/README.md) **before**
 enabling the owner. The old bridge is incompatible even if prefetch is off.
-The staged scripts, reviewed CLI version and root-owned consent policy are
-checked before acquisition. The real Google client, scope and callback still
-require independent operator validation. Fail closed on a mismatch. Stage
+The staged scripts, reviewed CLI version and optional root-owned consent policy
+are checked before acquisition. When no consent policy file is present, Drive
+authorization validates HTTPS `accounts.google.com` OAuth URLs (with Google
+callbacks only); if a policy file is installed, invalid files fail closed. Stage
 these host changes only during a separately approved idle window, never on
 an active training bridge. Install the fixed path trigger below as part of
 that setup. It cannot run a browser-supplied command, start another unit, or

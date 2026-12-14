@@ -15,7 +15,7 @@ from typing import Literal
 
 import asyncssh
 
-from .colab_mount import consent_policy, run_mount
+from .colab_mount import optional_consent_policy, run_mount
 from .colab_mount import valid_consent_url as valid_consent_url
 from .servers import validate_install_dir
 
@@ -255,7 +255,8 @@ def _bridge_file(name: str, flags: int) -> Iterator[int]:
 
 
 def _mount_command() -> tuple[str, ...]:
-    if not consent_policy():
+    ok, _ = optional_consent_policy()
+    if not ok:
         raise HostError()
     for name, digest in _STAGED.items():
         with _bridge_file(name, os.O_RDONLY) as descriptor:

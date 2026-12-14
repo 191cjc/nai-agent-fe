@@ -40,17 +40,22 @@ def isolated(monkeypatch, tmp_path):
     return policy
 
 
-def test_consent_requires_secure_exact_policy(isolated, monkeypatch):
+def test_consent_policy_is_optional_but_strict_when_present(isolated, monkeypatch):
+    assert colab_mount.optional_consent_policy() == (True, POLICY)
     assert valid_consent_url(challenge())
     isolated.chmod(0o666)
+    assert colab_mount.optional_consent_policy() == (False, None)
     assert not valid_consent_url(challenge())
     isolated.chmod(0o600)
     other = isolated.rename(isolated.with_suffix(".other"))
-    assert not valid_consent_url(challenge())
+    assert colab_mount.optional_consent_policy() == (True, None)
+    assert valid_consent_url(challenge())
     isolated.symlink_to(other)
+    assert colab_mount.optional_consent_policy() == (False, None)
     assert not valid_consent_url(challenge())
     monkeypatch.setattr(colab_mount, "_POLICY", other)
     monkeypatch.setattr(colab_mount, "_POLICY_OWNER", os.getuid() + 1)
+    assert colab_mount.optional_consent_policy() == (False, None)
     assert not valid_consent_url(challenge())
 
 
@@ -66,6 +71,7 @@ def test_consent_requires_secure_exact_policy(isolated, monkeypatch):
 ])
 def test_invalid_operator_policy_cannot_enable_controller(isolated, policy):
     isolated.write_text(policy)
+    assert colab_mount.optional_consent_policy() == (False, None)
     assert colab_mount.consent_policy() is None
 
 
@@ -279,3 +285,52 @@ def test_deadline_kills_unresponsive_child(synthetic, monkeypatch):
     with pytest.raises(TimeoutError):
         asyncio.run(ColabHost().mount_drive(AsyncMock()))
     assert children[0].returncode is not None
+
+
+def test_default_consent_accepts_google_oauth_without_policy(isolated):
+    isolated.unlink()
+    assert colab_mount.optional_consent_policy() == (True, None)
+    assert valid_consent_url(challenge())
+    assert valid_consent_url(challenge(auth_path="/o/oauth2/auth"))
+    assert valid_consent_url(
+        challenge() + "&access_type=offline&prompt=consent&authuser=0&include_granted_scopes=true"
+    )
+    assert valid_consent_url(
+        "https://accounts.google.com/signin/oauth/consent?client_id=123-abc.apps.googleusercontent.com"
+        "&redirect_uri=https%3A%2F%2Fcolab.sandbox.google.com%2Fcallback&state=abc"
+    )
+    assert valid_consent_url(
+        "https://accounts.google.com/AccountChooser?"
+        + urlencode({"continue": challenge()})
+    )
+
+
+@pytest.mark.parametrize("url", [
+    None, "", challenge().replace("https://", "http://"), " " + challenge(), challenge() + "#",
+    challenge().replace("google.com/", "google.com.evil.invalid/"),
+    challenge().replace("google.com/", "google.com:443/"),
+    challenge().replace("accounts", "user:pass@accounts"),
+    challenge().replace("accounts", "example.invalid\\@accounts"),
+    challenge().replace("accounts", "acc\nounts"),
+    "https://accounts.google.com/o/oauth2/v2/auth",
+    "https://accounts.google.com/redirect?url=https://evil.invalid",
+    "https://accounts.google.com/o/oauth2/../evil?state=1",
+    challenge(redirect_uri="https://evil.invalid/callback"),
+    challenge(redirect_uri=POLICY["redirect_uri"] + "?continue=https://evil.invalid"),
+    challenge(redirect_uri="https://colab.research.google.com@evil.invalid/"),
+    "https://accounts.google.com/AccountChooser?authuser=0",
+    "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fevil.invalid%2Fphish",
+    challenge() + "&", challenge() + "%ZZ",
+])
+def test_default_consent_rejects_untrusted_urls_without_policy(isolated, url):
+    isolated.unlink()
+    assert not valid_consent_url(url)
+
+
+def test_private_mount_helper_works_without_policy_file(isolated, synthetic):
+    isolated.unlink()
+    children = synthetic("challenge")
+    consent = AsyncMock()
+    assert asyncio.run(ColabHost().mount_drive(consent)) is True
+    consent.assert_awaited_once_with(challenge())
+    children[0].stdin.write.assert_called_once_with(b"\n")

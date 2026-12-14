@@ -435,3 +435,63 @@ test('a lost POST response locks controls until a read succeeds; no raw error or
   assert.equal(store.error, '')
   assert.equal(store.cancellable, true)
 })
+
+
+test('copyConsent copies a validated authorization URL and enables confirmation without storing it on the store', async context => {
+  const { store, client, drive } = fixture(status('authorizing'))
+  context.after(store.reset)
+  await store.open()
+  const copied: string[] = []
+  const outcome = await store.copyConsent(requestId, async url => { copied.push(url); return true })
+  assert.deepEqual(outcome, { copied: true, fallbackUrl: null })
+  assert.deepEqual(copied, [consent.url])
+  assert.equal(store.canConfirm, true)
+  assert.ok(!Object.values(store).includes(consent.url))
+  await store.confirm(requestId)
+  assert.equal(store.canConfirm, false)
+  assert.equal(store.status?.state, 'verifying_drive')
+  assert.deepEqual(drive, [`consent:${requestId}`, `confirm:${requestId}`])
+
+  client.colab = async () => status('authorizing')
+  await store.refresh()
+  const fallback = await store.copyConsent(requestId, async () => false)
+  assert.deepEqual(fallback, { copied: false, fallbackUrl: consent.url })
+  assert.equal(store.canConfirm, true)
+  assert.ok(!Object.values(store).includes(consent.url))
+})
+
+test('copyConsent rejects untrusted URLs, stale challenges and mid-flight close', async context => {
+  const { store, client } = fixture(status('authorizing'))
+  context.after(store.reset)
+  const copied: string[] = []
+  const copy = async (url: string) => { copied.push(url); return true }
+  await store.open()
+  client.colabDriveConsent = async () => ({ url: 'https://evil.invalid/synthetic' })
+  const bad = await store.copyConsent(requestId, copy)
+  assert.equal(bad, null)
+  assert.equal(store.canConfirm, false)
+  assert.doesNotMatch(store.error, /synthetic/)
+  assert.equal(copied.length, 0)
+
+  client.colabDriveConsent = async () => consent
+  client.colab = async () => status('authorizing')
+  await store.refresh()
+  client.colab = async () => ({ ...status('authorizing'), request_id: replacementId })
+  const stale = await store.copyConsent(requestId, copy)
+  assert.equal(stale, null)
+  assert.equal(store.canConfirm, false)
+  assert.equal(copied.length, 0)
+
+  const pendingResp = deferred<unknown>()
+  let signal: AbortSignal | undefined
+  client.colab = async () => status('authorizing')
+  await store.refresh()
+  client.colabDriveConsent = async (_id, current) => { signal = current; return pendingResp.promise }
+  const inflight = store.copyConsent(requestId, copy)
+  store.close()
+  assert.ok(signal?.aborted)
+  pendingResp.resolve(consent)
+  assert.equal(await inflight, null)
+  assert.equal(store.canConfirm, false)
+  assert.deepEqual(copied, [])
+})

@@ -214,6 +214,9 @@
 .comfy-colab .primary { min-height: 36px; padding: 6px 12px; }
 .comfy-colab-actions .primary { flex: 1; min-width: 94px; }
 .comfy-colab-actions > button { display: inline-flex; justify-content: center; align-items: center; gap: 6px; min-height: 36px; white-space: nowrap; }
+.comfy-colab-auth { display: grid; gap: 8px; }
+.comfy-colab-copy-fallback { display: grid; gap: 4px; }
+.comfy-colab-copy-fallback input { width: 100%; height: 32px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--field); color: var(--text); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .comfy-tabs-sep { width: 1px; height: 18px; background: var(--line); align-self: center; margin: 0 4px; flex-shrink: 0; }
 .comfy-filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .comfy-cli-details { border-top: 1px solid var(--line); padding-top: 8px; }

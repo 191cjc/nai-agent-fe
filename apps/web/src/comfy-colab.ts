@@ -69,7 +69,7 @@ type ConsentTab = Pick<Window, 'closed' | 'close' | 'opener'> & {
 
 export class ColabStore {
   status: ColabStatus | null = null
-  pending: 'refresh' | 'start' | 'cancel' | 'reuse' | 'mount' | 'consent' | 'confirm' | null = null
+  pending: 'refresh' | 'start' | 'cancel' | 'reuse' | 'mount' | 'consent' | 'copy' | 'confirm' | null = null
   billing = false
   error = ''
   private openedRequest: string | null = null
@@ -121,7 +121,7 @@ export class ColabStore {
     this.epoch += 1
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
-    if (this.pending === 'refresh' || this.pending === 'consent') this.abort()
+    if (this.pending === 'refresh' || this.pending === 'consent' || this.pending === 'copy') this.abort()
     this.status = null
     this.openedRequest = null
     this.billing = false
@@ -135,7 +135,7 @@ export class ColabStore {
 
   dismissConsent(): void {
     this.openedRequest = null
-    if (this.pending === 'consent') {
+    if (this.pending === 'consent' || this.pending === 'copy') {
       this.abort()
       void this.refresh()
     }
@@ -215,6 +215,27 @@ export class ColabStore {
     })
   }
 
+  async copyConsent(
+    requestId: string,
+    copyText: (url: string) => Promise<boolean>,
+  ): Promise<{ copied: boolean; fallbackUrl: string | null } | null> {
+    if (!this.watching || this.pending || this.status?.state !== 'authorizing' || requestId !== this.status.request_id) return null
+    let result: { copied: boolean; fallbackUrl: string | null } | null = null
+    await this.request('copy', async signal => {
+      const url = consentUrl(await this.client.colabDriveConsent(requestId, signal))
+      signal.throwIfAborted()
+      const status = await this.client.colab(signal)
+      signal.throwIfAborted()
+      if (status.state !== 'authorizing' || status.request_id !== requestId || this.status?.request_id !== requestId) return status
+      const copied = await copyText(url).catch(() => false)
+      signal.throwIfAborted()
+      result = { copied, fallbackUrl: copied ? null : url }
+      runInAction(() => { this.openedRequest = requestId })
+      return status
+    })
+    return result
+  }
+
   async confirm(requestId: string): Promise<void> {
     if (!this.canConfirm || requestId !== this.openedRequest) return
     await this.request('confirm', signal => this.client.confirmColabDrive(requestId, signal))
@@ -252,7 +273,8 @@ export class ColabStore {
       this.status = status
       this.error = status ? '' : action === 'refresh' ? '无法读取状态，请稍后刷新。'
         : staleOffer ? '复用请求已失效，请刷新 Colab 状态后重新确认。'
-        : action === 'consent' ? '无法打开 Google 授权页，正在核对状态。' : '操作结果未知，正在核对状态。'
+        : action === 'consent' ? '无法打开 Google 授权页，正在核对状态。'
+        : action === 'copy' ? '无法获取 Google 授权链接，正在核对状态。' : '操作结果未知，正在核对状态。'
       if (status?.state === 'disabled') return
       const interval = !status || this.cancellable || ['stopping', 'allocated', 'bridging', 'checking_drive', 'mounting',
         'authorizing', 'verifying_drive', 'provisioning'].includes(status.state) ? 5000 : 15000

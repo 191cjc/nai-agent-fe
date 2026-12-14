@@ -281,7 +281,7 @@ def test_controller_requires_path_unit_port_and_files(monkeypatch, tmp_path, exe
     port = tmp_path / "nai2.port"
     monkeypatch.setattr(colab_host, "_CLI", cli)
     monkeypatch.setattr(colab_host, "_IDENTITY", identity)
-    monkeypatch.setattr(colab_host, "consent_policy", lambda: None)
+    monkeypatch.setattr(colab_host, "optional_consent_policy", lambda: (False, None))
     for path in (identity, cli, tmp_path / "host_ed25519.pub"):
         path.touch(mode=0o700)
     port.write_text("2302\n")
@@ -298,7 +298,9 @@ def test_controller_requires_path_unit_port_and_files(monkeypatch, tmp_path, exe
         shutil.copyfile(STAGED / name, tmp_path / name)
     bridge.chmod(0o700)
     assert not ready()
-    monkeypatch.setattr(colab_host, "consent_policy", lambda: {"verified": True})
+    monkeypatch.setattr(colab_host, "optional_consent_policy", lambda: (True, None))
+    assert ready()
+    monkeypatch.setattr(colab_host, "optional_consent_policy", lambda: (True, {"verified": True}))
     assert ready()
     assert execute.call_args_list[-2].args == (
         "/usr/bin/systemctl", "is-active", "novelai-colab-nai2.path",

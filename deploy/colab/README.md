@@ -32,14 +32,14 @@ Drive challenge shape, and synthetic tests do not validate Google's live flow.
    SSH endpoint. The website connects only to `root@127.0.0.1:2302` with the
    pinned host key. ComfyUI installation is a separate explicit action.
 
-## Consent policy
+## Optional strict consent policy
 
-The operator must independently verify the official Drive client and callback
-before enabling acquisition. Never enroll a URL from a failed request, record
-a live challenge, or use a synthetic test policy in production. If verification
-is unavailable or the shape differs, leave the feature disabled.
+By default, Drive authorization validates that the returned consent link is an
+HTTPS `accounts.google.com` OAuth URL whose `redirect_uri` / `continue` targets
+remain on `https://*.google.com`, without requiring a pre-installed policy file.
 
-Install `/etc/novelai-colab/drive-consent.json` as `root:novelai` mode `0640`
+If you additionally want exact `client_id` / `redirect_uri` pinning, install
+`/etc/novelai-colab/drive-consent.json` as `root:novelai` mode `0640`
 under a dedicated `root:novelai` mode `0750` directory. Do not change the
 permissions of `/etc/novelai`. The policy is a single ASCII JSON object of at
 most 2048 bytes with exactly these four string keys and no duplicates:
