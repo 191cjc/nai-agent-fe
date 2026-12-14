@@ -91,6 +91,12 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
     if purpose is None:
         raise ValueError("Preparation metadata is required")
     is_side = purpose.view in _SIDE_VIEWS
+    instruction = purpose.instruction.strip()
+    notes = purpose.design_notes.strip()
+    source_count = len(purpose.source_references)
+    has_front = purpose.front_reference is not None
+    has_base = purpose.base_reference is not None
+    total_images = source_count + int(has_front) + int(has_base)
     direction = {
         "front": (
             "Strict front view: head, torso, pelvis, legs and feet face directly toward "
@@ -147,23 +153,118 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
         "fingers straight and relaxed), legs straight and feet planted naturally side by side. "
         "Use a neutral expression and keep the head aligned with the body."
     )
-    lines = [
-        "Render this character as a clean, unshaded, flat-color anime character design sheet "
-        "with crisp uniform lineart and pure flat local base colours.",
-        f"Draw exactly one full-body {purpose.view} view as an orthographic character reference.",
-        direction,
-        pose_instruction,
-        "Preserve only the character's identity, facial features, proportions, hair, eyes, "
-        "outfit construction, accessories, patterns and exact base (local) colours from the "
-        "attached source images.",
-        "Use the references for character identity and design only. Do NOT replicate the source "
-        "images' rendering style, painterly brushwork, gradients, shading, lighting, cast "
-        "shadows, ambient occlusion, rim light, glow effects or colored ambient tint, and do "
-        "not copy their pose, gesture, expression, gaze, camera angle or composition.",
-        "Left and right always mean the character's anatomical left and right, not the "
-        "viewer's. Keep each asymmetric feature attached to the same anatomical side and "
-        "body part when rotating the view. Never mirror, swap sides, duplicate or relocate "
-        "an accessory to make it visible; do not invent a matching counterpart.",
+
+    lines: list[str] = []
+    if has_base:
+        lines.append(
+            f"TASK: Perform a localized revision of the last attached image (image {total_images}, "
+            "the selected base version) to produce one clean, unshaded, flat-color anime "
+            f"character design sheet showing exactly one full-body {purpose.view} view on a "
+            "solid pure-white background. Keep every part of the base version that is already "
+            "accurate (face, hair, proportions, pose and all unchanged outfit parts), and modify "
+            "ONLY the specific errors or requested changes while consulting the earlier source "
+            "reference(s) for exact garment shapes, cutouts, trims and local base colours."
+        )
+    else:
+        lines.append(
+            "TASK: Accurately reproduce this exact character and their complete outfit as a "
+            "clean, unshaded, flat-color anime character design sheet with crisp uniform lineart "
+            f"and pure flat local base colours, showing exactly one full-body {purpose.view} view "
+            "as an orthographic character reference on a solid pure-white background. Treat the "
+            "attached references as an exact garment blueprint — preserve EVERY outfit piece, "
+            "cut, silhouette, layer, asymmetry, pattern and true local base colour while "
+            "converting ONLY the pose, camera angle and rendering into a clean orthographic sheet."
+        )
+    if instruction:
+        lines.append(
+            "HIGHEST PRIORITY USER REVISION INSTRUCTION (MUST FOLLOW OVER ANY CONFLICTING IMAGE "
+            "DETAIL — where this modifies, adds or removes any clothing, hair, accessory, colour "
+            "or structural detail compared to the source or base images, obey this strictly): "
+            f"{instruction}"
+        )
+    if notes:
+        lines.append(
+            "CONFIRMED SHARED DESIGN NOTES (AUTHORITATIVE STRUCTURAL SPEC — follow these exact "
+            "garment layers, lengths, exclusions and anatomical left/right placements over any "
+            f"ambiguity in the references): {notes}"
+        )
+
+    if source_count == 1:
+        lines.append(
+            "ATTACHED IMAGES — Attached image 1 is the original character design reference "
+            "(extract exact identity, facial features, proportions, hair, eyes, garment "
+            "construction, patterns and true local base colours; exclude background scenery, "
+            "furniture, props and VFX)."
+        )
+    else:
+        lines.append(
+            f"ATTACHED IMAGES — Attached images 1 to {source_count} are the original character "
+            "design references of the same character (combine visible outfit details across them "
+            "and use closer or clearer views to resolve bodice cuts, sleeves, trims and "
+            "accessories; exclude background scenery, furniture, props and VFX)."
+        )
+    if has_front:
+        front_idx = source_count + 1
+        if is_side:
+            lines.append(
+                f"Attached image {front_idx} is the confirmed front view — treat it as the "
+                "PRIMARY visual anchor for proportions, garment construction, sleeve/hem lengths, "
+                "colours and anatomical attachment sides, using the original reference(s) only to "
+                "supplement fine patterns and side/rear details not visible from the front. "
+                "Rotate the ENTIRE character 90 degrees into the requested pure side profile "
+                "with arms hanging straight down at the sides; do not copy the front view's "
+                "open A-pose arms, floating hands or front-facing torso and legs."
+            )
+        else:
+            lines.append(
+                f"Attached image {front_idx} is the confirmed front view — treat it as the "
+                "PRIMARY visual anchor for proportions, garment construction, sleeve/hem lengths, "
+                "colours and anatomical attachment sides, using the original reference(s) only to "
+                "supplement fine patterns and rear/side details not visible from the front. "
+                "Rotate this same design to the requested view; do not copy its front-facing "
+                "pose or camera."
+            )
+    if has_base:
+        preceding = (
+            "the original character design references and the confirmed front view"
+            if has_front else "the original character design references"
+        )
+        lines.append(
+            f"The last attached image is the selected base version to correct (image "
+            f"{total_images}); the preceding images are {preceding}. Preserve all "
+            "already-accurate regions of the base version (face, hair, proportions and unchanged "
+            "outfit sections) rather than redesigning them. Correct any pose or view errors in "
+            f"the base to match the required {pose_label} and exact view below, and flatten away "
+            "any shadows, shading, gradients, painterly rendering, colored lighting or ground "
+            "shadow present in the base."
+        )
+
+    lines.extend([
+        "OUTFIT FIDELITY (CRITICAL — ZERO REDESIGN): Faithfully reproduce every garment piece "
+        "from top to bottom exactly as designed in the reference(s): headwear, collar/neckline, "
+        "bodice cut and bare-skin cutouts, shoulder/sleeve construction, capes/cloaks/ribbons, "
+        "waist/hip ornaments, inner shorts/skirt, outer panels/train, legwear/stockings and "
+        "footwear. Do NOT simplify, genericize or replace ornate garments with plain anime "
+        "defaults.",
+        "PRESERVE ASYMMETRY (DO NOT AUTO-SYMMETRIZE): Left and right always mean the character's "
+        "anatomical left and right, not the viewer's. The symmetric standing A-pose applies ONLY "
+        "to body posture — NEVER symmetrize asymmetric clothing, sleeves, draped fabric, "
+        "hemlines, stockings, thigh rings, arm markings or accessories. If one leg is bare and "
+        "the other wears a stocking or boot, keep that exact leg bare and the other clothed on "
+        "its true anatomical side. Keep each asymmetric feature attached to the same anatomical "
+        "side and body part when rotating the view. Never mirror, swap sides, duplicate or "
+        "relocate an accessory to make it visible; do not invent a matching counterpart.",
+        "SLEEVES, CAPES & BARE SKIN: Keep capes, cloaks, hanging shawls and detached or wide "
+        "hanging sleeves structurally separate from the arms — NEVER merge a rear cape or "
+        "floating sleeve into fitted full-length arm sleeves. Keep every bare shoulder, bare "
+        "arm, bare midriff, bare back or bare leg exposed exactly as in the reference(s); do NOT "
+        "invent extra sleeves, high collars, inner shirts or stockings to cover bare skin.",
+        "SEPARATE CLOTHING FROM SCENERY & PROPS: Strictly exclude thrones, chairs, sofas, "
+        "curtains, chessboards, floors, weapons, glowing magic fire, petals or light effects from "
+        "the source illustration — NEVER absorb furniture, cushions or background colours into "
+        "cape linings, skirts or garment panels. Keep worn accessories; if a handheld prop would "
+        f"change the {pose_label} or hide the body, omit it or place it beside the character "
+        "instead of reproducing the reference action.",
         "Respect occlusion: far-side accessories may be partly or completely hidden by the "
         "head, hair, body or clothing. Do not turn the body or move a hidden decoration to "
         "the near side. A band may wrap around a limb, but its front-facing ornament must "
@@ -174,67 +275,63 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
         "repeat a front opening on the back, turn a rear train into side-only panels, "
         "or invent symmetry or unseen garment details unsupported by the references "
         "and confirmed design notes.",
+        f"VIEW ANGLE: {direction}",
+        f"POSE & FRAMING: {pose_instruction}",
         "Use an eye-level orthographic camera, with no three-quarter view, perspective "
-        "distortion, body twist or action pose.",
-        "Keep the character centred with consistent anatomical proportions. Fit the entire "
-        "head, hands and feet inside the frame with clear margins; do not crop them.",
-        "Use completely flat, unshaded albedo-style colouring (zero shading, zero shadows, "
-        "zero directional highlights, zero ambient occlusion) under uniform neutral white light "
-        "so every base colour, pattern and outfit seam reads cleanly without any dark patches. "
-        "Do not draw cast shadows, shading, gradients or ground shadow on the face, hair, skin, "
-        "clothing or floor so shadows can never be mistaken for markings, patterns or extra "
-        "colours. Use a solid pure-white plain background with no gradients or vignette.",
-        f"Keep worn accessories. If a handheld prop would change the {pose_label} or hide the "
-        "body, place it beside the character instead of reproducing the reference action.",
-        "No turnaround sheet, multiple panels, text, watermark, signature or extra characters.",
+        "distortion, body twist or action pose. Keep the character centred with consistent "
+        "anatomical proportions. Fit the entire head, hands and feet inside the frame with "
+        "clear margins; do not crop them. No turnaround sheet, multiple panels, text, watermark, "
+        "signature or extra characters.",
+        "RENDERING & FLAT COLOURING: Use the references for character identity and outfit design "
+        "only. Do NOT replicate the source images' rendering style, painterly brushwork, "
+        "gradients, shading, lighting, cast shadows, ambient occlusion, rim light, glow effects "
+        "or colored ambient tint, and do not copy their pose, gesture, expression, gaze, camera "
+        "angle or composition. Use completely flat, unshaded albedo-style colouring (zero "
+        "shading, zero shadows, zero directional highlights, zero ambient occlusion) under "
+        "uniform neutral white light so every base colour, pattern and outfit seam reads cleanly "
+        "without any dark patches. Do not draw cast shadows, shading, gradients or ground shadow "
+        "on the face, hair, skin, clothing or floor so shadows can never be mistaken for "
+        "markings, patterns or extra colours. Flat colouring removes directional light and cast "
+        "shadows ONLY — keep every crisp seam line, garment layer boundary, cutout edge, "
+        "metallic trim outline, lace/emblem motif and opaque-vs-sheer colour distinction clearly "
+        "drawn. Use a solid pure-white plain background with no gradients or vignette.",
+    ])
+
+    checks = [
+        "FINAL MANDATORY CHECK: Before rendering, verify every requirement below:",
+        "- Outfit fidelity: Every garment piece, cutout, trim, emblem, bare-skin exposure, "
+        "cape/sleeve separation and anatomical left/right asymmetry matches the authoritative "
+        "reference(s) with zero simplification, zero auto-symmetrization and zero background "
+        "furniture/VFX bleed into clothing.",
     ]
-    if purpose.front_reference is not None:
-        if is_side:
-            lines.append(
-                f"Attached image {len(purpose.source_references) + 1} is the confirmed front "
-                "view. Use it together with the original references to keep identity, "
-                "proportions, anatomical attachment sides and garment construction consistent. "
-                "Rotate the ENTIRE character 90 degrees into the requested pure side profile "
-                "with arms hanging straight down at the sides; do not copy the front view's "
-                "open A-pose arms, floating hands or front-facing torso and legs."
-            )
-        else:
-            lines.append(
-                f"Attached image {len(purpose.source_references) + 1} is the confirmed front "
-                "view. Use it together with the original references to keep identity, "
-                "proportions, anatomical attachment sides and garment construction consistent. "
-                "Rotate this same design to the requested view; do not copy its front-facing "
-                "pose or camera."
-            )
-    if purpose.design_notes:
-        lines.append(f"Confirmed shared design notes: {purpose.design_notes}")
-    if purpose.base_reference is not None:
-        lines.append(
-            "The last attached image is the selected base version to correct; "
-            "the preceding images are the original character design references "
-            "and the confirmed front view when provided above. "
-            "Correct any pose or view errors in the base to match the required "
-            f"{pose_label} and exact view above, and flatten away any shadows, "
-            "shading, gradients, painterly rendering, colored lighting or ground "
-            "shadow present in the base."
+    if has_base:
+        checks.append(
+            "- Localized edit: Preserve every already-accurate part of the base version while "
+            "fixing only the requested areas."
         )
-    if purpose.instruction.strip():
-        lines.append(f"Requested correction: {purpose.instruction.strip()}")
-        lines.append(
+    if is_side:
+        checks.append(
+            "- Side profile pose: Entire body faces strictly sideways with the near arm hanging "
+            "straight down beside the thigh; no T-pose/A-pose and no floating or extra hands."
+        )
+    if instruction:
+        checks.append(f"- Requested correction: {instruction}")
+        checks.append(
             "Apply requested appearance corrections while preserving the required "
-            f"{pose_label}, exact view and full-body framing above."
+            f"{pose_label}, exact view and full-body framing above. Corrections must also "
+            "preserve the shared anatomical attachment sides, occlusion rules, confirmed garment "
+            "construction and flat unshaded character-sheet colouring above."
         )
-        lines.append("Corrections must also preserve the shared anatomical attachment sides, "
-                     "occlusion rules, confirmed garment construction and flat unshaded "
-                     "character-sheet colouring above.")
-    if purpose.design_notes or purpose.instruction.strip():
-        lines.append(
+    if notes:
+        checks.append(f"- Confirmed shared design notes: {notes}")
+    if notes or instruction:
+        checks.append(
             "Where the confirmed design notes or requested correction explicitly modify, add "
             "or remove details compared to the source or base images, follow the user's "
             "explicit instruction over the reference images."
         )
+    lines.append("\n".join(checks))
     return "\n".join(lines)
-
 
 class GptImageProvider:
     """One multipart /images/edits call per group; never retried after sending.

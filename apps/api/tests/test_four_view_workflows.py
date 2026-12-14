@@ -518,3 +518,87 @@ def test_import_reference_as_workflow_revision_converts_and_binds_front(state):
             ),
         )
     assert foreign.value.status == 404
+
+
+def test_preparation_prompts_front_load_priority_and_enforce_outfit_fidelity():
+    from novelai_api.gemini_images import gemini_preparation_parts
+
+    src1, src2, front_id, base_id = (str(uuid4()) for _ in range(4))
+    req = GenerationRequest.model_validate({
+        **INPUT,
+        "positive_prompt": "Character reference preparation",
+        "model": "synthetic-gpt",
+        "width": 1024,
+        "height": 1536,
+        "sampler": "gpt-image",
+        "steps": 1,
+        "cfg_scale": 0,
+        "quality": False,
+        "negative_prompt": "",
+        "sample_count": 1,
+        "preparation": {
+            "workflow_id": str(uuid4()),
+            "revision_id": str(uuid4()),
+            "view": "front",
+            "source_references": [
+                {"id": src1, "sha256": "1" * 64},
+                {"id": src2, "sha256": "2" * 64},
+            ],
+            "base_reference": {"id": base_id, "sha256": "3" * 64, "origin": "workflow"},
+            "design_notes": "Bare right leg with gold rings; white stocking on left leg only.",
+            "instruction": "Remove the white stocking from the right leg.",
+        },
+    })
+    gpt_text = preparation_prompt(req)
+    # GPT front-loads user instruction and design notes ahead of view/rendering boilerplate.
+    assert (
+        gpt_text.index("HIGHEST PRIORITY USER REVISION INSTRUCTION")
+        < gpt_text.index("VIEW ANGLE:")
+    )
+    assert gpt_text.index("CONFIRMED SHARED DESIGN NOTES") < gpt_text.index("VIEW ANGLE:")
+    assert "Attached images 1 to 2 are the original character design references" in gpt_text
+    assert "Preserve all already-accurate regions of the base version" in gpt_text
+    for clause in (
+        "OUTFIT FIDELITY (CRITICAL — ZERO REDESIGN)",
+        "PRESERVE ASYMMETRY (DO NOT AUTO-SYMMETRIZE)",
+        "SLEEVES, CAPES & BARE SKIN",
+        "SEPARATE CLOTHING FROM SCENERY & PROPS",
+        "Flat colouring removes directional light and cast shadows ONLY",
+        "FINAL MANDATORY CHECK",
+    ):
+        assert clause in gpt_text
+    assert "Create one brand-new" not in gpt_text
+    assert "completely discard" not in gpt_text
+
+    # Dependent views designate the confirmed front as PRIMARY visual anchor in both engines.
+    dep_req = GenerationRequest.model_validate({
+        **INPUT,
+        "positive_prompt": "Character reference preparation",
+        "model": "gemini-3.1-flash-image",
+        "width": 1024,
+        "height": 1536,
+        "sampler": "gemini-image",
+        "steps": 1,
+        "cfg_scale": 0,
+        "quality": False,
+        "negative_prompt": "",
+        "sample_count": 1,
+        "preparation": {
+            "workflow_id": str(uuid4()),
+            "revision_id": str(uuid4()),
+            "view": "back",
+            "provider": "gemini",
+            "source_references": [{"id": src1, "sha256": "1" * 64}],
+            "front_reference": {"id": front_id, "sha256": "4" * 64, "origin": "workflow"},
+            "design_notes": "Cape hangs behind bare arms; long solid rear hem.",
+        },
+    })
+    dep_gpt = preparation_prompt(dep_req)
+    _parts, dep_gem = gemini_preparation_parts(dep_req, [png(), png()])
+    for prompt_text in (dep_gpt, dep_gem):
+        assert "PRIMARY visual anchor" in prompt_text
+        assert "OUTFIT FIDELITY (CRITICAL — ZERO REDESIGN)" in prompt_text
+        assert "NEVER symmetrize asymmetric clothing" in prompt_text
+        assert "NEVER merge a rear cape" in prompt_text
+        assert "FINAL MANDATORY CHECK" in prompt_text
+        assert "Create one brand-new" not in prompt_text

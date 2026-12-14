@@ -301,15 +301,27 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
   const draft = store.draft!
   const selected = draft.selected_views[view]
   const [notice, setNotice] = useState('')
+  const correctionInputRef = useRef<HTMLTextAreaElement>(null)
   const revisions = [...store.revisions, ...(store.detail?.selected_revisions ?? []), ...(store.detail?.active_revisions ?? [])]
     .filter((item, index, all) => item.view === view && all.findIndex(other => other.id === item.id) === index)
     .sort((a, b) => b.created_at - a.created_at || b.id.localeCompare(a.id))
   const active = revisions.some(item => workflowActive(item.status))
   const preparationIssue = historical ? '' : store.preparationIssue([view])
   const selectedIssue = selected ? store.viewIssue(view) : ''
+  const canPrepare = !store.actionLocked && !active && !preparationIssue && draft.source_reference_ids.length > 0 && externalAvailable(store.capabilities, preparationProvider(draft))
   const oppositeView: WorkflowView | null = !historical && draft.view_mode === 'four'
     ? (view === 'left' ? 'right' : view === 'right' ? 'left' : null)
     : null
+  function reviseFrom(revisionId: string) {
+    if (!draft.corrections[view]?.trim()) {
+      setNotice('请先在上方「调整说明」写明要局部修改的服饰或细节（其余已正确部分会保留），再点「基于此版本回改」。')
+      correctionInputRef.current?.focus()
+      correctionInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      return
+    }
+    setNotice('')
+    void store.prepare([view], revisionId)
+  }
   async function mirrorOrCopy(revisionId: string, action: 'mirror' | 'copy', target?: WorkflowView) {
     setNotice('')
     const created = await store.transformRevision(revisionId, action, target)
@@ -351,13 +363,13 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
     {selectedIssue && <p className="alert">{selectedIssue}</p>}
     {notice && <p className="experiment-note" role="status">{notice}</p>}
     {historical ? <p className="prompt-hint">升级前的侧面版本仍保存在这里，不参与当前四视图。</p> : <>
-    <label className="field"><span>调整说明（只影响此视图）</span><textarea value={draft.corrections[view] ?? ''} rows={3} maxLength={2000}
-      placeholder="例如：去掉武器，调整发型、配色或衣服细节"
+    <label className="field"><span>调整说明（只影响此视图）</span><textarea ref={correctionInputRef} value={draft.corrections[view] ?? ''} rows={3} maxLength={2000}
+      placeholder="例如：右腿改为裸腿配金环不要白袜；双臂裸露，白色披风垂在背后不是长袖；其余已正确部分保持不变"
       onChange={event => store.update(current => ({ ...current, corrections: { ...current.corrections, [view]: event.target.value } }))} /></label>
     <div className="experiment-config-actions">
-      <button className="secondary" type="button" disabled={store.actionLocked || active || Boolean(preparationIssue) || !draft.source_reference_ids.length || !externalAvailable(store.capabilities, preparationProvider(draft))}
+      <button className="secondary" type="button" disabled={!canPrepare}
         onClick={() => void store.prepare([view])}><Sparkles size={14} aria-hidden="true" /> {revisions.length ? '重新生成（付费）' : '生成（付费）'}</button>
-      <button className="text-action" type="button" disabled={store.actionLocked || active || Boolean(preparationIssue) || !selected || !draft.corrections[view]?.trim() || !externalAvailable(store.capabilities, preparationProvider(draft))}
+      <button className="text-action" type="button" disabled={!canPrepare || !selected || !draft.corrections[view]?.trim()}
         onClick={() => { if (selected) void store.prepare([view], selected) }}>基于确认版本回改（付费）</button>
     </div>
     {preparationIssue && <p className="prompt-hint">{preparationIssue}</p>}
@@ -379,6 +391,8 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
             {!historical && <button type="button" className="text-action" disabled={store.acting || selected === item.id || Boolean(store.viewIssue(view, item))}
               onClick={() => store.update(current => ({ ...current, selected_views: { ...current.selected_views, [view]: item.id } }))}>
               <Check size={13} aria-hidden="true" /> {selected === item.id ? '已确认使用' : '确认使用此版本'}</button>}
+            {!historical && <button type="button" className="text-action" disabled={!canPrepare} onClick={() => reviseFrom(item.id)}>
+              <Sparkles size={13} aria-hidden="true" /> 基于此版本回改（付费）</button>}
             {!historical && <button type="button" className="text-action" disabled={store.actionLocked} onClick={() => void mirrorOrCopy(item.id, 'mirror')}>
               <FlipHorizontal2 size={13} aria-hidden="true" /> 左右镜像</button>}
             {oppositeView && <button type="button" className="text-action" disabled={store.actionLocked} onClick={() => void mirrorOrCopy(item.id, 'mirror', oppositeView)}>
@@ -407,7 +421,7 @@ const PreparationStep = observer(({ app }: { app: AppStore }) => {
   const disabled = store.actionLocked || Boolean(hasActive) || !draft.source_reference_ids.length || !available
   return <>
     <p className="prompt-hint">{four
-      ? '准备正面、角色左侧、背面、角色右侧四张独立全身图。先生成并确认正面，再填写统一设计说明，最后生成另外三个方向。左右均以角色自身为准；远侧配饰可被遮挡，不应换侧或复制。'
+      ? '准备正面、角色左侧、背面、角色右侧四张独立全身图。建议先填写「统一设计说明」标清服饰层次、裸露部位、披风/袖子分离、左右不对称细节与需排除的背景/道具，再生成并确认正面，最后生成另外三个方向。左右均以角色自身为准；远侧配饰可被遮挡，不应换侧或复制。'
       : '此工作流保留原来的正面、侧面、背面三视图。可继续使用，也可升级为先确认正面、再生成左右及背面的四视图。'}</p>
     <p className="prompt-hint">生成与回改统一转为无阴影平涂角色设定稿（仅提取角色设计与固有色，不保留原图渲染画风与光影）：正/背面使用双臂斜下微张的自然 A-pose，左/右视图使用 90° 纯侧面自然垂手站姿。每次操作保留记录，新结果需要手动确认。</p>
     {!four && <div className="experiment-config-actions"><button type="button" className="secondary" disabled={store.actionLocked || Boolean(hasActive)}
@@ -436,12 +450,12 @@ const PreparationStep = observer(({ app }: { app: AppStore }) => {
         <option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>}
     </div>
     {four ? <>
-      <button className="primary" type="button" disabled={disabled} onClick={() => void store.prepare(['front'])}><Sparkles size={15} aria-hidden="true" /> 生成正面（1 次付费请求）</button>
-      <p className="prompt-hint">在正面版本记录中确认满意的版本，再进行下一项。后续方向始终参考该确认版本及原图。</p>
-      <label className="field"><span>统一设计说明（以角色自身左右为准）</span><textarea rows={4} maxLength={4000} value={draft.design_notes ?? ''}
-        placeholder="请注明配饰位于角色自身哪一侧、服装前后长度与层次，以及应被遮挡的细节；未明确的背面结构请先确认。"
+      <label className="field"><span>统一设计说明（以角色自身左右为准，正面与其余方向共用）</span><textarea rows={4} maxLength={4000} value={draft.design_notes ?? ''}
+        placeholder="建议在生成正面之前先写清（正面可选、其余三方向必填）：例如剔除背景座椅与武器；双臂裸露，白色披风挂在肩后不是长袖；右腿裸腿配金环，左腿白色过膝袜；抹胸露肩剪裁；背面裙摆为完整长尾不重复正面开衩。"
         onChange={event => store.update(current => ({ ...current, design_notes: event.target.value }))} /></label>
-      <p className="prompt-hint">此说明会完整保存，并用于后续各方向及回改。更换确认正面或修改说明后，旧视图仍保留，但需重新生成或回改至一致才能进入角色特征和训练集。</p>
+      <p className="prompt-hint">此说明会完整保存，并同步用于正面、后续各方向及局部回改。若在生成左/背/右后修改说明或更换正面，旧视图仍保留，但需重新生成或回改至一致才能进入角色特征和训练集。</p>
+      <button className="primary" type="button" disabled={disabled} onClick={() => void store.prepare(['front'])}><Sparkles size={15} aria-hidden="true" /> 生成正面（1 次付费请求）</button>
+      <p className="prompt-hint">在正面版本记录中确认满意的版本（若局部服饰有偏差，可直接在候选卡片点「基于此版本回改」微调），再生成另外三个方向；后续方向以确认正面为服饰主锚点。</p>
       <button className="primary" type="button" disabled={disabled || Boolean(remainingIssue)}
         onClick={() => void store.prepare(remaining)}><Sparkles size={15} aria-hidden="true" /> 生成左侧、背面、右侧（3 次付费请求）</button>
       {remaining.some(view => Boolean(draft.corrections[view]?.trim())) && <p className="prompt-hint">提示：批量生成三方向只使用「统一设计说明」；单个视图卡片里的「调整说明」需点击该卡片内的生成或回改按钮才会生效。</p>}

@@ -155,8 +155,9 @@ def gemini_preparation_parts(
     """Gemini-native interleaved parts for character view preparation.
 
     Front-loads the task and user instructions/design notes (explicitly overriding
-    conflicting reference details), labels each attached image inline, keeps core rules
-    concise and positive, and repeats user requirements at the end for recency focus.
+    conflicting reference details), labels each attached image inline, enforces
+    strict garment fidelity and localized editing, and repeats critical checks at
+    the end for recency focus.
     """
     purpose = parameters.preparation
     if purpose is None:
@@ -175,18 +176,24 @@ def gemini_preparation_parts(
 
     lead_lines = [
         (
-            f"TASK: Edit the BASE VERSION image below into one clean, flat-color, completely "
-            f"unshaded anime character design sheet showing a full-body {task_view}, on a "
-            "solid pure-white background. Replace any shading, shadows, gradients or painterly "
-            "rendering with crisp uniform lineart and pure flat local base colors."
+            f"TASK: Perform a localized revision of the BASE VERSION image below into one clean, "
+            f"flat-color, completely unshaded anime character design sheet showing a full-body "
+            f"{task_view}, on a solid pure-white background. Keep every part of the BASE VERSION "
+            "that is already accurate (face, hair, proportions, pose and unchanged outfit parts) "
+            "and modify only the requested details while consulting the earlier source "
+            "reference(s) for exact garment structure and local base colors. Replace any shading, "
+            "shadows, gradients or painterly rendering with crisp uniform lineart and pure flat "
+            "local base colors."
             if has_base
             else (
-                f"TASK: Create one brand-new, clean, flat-color, completely unshaded anime "
-                f"character design sheet showing a full-body {task_view}, on a solid pure-white "
-                "background. Take only the character's design, proportions and true local base "
-                "colors from the references; completely discard the references' art/rendering "
-                "style, brushwork, shading, shadows, lighting, pose, camera angle, expression "
-                "and background."
+                f"TASK: Accurately reproduce this exact character and their complete outfit as a "
+                f"clean, flat-color, completely unshaded anime character design sheet showing a "
+                f"full-body {task_view}, on a solid pure-white background. Treat the references as "
+                "an exact garment blueprint — faithfully preserve EVERY outfit piece, cut, "
+                "silhouette, layer, asymmetry, pattern and true local base color while converting "
+                "ONLY the pose, camera angle and rendering (ignore the references' painterly "
+                "brushwork, shading, shadows, lighting, pose, camera angle, expression and "
+                "background)."
             )
         ),
     ]
@@ -200,8 +207,8 @@ def gemini_preparation_parts(
     if notes:
         lead_lines.append(
             "CONFIRMED CHARACTER DESIGN NOTES (MUST FOLLOW — use these exact structural "
-            "details and anatomical left/right placements, overriding any ambiguity or "
-            f"conflict in the reference images): {notes}"
+            "details, garment layers, exclusions and anatomical left/right placements, overriding "
+            f"any ambiguity or conflict in the reference images): {notes}"
         )
 
     parts: list[dict[str, Any]] = [{"text": "\n\n".join(lead_lines)}]
@@ -210,9 +217,10 @@ def gemini_preparation_parts(
     index = 0
     for source_idx in range(1, source_count + 1):
         label = (
-            f"Source reference {source_idx} (character identity, proportions, outfit/hair "
-            "design and true base colors ONLY — ignore its rendering/art style, brushwork, "
-            "shading, shadows, pose, camera angle and background):"
+            f"Source reference {source_idx} (authoritative garment blueprint — preserve exact "
+            "character identity, proportions, every outfit piece, cut, asymmetry, pattern and "
+            "true base colors; exclude background furniture, props and VFX; ignore its "
+            "rendering/art style, brushwork, shading, shadows, pose, camera angle and background):"
         )
         parts.append({"text": label})
         parts.append(_image_part(references[index]))
@@ -228,18 +236,22 @@ def gemini_preparation_parts(
                 else "RIGHT half of this front view = NEAR side facing camera"
             )
             label = (
-                "Confirmed FRONT view anchor (use ONLY for character proportions, outfit/hair "
-                f"design and anatomical left/right attachment layout — {side_map}; rotate the "
-                "ENTIRE head, torso, hips, legs and feet 90 degrees into a strict side profile "
-                f"facing {facing} with the near arm hanging straight down at the side; do NOT "
-                "copy the front view's open A-pose arms, floating hands or front-facing legs):"
+                "Confirmed FRONT view anchor (PRIMARY visual anchor for character proportions, "
+                "outfit/hair construction, sleeve/hem lengths, base colors and anatomical "
+                f"left/right attachment layout — {side_map}; use original source reference(s) "
+                "only to supplement fine patterns and side/rear details; rotate the ENTIRE head, "
+                "torso, hips, legs and feet 90 degrees into a strict side profile facing "
+                f"{facing} with the near arm hanging straight down at the side; do NOT copy the "
+                "front view's open A-pose arms, floating hands or front-facing legs):"
             )
         else:
             label = (
-                "Confirmed FRONT view anchor (keep identical proportions, anatomical left/right "
-                f"attachment sides and garment construction; rotate to {purpose.view} view in a "
-                "standing A-pose, placing details from the right half of this front view on the "
-                "LEFT half of the back view):"
+                "Confirmed FRONT view anchor (PRIMARY visual anchor for proportions, garment "
+                "construction, sleeve/hem lengths, base colors and anatomical left/right "
+                f"attachment sides; rotate to {purpose.view} view in a standing A-pose, placing "
+                "details from the right half of this front view on the LEFT half of the back "
+                "view; use original source reference(s) only to supplement fine patterns and "
+                "rear details):"
             )
         parts.append({"text": label})
         parts.append(_image_part(references[index]))
@@ -248,8 +260,10 @@ def gemini_preparation_parts(
 
     if has_base:
         label = (
-            "BASE VERSION TO REVISE (apply the HIGHEST PRIORITY USER REVISION INSTRUCTION "
-            f"above directly to this image while ensuring the exact view, {pose_brief}, "
+            "BASE VERSION TO REVISE (keep all already-accurate areas — face, hair, proportions "
+            "and unchanged outfit parts — intact, and apply the HIGHEST PRIORITY USER REVISION "
+            "INSTRUCTION above directly to this image while ensuring the exact view, "
+            f"{pose_brief}, "
             "crisp uniform lineart and flat completely unshaded coloring on pure white):"
         )
         parts.append({"text": label})
@@ -289,44 +303,67 @@ def gemini_preparation_parts(
             "cuffs anywhere in the frame."
         )
     tail_lines.extend([
-        "ANATOMY & GARMENTS: Left and right always mean the character's anatomical left "
-        "and right. Keep asymmetric features on their true anatomical side with natural "
-        "occlusion; preserve consistent front/back garment hems, openings and layers. "
-        "Keep worn accessories and keep hands empty unless the user instruction explicitly "
-        "specifies otherwise.",
+        "OUTFIT FIDELITY (CRITICAL — ZERO REDESIGN): Faithfully reproduce every garment piece "
+        "from top to bottom without simplifying or replacing ornate details with plain anime "
+        "defaults: headwear, collar/neckline, bodice cut and bare-skin cutouts, shoulder/sleeve "
+        "structure, capes/cloaks/ribbons, waist/hip ornaments, inner shorts/skirt, outer "
+        "panels/train, legwear/stockings and footwear.",
+        "ANATOMY, ASYMMETRY & GARMENTS: Left and right always mean the character's anatomical "
+        "left and right. The symmetric standing A-pose applies ONLY to body posture — NEVER "
+        "symmetrize asymmetric clothing, sleeves, draped fabric, stockings, thigh rings, arm "
+        "markings or accessories (e.g. if one leg is bare and the other wears a stocking, keep "
+        "that exact asymmetry on the true anatomical sides). Keep capes, cloaks and detached or "
+        "wide sleeves separate from the arms — NEVER merge a rear cape into fitted arm sleeves "
+        "and NEVER invent sleeves, collars or stockings to cover bare skin. Strictly exclude "
+        "thrones, chairs, curtains, chessboards, weapons, fire or magic VFX so background colors "
+        "never bleed into cape linings or skirts. Keep asymmetric features on their true "
+        "anatomical side with natural occlusion; preserve consistent front/back garment hems, "
+        "openings and layers. Keep worn accessories and keep hands empty unless the user "
+        "instruction explicitly specifies otherwise.",
         "STYLE, LIGHTING & BACKGROUND: Clean anime production character-sheet style with "
         "crisp uniform thin lineart and pure flat local base colors (albedo-style flat fill, "
         "completely unshaded). Zero shadows, zero shading, zero directional highlights, zero "
         "ambient occlusion, and zero floor shadow — clean shadow-free skin, hair, clothing "
-        "and a solid pure-white background.",
+        "and a solid pure-white background. Flat coloring removes directional lighting and cast "
+        "shadows ONLY — keep every seam line, cutout edge, garment layer boundary, metallic trim "
+        "outline, emblem pattern and opaque-vs-sheer color distinction clearly drawn.",
     ])
-    if is_side or instruction or notes:
-        checks = ["FINAL MANDATORY CHECK: Before rendering, verify every requirement below:"]
-        if is_side:
-            facing_dir = (
-                "image-right (→) with anatomical RIGHT side near camera"
-                if purpose.view == "right"
-                else "image-left (←) with anatomical LEFT side near camera"
-            )
-            checks.append(
-                f"- Facing & anatomy: Entire body (nose, chest, hips, legs, toes) faces strictly "
-                f"{facing_dir}."
-            )
-            checks.append(
-                "- Arms & hands: Near arm hangs straight down naturally beside the thigh; NO "
-                "arms extended forward or backward, NO T-pose, NO floating or detached hands."
-            )
-        if instruction:
-            checks.append(f"- Revision instruction: {instruction}")
-        if notes:
-            checks.append(f"- Confirmed design notes: {notes}")
-        tail_lines.append("\n".join(checks))
+    checks = [
+        "FINAL MANDATORY CHECK: Before rendering, verify every requirement below:",
+        "- Outfit fidelity: Every garment piece, cutout, trim, emblem, bare-skin exposure, "
+        "cape/sleeve separation and anatomical left/right asymmetry matches the authoritative "
+        "reference(s) with zero simplification, zero auto-symmetrization and zero background "
+        "furniture/VFX bleed into clothing.",
+    ]
+    if has_base:
+        checks.append(
+            "- Localized edit: Keep all already-accurate areas of the base version intact while "
+            "fixing only the requested areas."
+        )
+    if is_side:
+        facing_dir = (
+            "image-right (→) with anatomical RIGHT side near camera"
+            if purpose.view == "right"
+            else "image-left (←) with anatomical LEFT side near camera"
+        )
+        checks.append(
+            f"- Facing & anatomy: Entire body (nose, chest, hips, legs, toes) faces strictly "
+            f"{facing_dir}."
+        )
+        checks.append(
+            "- Arms & hands: Near arm hangs straight down naturally beside the thigh; NO "
+            "arms extended forward or backward, NO T-pose, NO floating or detached hands."
+        )
+    if instruction:
+        checks.append(f"- Revision instruction: {instruction}")
+    if notes:
+        checks.append(f"- Confirmed design notes: {notes}")
+    tail_lines.append("\n".join(checks))
 
     tail = "\n".join(tail_lines)
     parts.append({"text": tail})
     text_log.append(tail)
     return parts, "\n\n".join(text_log)
-
 
 def _supports_thinking_level(model: str) -> bool:
     return model.startswith("gemini-3.1-flash-image")

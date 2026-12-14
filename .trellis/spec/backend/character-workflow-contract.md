@@ -426,3 +426,21 @@ for explicit user-directed retry with a new identity.
 - Browser UI adds one-click horizontal mirror, left↔right mirror/copy, PNG
   download, save-to-reference-library, import-from-reference-library and a
   side-by-side full-image comparison dialog for confirmed views.
+
+### Outfit-fidelity view preparation & direct candidate revision (2026-12-14)
+
+- Both `gpt_images.preparation_prompt` and `gemini_images.gemini_preparation_parts`
+  frame view preparation as exact outfit reproduction (not a loose brand-new
+  redesign): they front-load user revision instructions and confirmed design
+  notes, explicitly index attached sources/front/base images, designate the
+  confirmed front view as the primary visual anchor for dependent views, and
+  enforce garment fidelity rules (no auto-symmetrization of asymmetric clothing
+  under A-pose, strict cape/loose-sleeve vs bare-skin separation, exclusion of
+  background furniture/props/VFX from clothing, seam/pattern retention under
+  flat unshaded colouring, and localized preservation of unchanged accurate
+  regions during base-revision edits).
+- GPT `/images/edits` multipart fields remain unchanged (no unverified extra
+  relay parameters).
+- Browser UI places unified `design_notes` above the `front` preparation action
+  (matching the backend, which already forwards `design_notes` to `front`) and
+  adds a direct “基于此版本回改” action on every succeeded revision card.
