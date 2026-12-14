@@ -57,13 +57,23 @@ export interface RecipeOption {
   disabled?: boolean
   size?: 'portrait' | 'square' | 'landscape' | null
 }
-export type PartitionGroup = 'identity' | 'outfit' | 'pose' | 'scene' | 'other'
+export type PartitionGroup = 'identity' | 'camera' | 'outfit' | 'pose' | 'expression' | 'scene' | 'other'
+
+export const PARTITION_GROUPS: readonly PartitionGroup[] = [
+  'identity', 'camera', 'outfit', 'pose', 'expression', 'scene', 'other',
+]
+
+export const CORE_PARTITION_GROUPS: readonly PartitionGroup[] = [
+  'identity', 'camera', 'outfit', 'pose', 'expression', 'scene',
+]
 
 export const PARTITION_GROUP_LABELS: Record<PartitionGroup, string> = {
-  identity: '人物外貌',
-  outfit: '服装配饰',
-  pose: '动作表情与镜头',
-  scene: '环境背景',
+  identity: '角色特征',
+  camera: '视角',
+  outfit: '服饰',
+  pose: '动作',
+  expression: '表情',
+  scene: '场景',
   other: '其他',
 }
 
@@ -77,6 +87,10 @@ export const DEFAULT_PARTITION_GROUPS: Record<string, PartitionGroup> = {
   'body-type': 'identity',
   'eye-color': 'identity',
   'forehead-mark': 'identity',
+  framing: 'camera',
+  direction: 'camera',
+  elevation: 'camera',
+  roll: 'camera',
   'outfit-family': 'outfit',
   outfit: 'outfit',
   'costume-headwear': 'outfit',
@@ -88,14 +102,10 @@ export const DEFAULT_PARTITION_GROUPS: Record<string, PartitionGroup> = {
   legwear: 'outfit',
   accessory: 'outfit',
   'pose-group': 'pose',
-  framing: 'pose',
   pose: 'pose',
-  direction: 'pose',
-  elevation: 'pose',
-  roll: 'pose',
-  expression: 'pose',
-  gaze: 'pose',
   hands: 'pose',
+  expression: 'expression',
+  gaze: 'expression',
   scene: 'scene',
   time: 'scene',
   weather: 'scene',
@@ -103,6 +113,24 @@ export const DEFAULT_PARTITION_GROUPS: Record<string, PartitionGroup> = {
 
 export function partitionGroup(part: Pick<Partition, 'id' | 'group'>): PartitionGroup {
   return part.group ?? DEFAULT_PARTITION_GROUPS[part.id] ?? 'other'
+}
+
+export function defaultIncludeGroups(skipIdentity: boolean): PartitionGroup[] {
+  return skipIdentity
+    ? ['camera', 'outfit', 'pose', 'expression', 'scene', 'other']
+    : [...PARTITION_GROUPS]
+}
+
+export function omittedGroupsFromIncluded(included: readonly PartitionGroup[]): PartitionGroup[] {
+  const set = new Set(included)
+  return PARTITION_GROUPS.filter(group => !set.has(group))
+}
+
+export function recipePresentGroups(recipe: Pick<Recipe, 'partitions'> | null | undefined): Set<PartitionGroup> {
+  const groups = new Set<PartitionGroup>()
+  if (!recipe) return groups
+  for (const part of recipe.partitions) groups.add(partitionGroup(part))
+  return groups
 }
 
 export interface Partition {

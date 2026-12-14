@@ -36,6 +36,10 @@ export const WEIGHT_POLICY_LABELS: Record<WeightPolicy, string> = {
   preserve: '原样保留',
 }
 
+export const ALL_ADAPTER_GROUPS: readonly PartitionGroup[] = [
+  'identity', 'camera', 'outfit', 'pose', 'expression', 'scene', 'other',
+]
+
 export const BUILTIN_PARTITION_GROUPS: Record<string, PartitionGroup> = {
   subject: 'identity',
   fantasy: 'identity',
@@ -46,6 +50,10 @@ export const BUILTIN_PARTITION_GROUPS: Record<string, PartitionGroup> = {
   'body-type': 'identity',
   'eye-color': 'identity',
   'forehead-mark': 'identity',
+  framing: 'camera',
+  direction: 'camera',
+  elevation: 'camera',
+  roll: 'camera',
   'outfit-family': 'outfit',
   outfit: 'outfit',
   'costume-headwear': 'outfit',
@@ -57,14 +65,10 @@ export const BUILTIN_PARTITION_GROUPS: Record<string, PartitionGroup> = {
   legwear: 'outfit',
   accessory: 'outfit',
   'pose-group': 'pose',
-  framing: 'pose',
   pose: 'pose',
-  direction: 'pose',
-  elevation: 'pose',
-  roll: 'pose',
-  expression: 'pose',
-  gaze: 'pose',
   hands: 'pose',
+  expression: 'expression',
+  gaze: 'expression',
   scene: 'scene',
   time: 'scene',
   weather: 'scene',
@@ -250,12 +254,14 @@ export function shapeCanvasForTier(width: number, height: number, shape?: ShapeK
   return [width, height]
 }
 
-// --- Segment bucketing ---
+// --- Segment bucketing & partial-field merge ---
 
-const CAMERA_PARTITIONS = new Set(['framing', 'direction', 'elevation', 'roll'])
-const EXPRESSION_PARTITIONS = new Set(['expression', 'gaze'])
 const LOWER_OUTFIT_PARTITIONS = new Set(['bottom', 'footwear-status', 'shoes', 'legwear'])
-const UPPER_OUTFIT_PARTITIONS = new Set(['outfit-family', 'outfit', 'costume-headwear', 'costume-details', 'bunny-accessories', 'accessory'])
+const CHARACTER_GROUPS: readonly PartitionGroup[] = ['identity', 'outfit', 'pose', 'expression', 'other']
+const COMFY_BASE_GROUPS: readonly PartitionGroup[] = ['camera', 'scene']
+const COMFY_ACTION_GROUPS: readonly PartitionGroup[] = ['outfit', 'pose', 'expression', 'other']
+
+export type RolledGroupTags = Partial<Record<PartitionGroup, string[]>>
 
 function itemSegments(item: SampleItem): Record<string, string[]> {
   if (item.segments && Object.keys(item.segments).length > 0) return item.segments
@@ -263,18 +269,57 @@ function itemSegments(item: SampleItem): Record<string, string[]> {
   return tags.length ? { _flat: tags } : {}
 }
 
+function normalizedTagKey(tag: string): string {
+  let clean = stripNaiWeights(tag).trim()
+  const sdWrapped = /^\(([\s\S]+):[+-]?(?:\d+(?:\.\d+)?|\.\d+)\)$/.exec(clean)
+  if (sdWrapped) clean = sdWrapped[1]
+  return clean.replace(/\\([()])/g, '$1').replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
 function joinUnique(parts: readonly string[]): string {
   const seen = new Set<string>()
   const out: string[] = []
   for (const raw of parts) {
     for (const tag of splitWeightedTags(raw)) {
-      const key = stripNaiWeights(tag).replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
+      const key = normalizedTagKey(tag)
       if (!key || seen.has(key)) continue
       seen.add(key)
       out.push(tag.trim())
     }
   }
   return out.join(', ')
+}
+
+function mergeGroupField(
+  currentText: string,
+  fieldGroups: readonly PartitionGroup[],
+  includeSet: ReadonlySet<PartitionGroup>,
+  freshByGroup: RolledGroupTags,
+  previousByGroup: RolledGroupTags | undefined,
+  extraFresh: readonly string[],
+  recipeHasOther: boolean,
+): string {
+  const activeField = fieldGroups.filter(g => g !== 'other' || recipeHasOther || includeSet.has('other'))
+  const selected = activeField.filter(g => includeSet.has(g))
+  if (selected.length === 0) return currentText
+  const freshTags = [...selected.flatMap(g => freshByGroup[g] ?? []), ...extraFresh]
+  if (selected.length === activeField.length) {
+    return joinUnique(freshTags)
+  }
+  const staleKeys = new Set<string>()
+  if (previousByGroup) {
+    for (const g of selected) {
+      for (const tag of previousByGroup[g] ?? []) {
+        const key = normalizedTagKey(tag)
+        if (key) staleKeys.add(key)
+      }
+    }
+  }
+  const kept = splitWeightedTags(currentText).filter(tag => {
+    const key = normalizedTagKey(tag)
+    return Boolean(key) && !staleKeys.has(key)
+  })
+  return joinUnique([...kept, ...freshTags])
 }
 
 export function compactDrawLabels(draws: readonly DatasetDraw[], limit = 8): string[] {
@@ -299,12 +344,13 @@ export interface StudioDraftInput {
 }
 
 export interface StudioApplyOptions {
-  keepIdentity: boolean
+  includeGroups: readonly PartitionGroup[]
   structuredSections: boolean
   applyStyleEdits: boolean
   applyNegativeEdits: boolean
   autoShape: boolean
   targetCharacterIndex: number
+  previousRolledByGroup?: RolledGroupTags
 }
 
 export interface StudioDraftPatch {
@@ -314,6 +360,7 @@ export interface StudioDraftPatch {
   negative_prompt: string
   width: string
   height: string
+  rolledByGroup: RolledGroupTags
 }
 
 function sectionForPartition(partId: string, part: Partition | undefined): { scope: 'shared'; key: keyof SharedSections } | { scope: 'character'; key: CharacterSectionKey } {
@@ -325,13 +372,14 @@ function sectionForPartition(partId: string, part: Partition | undefined): { sco
     return { scope: 'character', key: custom as CharacterSectionKey }
   }
   const group = resolvePartitionGroup(part, partId)
-  if (group === 'scene' || CAMERA_PARTITIONS.has(partId)) return { scope: 'shared', key: 'scene' }
+  if (group === 'scene') return { scope: 'shared', key: 'scene' }
+  if (group === 'camera') return { scope: 'shared', key: 'other' }
   if (group === 'identity') return { scope: 'character', key: 'character' }
-  if (EXPRESSION_PARTITIONS.has(partId)) return { scope: 'character', key: 'tags' }
+  if (group === 'expression') return { scope: 'character', key: 'tags' }
   if (LOWER_OUTFIT_PARTITIONS.has(partId)) return { scope: 'character', key: 'lower_clothing' }
-  if (UPPER_OUTFIT_PARTITIONS.has(partId) || group === 'outfit') return { scope: 'character', key: 'upper_clothing' }
+  if (group === 'outfit') return { scope: 'character', key: 'upper_clothing' }
   if (group === 'pose') return { scope: 'character', key: 'action' }
-  return { scope: 'shared', key: 'other' }
+  return { scope: 'character', key: 'other' }
 }
 
 export function applySampleToStudioDraft(
@@ -341,6 +389,8 @@ export function applySampleToStudioDraft(
   options: StudioApplyOptions,
 ): StudioDraftPatch {
   const byId = new Map(recipe.partitions.map(part => [part.id, part]))
+  const includeSet = new Set<PartitionGroup>(options.includeGroups)
+  const recipeHasOther = recipe.partitions.some(part => resolvePartitionGroup(part, part.id) === 'other')
   const segments = itemSegments(item)
   const shared = copySharedSections(draft.shared_sections)
   const characters: SectionCharacterDraft[] = draft.character_prompts.map(person => ({
@@ -348,52 +398,95 @@ export function applySampleToStudioDraft(
     sections: copyCharacterSections(person.sections),
   }))
 
+  const rolledByGroup: RolledGroupTags = {}
+  const recordGroup = (group: PartitionGroup, list: readonly string[]) => {
+    if (!list.length) return
+    rolledByGroup[group] = [...(rolledByGroup[group] ?? []), ...list]
+  }
+
   if (!options.structuredSections) {
-    const tags: string[] = []
     for (const [partId, list] of Object.entries(segments)) {
-      if (options.keepIdentity && resolvePartitionGroup(byId.get(partId), partId) === 'identity') continue
-      tags.push(...list)
+      const group = partId === '-rule' ? 'other' : resolvePartitionGroup(byId.get(partId), partId)
+      if (partId !== '-rule' && !includeSet.has(group)) continue
+      recordGroup(group, list)
     }
-    shared.scene = { text: joinUnique(tags), enabled: true }
-    if (!options.keepIdentity) {
+    const merged = mergeGroupField(
+      shared.scene.text,
+      ALL_ADAPTER_GROUPS,
+      includeSet,
+      rolledByGroup,
+      options.previousRolledByGroup,
+      [],
+      recipeHasOther,
+    )
+    shared.scene = { text: merged, enabled: true }
+    const allCoreSelected = ALL_ADAPTER_GROUPS.filter(g => g !== 'other').every(g => includeSet.has(g))
+    if (allCoreSelected) {
       shared.other = { text: '', enabled: true }
       for (const person of characters) {
         person.sections = emptyCharacterSections()
       }
     }
   } else {
-    if (!characters.length) {
-      characters.push({ id: 'character-random-1', sections: emptyCharacterSections(), x: 0.5, y: 0.5, enabled: true })
-    }
-    const targetIdx = Math.min(Math.max(0, options.targetCharacterIndex), characters.length - 1)
-    const targetChar = characters[targetIdx]
     const sharedBuckets: Record<keyof SharedSections, string[]> = { scene: [], other: [] }
     const charBuckets: Record<CharacterSectionKey, string[]> = {
       character: [], upper_clothing: [], lower_clothing: [], action: [], tags: [], special: [], other: [],
     }
     for (const [partId, list] of Object.entries(segments)) {
       const part = byId.get(partId)
-      if (options.keepIdentity && resolvePartitionGroup(part, partId) === 'identity') continue
+      const group = partId === '-rule' ? 'other' : resolvePartitionGroup(part, partId)
+      if (partId !== '-rule' && !includeSet.has(group)) continue
+      recordGroup(group, list)
       const dest = sectionForPartition(partId, part)
       if (dest.scope === 'shared') sharedBuckets[dest.key].push(...list)
       else charBuckets[dest.key].push(...list)
     }
-    shared.scene = { text: joinUnique(sharedBuckets.scene), enabled: true }
-    if (sharedBuckets.other.length || !options.keepIdentity) {
+
+    if (includeSet.has('scene')) {
+      shared.scene = { text: joinUnique(sharedBuckets.scene), enabled: true }
+    }
+    if (includeSet.has('camera')) {
       shared.other = { text: joinUnique(sharedBuckets.other), enabled: true }
+    } else if (sharedBuckets.other.length) {
+      shared.other = { text: joinUnique([shared.other.text, ...sharedBuckets.other]), enabled: true }
     }
-    const nextSections: CharacterSections = copyCharacterSections(targetChar.sections)
-    if (!options.keepIdentity) {
-      nextSections.character = { text: joinUnique(charBuckets.character), enabled: true }
+
+    const wantsChar = CHARACTER_GROUPS.some(g => includeSet.has(g))
+      || Object.values(charBuckets).some(list => list.length > 0)
+    if (wantsChar) {
+      if (!characters.length) {
+        characters.push({ id: 'character-random-1', sections: emptyCharacterSections(), x: 0.5, y: 0.5, enabled: true })
+      }
+      const targetIdx = Math.min(Math.max(0, options.targetCharacterIndex), characters.length - 1)
+      const targetChar = characters[targetIdx]
+      const nextSections: CharacterSections = copyCharacterSections(targetChar.sections)
+      if (includeSet.has('identity')) {
+        nextSections.character = { text: joinUnique(charBuckets.character), enabled: true }
+      }
+      if (includeSet.has('outfit')) {
+        nextSections.upper_clothing = { text: joinUnique(charBuckets.upper_clothing), enabled: true }
+        nextSections.lower_clothing = { text: joinUnique(charBuckets.lower_clothing), enabled: true }
+      }
+      if (includeSet.has('pose')) {
+        nextSections.action = { text: joinUnique(charBuckets.action), enabled: true }
+      }
+      if (includeSet.has('expression')) {
+        nextSections.tags = { text: joinUnique(charBuckets.tags), enabled: true }
+      }
+      if (charBuckets.special.length) {
+        nextSections.special = { text: joinUnique(charBuckets.special), enabled: true }
+      }
+      if (includeSet.has('other') || charBuckets.other.length) {
+        nextSections.other = {
+          text: includeSet.has('other')
+            ? joinUnique(charBuckets.other)
+            : joinUnique([nextSections.other.text, ...charBuckets.other]),
+          enabled: true,
+        }
+      }
+      targetChar.sections = nextSections
+      targetChar.enabled = true
     }
-    nextSections.upper_clothing = { text: joinUnique(charBuckets.upper_clothing), enabled: true }
-    nextSections.lower_clothing = { text: joinUnique(charBuckets.lower_clothing), enabled: true }
-    nextSections.action = { text: joinUnique(charBuckets.action), enabled: true }
-    nextSections.tags = { text: joinUnique(charBuckets.tags), enabled: true }
-    if (charBuckets.special.length) nextSections.special = { text: joinUnique(charBuckets.special), enabled: true }
-    if (charBuckets.other.length) nextSections.other = { text: joinUnique(charBuckets.other), enabled: true }
-    targetChar.sections = nextSections
-    targetChar.enabled = true
   }
 
   let stylePrompt = draft.style_prompt
@@ -406,14 +499,26 @@ export function applySampleToStudioDraft(
   }
   let width = draft.width
   let height = draft.height
-  if (options.autoShape && item.shape) {
+  if (options.autoShape && includeSet.has('camera') && item.shape) {
     const curW = Number(draft.width) || 1024
     const curH = Number(draft.height) || 1024
     const [w, h] = shapeCanvasForTier(curW, curH, item.shape)
     width = String(w)
     height = String(h)
   }
-  return { shared_sections: shared, character_prompts: characters, style_prompt: stylePrompt, negative_prompt: negativePrompt, width, height }
+  const mergedRolled: RolledGroupTags = { ...options.previousRolledByGroup }
+  for (const g of options.includeGroups) {
+    mergedRolled[g] = rolledByGroup[g] ?? []
+  }
+  return {
+    shared_sections: shared,
+    character_prompts: characters,
+    style_prompt: stylePrompt,
+    negative_prompt: negativePrompt,
+    width,
+    height,
+    rolledByGroup: mergedRolled,
+  }
 }
 
 export function buildStudioRandomItem(
@@ -436,7 +541,7 @@ export function buildStudioRandomItem(
       sections: s, x, y, ...(enabled ? {} : { enabled: false }),
     })),
   }
-  const hasSizeChange = options.autoShape && item.shape != null
+  const hasSizeChange = options.autoShape && options.includeGroups.includes('camera') && item.shape != null
   return {
     id: item.id,
     prompt,
@@ -455,12 +560,13 @@ export function buildStudioRandomItem(
 // --- ComfyUI Scene adapter ---
 
 export interface ComfyApplyOptions {
-  keepIdentity: boolean
+  includeGroups: readonly PartitionGroup[]
   weightPolicy: WeightPolicy
   includeStyleAdd: boolean
   applyNegativeEdits: boolean
   autoShape: boolean
   targetFigureIndex: number
+  previousRolledByGroup?: RolledGroupTags
 }
 
 export interface ComfySceneVariantPayload {
@@ -480,38 +586,44 @@ export interface ComfyMappedItem {
   negative: string
   quality: string
   canvas: { w: number; h: number } | null
+  rolledByGroup: RolledGroupTags
 }
 
 export function mapSampleForComfy(
   item: SampleItem,
   recipe: Recipe,
-  base: { basePrompt: string; negative: string; quality: string; width: number; height: number; hasFigures: boolean },
+  base: {
+    basePrompt: string
+    negative: string
+    quality: string
+    width: number
+    height: number
+    hasFigures: boolean
+    figurePrompt?: string
+    figureAction?: string
+  },
   options: ComfyApplyOptions,
 ): ComfyMappedItem {
   const byId = new Map(recipe.partitions.map(part => [part.id, part]))
+  const includeSet = new Set<PartitionGroup>(options.includeGroups)
+  const recipeHasOther = recipe.partitions.some(part => resolvePartitionGroup(part, part.id) === 'other')
   const segments = itemSegments(item)
-  const sceneTags: string[] = []
-  const identityTags: string[] = []
-  const actionOutfitTags: string[] = []
+  const rolledByGroup: RolledGroupTags = {}
 
   for (const [partId, list] of Object.entries(segments)) {
-    const group = resolvePartitionGroup(byId.get(partId), partId)
+    const group: PartitionGroup = partId === '-rule'
+      ? (includeSet.has('other') ? 'other' : (options.includeGroups[0] ?? 'other'))
+      : resolvePartitionGroup(byId.get(partId), partId)
+    if (partId !== '-rule' && !includeSet.has(group)) continue
     const converted = list.map(tag => convertTagForComfy(tag, options.weightPolicy)).filter(Boolean)
     if (!converted.length) continue
-    if (group === 'identity') {
-      if (!options.keepIdentity) identityTags.push(...converted)
-    } else if (group === 'scene') {
-      sceneTags.push(...converted)
-    } else {
-      actionOutfitTags.push(...converted)
-    }
+    rolledByGroup[group] = [...(rolledByGroup[group] ?? []), ...converted]
   }
 
   const comfyStyleEdits = convertEditsForComfy(item.style_edits, options.weightPolicy)
-  if (options.includeStyleAdd && comfyStyleEdits?.add.length) {
-    if (base.hasFigures) actionOutfitTags.push(...comfyStyleEdits.add)
-    else sceneTags.push(...comfyStyleEdits.add)
-  }
+  const styleAdd = options.includeStyleAdd && comfyStyleEdits?.add.length ? comfyStyleEdits.add : []
+  const actionHasSelected = COMFY_ACTION_GROUPS.some(g => includeSet.has(g))
+  const baseHasSelected = COMFY_BASE_GROUPS.some(g => includeSet.has(g))
 
   const removeEdits: StyleEdits | undefined = comfyStyleEdits?.remove.length
     ? { add: [], remove: comfyStyleEdits.remove } : undefined
@@ -521,18 +633,71 @@ export function mapSampleForComfy(
     ? convertEditsForComfy(item.negative_edits, options.weightPolicy) : undefined
   const negative = comfyNegEdits ? applyTagEdits(base.negative, comfyNegEdits) : base.negative
 
-  const basePrompt = base.hasFigures
-    ? joinUnique(sceneTags)
-    : joinUnique([...identityTags, ...actionOutfitTags, ...sceneTags])
-  const identityPrompt = joinUnique(identityTags)
-  const actionPrompt = joinUnique(actionOutfitTags)
+  let basePrompt: string
+  let identityPrompt: string
+  let actionPrompt: string
+
+  if (base.hasFigures) {
+    const actionExtra = actionHasSelected ? styleAdd : []
+    const baseExtra = !actionHasSelected && baseHasSelected ? styleAdd : []
+    if (actionExtra.length) {
+      const target = COMFY_ACTION_GROUPS.find(g => includeSet.has(g))
+      if (target) rolledByGroup[target] = [...(rolledByGroup[target] ?? []), ...actionExtra]
+    } else if (baseExtra.length) {
+      const target = COMFY_BASE_GROUPS.find(g => includeSet.has(g))
+      if (target) rolledByGroup[target] = [...(rolledByGroup[target] ?? []), ...baseExtra]
+    }
+    basePrompt = mergeGroupField(
+      base.basePrompt,
+      COMFY_BASE_GROUPS,
+      includeSet,
+      rolledByGroup,
+      options.previousRolledByGroup,
+      baseExtra,
+      recipeHasOther,
+    )
+    identityPrompt = mergeGroupField(
+      base.figurePrompt ?? '',
+      ['identity'],
+      includeSet,
+      rolledByGroup,
+      options.previousRolledByGroup,
+      [],
+      recipeHasOther,
+    )
+    actionPrompt = mergeGroupField(
+      base.figureAction ?? '',
+      COMFY_ACTION_GROUPS,
+      includeSet,
+      rolledByGroup,
+      options.previousRolledByGroup,
+      actionExtra,
+      recipeHasOther,
+    )
+  } else {
+    if (styleAdd.length) {
+      const target = ALL_ADAPTER_GROUPS.find(g => includeSet.has(g))
+      if (target) rolledByGroup[target] = [...(rolledByGroup[target] ?? []), ...styleAdd]
+    }
+    basePrompt = mergeGroupField(
+      base.basePrompt,
+      ALL_ADAPTER_GROUPS,
+      includeSet,
+      rolledByGroup,
+      options.previousRolledByGroup,
+      styleAdd,
+      recipeHasOther,
+    )
+    identityPrompt = ''
+    actionPrompt = ''
+  }
 
   let canvas: { w: number; h: number } | null = null
-  if (options.autoShape && item.shape) {
+  if (options.autoShape && includeSet.has('camera') && item.shape) {
     const [w, h] = shapeCanvasForTier(base.width, base.height, item.shape)
     canvas = { w, h }
   }
-  return { basePrompt, identityPrompt, actionPrompt, negative, quality, canvas }
+  return { basePrompt, identityPrompt, actionPrompt, negative, quality, canvas, rolledByGroup }
 }
 
 export function applySampleToComfyDraft(
@@ -540,9 +705,11 @@ export function applySampleToComfyDraft(
   recipe: Recipe,
   draft: SceneDraft,
   options: ComfyApplyOptions,
-): SceneDraft {
+): { draft: SceneDraft; rolledByGroup: RolledGroupTags } {
   const next: SceneDraft = structuredClone(draft)
   const lockedCanvas = Boolean(next.base) || (!isAnimaCheckpoint(next.sampler.checkpoint) && next.figures.length > 0)
+  const idx = next.figures.length > 0 ? Math.min(Math.max(0, options.targetFigureIndex), next.figures.length - 1) : -1
+  const targetFigure = idx >= 0 ? next.figures[idx] : undefined
   const mapped = mapSampleForComfy(
     item,
     recipe,
@@ -553,28 +720,28 @@ export function applySampleToComfyDraft(
       width: next.canvas.w,
       height: next.canvas.h,
       hasFigures: next.figures.length > 0,
+      figurePrompt: targetFigure?.prompt ?? '',
+      figureAction: targetFigure?.action ?? '',
     },
     { ...options, autoShape: options.autoShape && !lockedCanvas },
   )
 
-  if (mapped.basePrompt || !options.keepIdentity) {
-    next.base_prompt = mapped.basePrompt
-  }
+  next.base_prompt = mapped.basePrompt
   next.negative = mapped.negative
   next.quality = mapped.quality
   if (mapped.canvas) {
     next.canvas.w = mapped.canvas.w
     next.canvas.h = mapped.canvas.h
   }
-  if (next.figures.length > 0) {
-    const idx = Math.min(Math.max(0, options.targetFigureIndex), next.figures.length - 1)
-    const figure = next.figures[idx]
-    if (!options.keepIdentity && mapped.identityPrompt) {
-      figure.prompt = mapped.identityPrompt
-    }
-    figure.action = mapped.actionPrompt
+  if (targetFigure) {
+    targetFigure.prompt = mapped.identityPrompt
+    targetFigure.action = mapped.actionPrompt
   }
-  return next
+  const mergedRolled: RolledGroupTags = { ...options.previousRolledByGroup }
+  for (const g of options.includeGroups) {
+    mergedRolled[g] = mapped.rolledByGroup[g] ?? []
+  }
+  return { draft: next, rolledByGroup: mergedRolled }
 }
 
 export function buildComfySceneVariant(
@@ -585,6 +752,8 @@ export function buildComfySceneVariant(
   recipeRef: RecipeReference,
 ): ComfySceneVariantPayload {
   const lockedCanvas = Boolean(draft.base) || (!isAnimaCheckpoint(draft.sampler.checkpoint) && draft.figures.length > 0)
+  const targetIdx = draft.figures.length > 0 ? Math.min(Math.max(0, options.targetFigureIndex), draft.figures.length - 1) : -1
+  const targetFigure = targetIdx >= 0 ? draft.figures[targetIdx] : undefined
   const mapped = mapSampleForComfy(
     item,
     recipe,
@@ -595,16 +764,17 @@ export function buildComfySceneVariant(
       width: draft.canvas.w,
       height: draft.canvas.h,
       hasFigures: draft.figures.length > 0,
+      figurePrompt: targetFigure?.prompt ?? '',
+      figureAction: targetFigure?.action ?? '',
     },
     { ...options, autoShape: options.autoShape && !lockedCanvas },
   )
   const figurePrompts = draft.figures.length > 0
-    ? draft.figures.map((figure, idx) => {
-        const targetIdx = Math.min(Math.max(0, options.targetFigureIndex), draft.figures.length - 1)
-        if (idx !== targetIdx) return joinPrompt(figure.prompt, figure.action)
-        const promptPart = !options.keepIdentity && mapped.identityPrompt ? mapped.identityPrompt : figure.prompt
-        return joinPrompt(promptPart, mapped.actionPrompt)
-      })
+    ? draft.figures.map((figure, idx) => (
+        idx !== targetIdx
+          ? joinPrompt(figure.prompt, figure.action)
+          : joinPrompt(mapped.identityPrompt, mapped.actionPrompt)
+      ))
     : undefined
 
   return {

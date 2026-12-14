@@ -22,7 +22,8 @@ import type { ComfySceneAuto, ComfyStyleSettings, NovelAiStyleSettings } from '.
 import { isAnimaCheckpoint } from './scene-geometry'
 import { RecipeQuickRoll } from './RecipeQuickRoll'
 import { LazyRecipeEditor } from './dataset-lazy'
-import { applySampleToComfyDraft, buildComfySceneVariant, defaultComfyWeightPolicy } from './recipe-adapter'
+import { applySampleToComfyDraft, buildComfySceneVariant, defaultComfyWeightPolicy, type RolledGroupTags } from './recipe-adapter'
+import type { PartitionGroup } from './recipe'
 
 /** Number input that only commits valid in-range values (optionally only on blur/Enter). */
 function NumberField({ label, value, min, max, step = 1, integer = false, allowEmpty = false, placeholder, commitOnBlur = false, disabled, onChange }: {
@@ -62,7 +63,8 @@ export const SceneTab = observer(({ store, onOpenGpu }: { store: ComfyStore; onO
   const scene = store.scene
   const [drawer, setDrawer] = useState(false)
   const [rightTab, setRightTab] = useState<RightTab>('base')
-  const [recipeModal, setRecipeModal] = useState<{ open: boolean; initialId?: string }>({ open: false })
+  const [recipeModal, setRecipeModal] = useState<{ open: boolean; initialId?: string; includeGroups?: PartitionGroup[] }>({ open: false })
+  const rolledGroupsRef = useRef<RolledGroupTags | undefined>(undefined)
   const [recipeRefresh, setRecipeRefresh] = useState(0)
   const mobile = useIsMobile()
   const [step, setStep] = useState<SceneStep>('people')
@@ -111,18 +113,20 @@ export const SceneTab = observer(({ store, onOpenGpu }: { store: ComfyStore; onO
         disabled={scene.acting}
         refreshToken={recipeRefresh}
         onRollResult={(item, recipe, opts) => {
-          const next = applySampleToComfyDraft(item, recipe, scene.draft, {
-            keepIdentity: opts.keepIdentity,
+          const applied = applySampleToComfyDraft(item, recipe, scene.draft, {
+            includeGroups: opts.includeGroups,
             weightPolicy: defaultComfyWeightPolicy(scene.draft.sampler.checkpoint),
             includeStyleAdd: true,
             applyNegativeEdits: true,
             autoShape: opts.autoShape,
             targetFigureIndex: Math.max(0, scene.selectedIndex),
+            previousRolledByGroup: rolledGroupsRef.current,
           })
-          scene.applyRandomDraft(next)
+          rolledGroupsRef.current = applied.rolledByGroup
+          scene.applyRandomDraft(applied.draft)
         }}
-        onUndo={() => scene.undo()}
-        onOpenEditor={selectedId => setRecipeModal({ open: true, initialId: selectedId })}
+        onUndo={() => { rolledGroupsRef.current = undefined; scene.undo() }}
+        onOpenEditor={(selectedId, includeGroups) => setRecipeModal({ open: true, initialId: selectedId, includeGroups })}
       />
       {hasCanvas && <SceneCanvas scene={scene} />}
       {!mobile && !hasCanvas && <ScenePrompts store={store} />}
@@ -155,6 +159,7 @@ export const SceneTab = observer(({ store, onOpenGpu }: { store: ComfyStore; onO
         api={store.client.workspaceApi}
         open={recipeModal.open}
         initialRecipeId={recipeModal.initialId}
+        initialIncludeGroups={recipeModal.includeGroups}
         onClose={() => setRecipeModal(prev => ({ ...prev, open: false }))}
         onRecipesChanged={() => setRecipeRefresh(v => v + 1)}
         consumer={{
@@ -163,7 +168,9 @@ export const SceneTab = observer(({ store, onOpenGpu }: { store: ComfyStore; onO
           serverReady: Boolean(store.serverId),
           busy: scene.acting || store.acting,
           onApplySingle: (item, recipe, opts) => {
-            scene.applyRandomDraft(applySampleToComfyDraft(item, recipe, scene.draft, opts))
+            const applied = applySampleToComfyDraft(item, recipe, scene.draft, { ...opts, previousRolledByGroup: rolledGroupsRef.current })
+            rolledGroupsRef.current = applied.rolledByGroup
+            scene.applyRandomDraft(applied.draft)
           },
           onSubmitBatch: async (items, recipe, opts, meta) => {
             if (!store.serverId) return false

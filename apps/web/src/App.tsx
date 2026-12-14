@@ -18,7 +18,8 @@ import {
   LazyRecipeEditor, RecipeManagerPage,
 } from './dataset-lazy'
 import { RecipeQuickRoll } from './RecipeQuickRoll'
-import { applySampleToStudioDraft, buildStudioRandomItem } from './recipe-adapter'
+import { applySampleToStudioDraft, buildStudioRandomItem, type RolledGroupTags } from './recipe-adapter'
+import type { PartitionGroup } from './recipe'
 import { GenerationParameters } from './GenerationParameters'
 import { SavedExperimentList, SavedResultViewer } from './SavedResults'
 import { AccountBalance } from './AccountBalance'
@@ -133,7 +134,8 @@ function NumericField({ label, name, value, onChange, min, max, step = 1, placeh
 const Editor = observer(({ store, active }: { store: AppStore; active: boolean }) => {
   const [panel, setPanel] = useState<PromptPanel>('positive')
   const [experimentOpen, setExperimentOpen] = useState(false)
-  const [recipeModal, setRecipeModal] = useState<{ open: boolean; initialId?: string }>({ open: false })
+  const [recipeModal, setRecipeModal] = useState<{ open: boolean; initialId?: string; includeGroups?: PartitionGroup[] }>({ open: false })
+  const rolledGroupsRef = useRef<RolledGroupTags | undefined>(undefined)
   const [recipeRefresh, setRecipeRefresh] = useState(0)
   const [assistant, setAssistant] = useState<AssistantOpening | null>(null)
   const assistantSequence = useRef(0)
@@ -177,17 +179,19 @@ const Editor = observer(({ store, active }: { store: AppStore; active: boolean }
       refreshToken={recipeRefresh}
       onRollResult={(item, recipe, opts) => {
         const patch = applySampleToStudioDraft(item, recipe, draft, {
-          keepIdentity: opts.keepIdentity,
+          includeGroups: opts.includeGroups,
           structuredSections: true,
           applyStyleEdits: true,
           applyNegativeEdits: true,
           autoShape: opts.autoShape,
           targetCharacterIndex: 0,
+          previousRolledByGroup: rolledGroupsRef.current,
         })
+        rolledGroupsRef.current = patch.rolledByGroup
         generation.applyRandomDraft(patch)
       }}
-      onUndo={() => { generation.undoRandomDraft() }}
-      onOpenEditor={selectedId => setRecipeModal({ open: true, initialId: selectedId })}
+      onUndo={() => { rolledGroupsRef.current = undefined; generation.undoRandomDraft() }}
+      onOpenEditor={(selectedId, includeGroups) => setRecipeModal({ open: true, initialId: selectedId, includeGroups })}
     />
     <div className="prompt-composer">
       <div className="prompt-tabs" role="tablist" aria-label="提示词类型" aria-orientation="vertical" onKeyDown={onPromptTabKeyDown}>
@@ -232,6 +236,7 @@ const Editor = observer(({ store, active }: { store: AppStore; active: boolean }
         api={store.api}
         open={recipeModal.open}
         initialRecipeId={recipeModal.initialId}
+        initialIncludeGroups={recipeModal.includeGroups}
         onClose={() => setRecipeModal(prev => ({ ...prev, open: false }))}
         onRecipesChanged={() => setRecipeRefresh(v => v + 1)}
         consumer={{
@@ -239,7 +244,9 @@ const Editor = observer(({ store, active }: { store: AppStore; active: boolean }
           draft,
           busy: studioLocked,
           onApplySingle: (item, recipe, opts) => {
-            generation.applyRandomDraft(applySampleToStudioDraft(item, recipe, draft, opts))
+            const patch = applySampleToStudioDraft(item, recipe, draft, { ...opts, previousRolledByGroup: rolledGroupsRef.current })
+            rolledGroupsRef.current = patch.rolledByGroup
+            generation.applyRandomDraft(patch)
           },
           onSubmitBatch: async (items, recipe, opts, meta) => {
             const studioItems = items.map(item => buildStudioRandomItem(item, recipe, draft, opts, meta.recipeRef))

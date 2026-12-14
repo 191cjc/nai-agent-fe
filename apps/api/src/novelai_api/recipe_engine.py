@@ -65,7 +65,9 @@ Id = Annotated[str, Field(min_length=1, max_length=64, pattern=ID_PATTERN)]
 Tag = Annotated[str, Field(min_length=1, max_length=300)]
 Label = Annotated[str, Field(max_length=100)]
 Condition = dict[str, Any]
-PartitionGroup = Literal["identity", "outfit", "pose", "scene", "other"]
+PartitionGroup = Literal[
+    "identity", "camera", "outfit", "pose", "expression", "scene", "other",
+]
 
 # Default semantic group for built-in template partition ids when a recipe omits `group`.
 DEFAULT_PARTITION_GROUPS: dict[str, PartitionGroup] = {
@@ -78,6 +80,10 @@ DEFAULT_PARTITION_GROUPS: dict[str, PartitionGroup] = {
     "body-type": "identity",
     "eye-color": "identity",
     "forehead-mark": "identity",
+    "framing": "camera",
+    "direction": "camera",
+    "elevation": "camera",
+    "roll": "camera",
     "outfit-family": "outfit",
     "outfit": "outfit",
     "costume-headwear": "outfit",
@@ -89,14 +95,10 @@ DEFAULT_PARTITION_GROUPS: dict[str, PartitionGroup] = {
     "legwear": "outfit",
     "accessory": "outfit",
     "pose-group": "pose",
-    "framing": "pose",
     "pose": "pose",
-    "direction": "pose",
-    "elevation": "pose",
-    "roll": "pose",
-    "expression": "pose",
-    "gaze": "pose",
     "hands": "pose",
+    "expression": "expression",
+    "gaze": "expression",
     "scene": "scene",
     "time": "scene",
     "weather": "scene",
@@ -1386,10 +1388,11 @@ def sample(
             overflow += 1
             continue
         shape = None
-        for draw in item.active:
-            if draw.partition in omit_partitions:
-                continue
-            shape = draw.option.size or shape
+        if not omit_groups or "camera" not in omit_groups:
+            for draw in item.active:
+                if draw.partition in omit_partitions:
+                    continue
+                shape = draw.option.size or shape
         items.append(SampleItem(
             id=f"r{seed}-{index + 1:04d}", prompt=prompt, shape=shape,
             draws=_record(item, recipe, region_removed, omit_partitions=omit_partitions),

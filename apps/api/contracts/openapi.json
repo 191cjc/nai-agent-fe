@@ -7970,8 +7970,10 @@
               {
                 "enum": [
                   "identity",
+                  "camera",
                   "outfit",
                   "pose",
+                  "expression",
                   "scene",
                   "other"
                 ],
@@ -9928,8 +9930,10 @@
             "items": {
               "enum": [
                 "identity",
+                "camera",
                 "outfit",
                 "pose",
+                "expression",
                 "scene",
                 "other"
               ],

@@ -7,7 +7,7 @@ import {
   clone, deleteOption, deletePartition, describeCondition, describeEffects, emptyRecipe, findReferences, glossOption, glossTag,
   attributeIssues, bulkStyleTags, expandStylePattern, missingGlosses, moveOrCopy, newId, normalizeRecipeAttributes, normalizeStyleTags, optionAttributeTargets, optionLabel, optionRef, optionSlotIds, previewStyle, resolveOptionPreview, splitStyleTags, splitTags, stylePatternIssues, styleTagKey, targetOptions, validateStylePattern,
   type BulkTarget, type Condition, type Effects, type ListEffect, type Partition, type Recipe, type RecipeOption, type RecipeSummary,
-  PARTITION_GROUP_LABELS, partitionGroup,
+  CORE_PARTITION_GROUPS, PARTITION_GROUP_LABELS, defaultIncludeGroups, omittedGroupsFromIncluded, partitionGroup, recipePresentGroups,
   type PartitionGroup, type Rule, type SampleItem, type SampleResult, type DatasetRecipeSnapshot, type RecipeReference,
 } from './recipe'
 import {
@@ -101,7 +101,7 @@ export const MAX_DRAWING_BATCH_ITEMS = 200
 type TemplateSource = 'basic' | 'character' | 'blank'
 
 /** Unified prompt recipe editor: works as a modal for Dataset / NovelAI Studio / ComfyUI, or inline in Assets. */
-export function RecipeEditor({ api, open, onClose, style = '', negative = '', onGenerate, consumer, inline = false, initialRecipeId, onRecipesChanged }: {
+export function RecipeEditor({ api, open, onClose, style = '', negative = '', onGenerate, consumer, inline = false, initialRecipeId, initialIncludeGroups, onRecipesChanged }: {
   api: WorkspaceApi
   open: boolean
   onClose?: () => void
@@ -112,6 +112,7 @@ export function RecipeEditor({ api, open, onClose, style = '', negative = '', on
   consumer?: RecipeConsumer
   inline?: boolean
   initialRecipeId?: string
+  initialIncludeGroups?: PartitionGroup[]
   onRecipesChanged?: () => void
 }) {
   const activeConsumer: RecipeConsumer = consumer ?? (onGenerate
@@ -334,6 +335,7 @@ export function RecipeEditor({ api, open, onClose, style = '', negative = '', on
         recipe={effective}
         focus={focusControl}
         consumer={activeConsumer}
+        initialIncludeGroups={initialIncludeGroups}
         recipeRef={{ id: currentId, name: name.trim() || '未命名配方' }}
         saved={Boolean(loadedAt) && !dirty}
         onDone={() => onClose?.()}
@@ -428,8 +430,11 @@ function PartitionsTab({ history, focus }: { history: History; focus: FocusContr
       {recipe.draw_order.map((id, index) => {
         const item = recipe.partitions.find(p => p.id === id)
         if (!item) return null
+        const groupId = partitionGroup(item)
         return <button key={id} type="button" className={`recipe-partition-item${item.id === part?.id && !allPartitions ? ' active' : ''}`} onClick={() => { setActive(id); setAllPartitions(false) }}>
-          <span className="recipe-partition-index">{index + 1}</span><span className="recipe-partition-name">{item.label || item.id}</span>
+          <span className="recipe-partition-index">{index + 1}</span>
+          <span className="recipe-partition-name">{item.label || item.id}</span>
+          <span className={`recipe-part-tag group-${groupId}`}>{PARTITION_GROUP_LABELS[groupId]}</span>
           <small>{focus.focus[id] && <Filter size={11} className="recipe-focus-mark" aria-label="有临时筛选" />}{focus.focus[id]
             ? `${item.options.filter(option => !hidden.has(optionRef(id, option.id))).length}/${item.options.length}` : item.options.length}</small>
         </button>
@@ -498,13 +503,20 @@ function PartitionSettings({ history, part, onRemove }: { history: History; part
   return <div className="recipe-partition-settings">
     <div className="recipe-section-head">
       <input className="recipe-title-input" value={part.label ?? ''} maxLength={100} aria-label="分区名称" onChange={event => update(p => { p.label = event.target.value })} />
+      <select className="recipe-group-select" aria-label="分区分类标签" title="标记该分区的语义分类；随机作图时可按分类勾选只随机哪些部分"
+        value={part.group ?? ''} onChange={event => update(p => { p.group = (event.target.value || undefined) as PartitionGroup | undefined })}>
+        <option value="">分类：自动（{PARTITION_GROUP_LABELS[partitionGroup({ id: part.id, group: null })]}）</option>
+        {(Object.entries(PARTITION_GROUP_LABELS) as [PartitionGroup, string][]).map(([id, label]) => (
+          <option key={id} value={id}>分类：{label}</option>
+        ))}
+      </select>
       <button className="text-action" type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}><Settings2 size={13} aria-hidden="true" /> 分区设置 {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</button>
       <button className="text-action" type="button" title="导出这个分区及其用到的取值槽、部位等，可导入到其他配方" onClick={() => exportPartitionFile(recipe, [part.id], '')}><Download size={13} aria-hidden="true" /> 导出分区</button>
       <button className="text-action danger-text" type="button" onClick={onRemove}><Trash2 size={13} aria-hidden="true" /> 删除分区</button>
     </div>
     <p className="recipe-summary">{summary.join(' · ')}{references.length ? ` · 被 ${references.length} 处引用` : ''}</p>
     {open && <div className="recipe-form">
-      <Row label="语义分组" hint="正常作图勾选「保留角色外貌」时，会自动跳过「人物外貌」分组，并按分组将标签分配到对应栏目。">
+      <Row label="语义分类" hint="在 NovelAI / ComfyUI 随机作图时，可按分类多选只随机哪些部分（例如保留已有角色特征，只随机视角、服饰、动作、表情或场景）。">
         <select value={part.group ?? ''} onChange={event => update(p => { p.group = (event.target.value || undefined) as PartitionGroup | undefined })}>
           <option value="">自动（当前：{PARTITION_GROUP_LABELS[partitionGroup({ id: part.id, group: null })]}）</option>
           {(Object.entries(PARTITION_GROUP_LABELS) as [PartitionGroup, string][]).map(([id, label]) => (
@@ -1520,13 +1532,14 @@ function PartitionTransfer({ history, name }: { history: History; name: string }
 
 // ------------------------------------------------------------------ sampling
 
-function SamplePanel({ api, open, recipe, focus, consumer, recipeRef, saved, onDone }: {
+function SamplePanel({ api, open, recipe, focus, consumer, initialIncludeGroups, recipeRef, saved, onDone }: {
   /** Already has the temporary focus applied: this is exactly what gets sampled. */
   api: WorkspaceApi
   open: boolean
   recipe: Recipe
   focus: FocusControl
   consumer: RecipeConsumer
+  initialIncludeGroups?: PartitionGroup[]
   recipeRef: { id: string; name: string }
   saved: boolean
   onDone: () => void
@@ -1550,7 +1563,9 @@ function SamplePanel({ api, open, recipe, focus, consumer, recipeRef, saved, onD
   const [n, setN] = useState(() => (isDataset ? '100' : '10'))
   const [seed, setSeed] = useState(() => String(Math.floor(Math.random() * 4294967295)))
   const [batchName, setBatchName] = useState('')
-  const [keepIdentity, setKeepIdentity] = useState(defaultKeepIdentity)
+  const [includeGroups, setIncludeGroups] = useState<PartitionGroup[]>(() => (
+    initialIncludeGroups?.length ? [...initialIncludeGroups] : defaultIncludeGroups(defaultKeepIdentity)
+  ))
   const [structuredSections, setStructuredSections] = useState(true)
   const [applyStyleEdits, setApplyStyleEdits] = useState(true)
   const [applyNegativeEdits, setApplyNegativeEdits] = useState(true)
@@ -1576,11 +1591,23 @@ function SamplePanel({ api, open, recipe, focus, consumer, recipeRef, saved, onD
     }
   }, [comfyCheckpoint])
 
+  const presentGroups = useMemo(() => recipePresentGroups(recipe), [recipe])
+  const visibleGroups: PartitionGroup[] = presentGroups.has('other')
+    ? [...CORE_PARTITION_GROUPS, 'other']
+    : [...CORE_PARTITION_GROUPS]
+  const activeGroupCount = visibleGroups.filter(g => includeGroups.includes(g) && presentGroups.has(g)).length
+  const cameraEnabled = includeGroups.includes('camera')
+  const toggleGroup = (group: PartitionGroup) => {
+    setIncludeGroups(current => (
+      current.includes(group) ? current.filter(item => item !== group) : [...current, group]
+    ))
+  }
+
   const count = Number(n)
   const seedValue = Number(seed)
   const seedValid = seed.trim() !== '' && Number.isInteger(seedValue) && seedValue >= 0 && seedValue <= 4294967295
-  const valid = Number.isInteger(count) && count >= 1 && count <= maxItems && seedValid
-  const omitGroups: PartitionGroup[] = (!isDataset && keepIdentity) ? ['identity'] : []
+  const valid = Number.isInteger(count) && count >= 1 && count <= maxItems && seedValid && (isDataset || activeGroupCount > 0)
+  const omitGroups: PartitionGroup[] = !isDataset ? omittedGroupsFromIncluded(includeGroups) : []
   const includeSegments = !isDataset
   const key = JSON.stringify({ recipe, count, seed: seedValue, recipeRef, open, omitGroups, includeSegments })
   const latestKey = useRef(key)
@@ -1598,19 +1625,19 @@ function SamplePanel({ api, open, recipe, focus, consumer, recipeRef, saved, onD
   const comfyAutoBaseMode = isComfy && Boolean(consumer.draft.novelai && !consumer.draft.base)
 
   const studioOptions: StudioApplyOptions = {
-    keepIdentity,
+    includeGroups,
     structuredSections,
     applyStyleEdits,
     applyNegativeEdits,
-    autoShape,
+    autoShape: autoShape && cameraEnabled,
     targetCharacterIndex: targetFigure,
   }
   const comfyOptions: ComfyApplyOptions = {
-    keepIdentity,
+    includeGroups,
     weightPolicy,
     includeStyleAdd,
     applyNegativeEdits,
-    autoShape: autoShape && !comfyCanvasLocked,
+    autoShape: autoShape && !comfyCanvasLocked && cameraEnabled,
     targetFigureIndex: targetFigure,
   }
 
@@ -1738,17 +1765,32 @@ function SamplePanel({ api, open, recipe, focus, consumer, recipeRef, saved, onD
     </div>
 
     {!isDataset && <div className="recipe-target-options">
-      <label className="recipe-check"><input type="checkbox" checked={keepIdentity} onChange={event => setKeepIdentity(event.target.checked)} />
-        <span>保留当前角色外貌（跳过外貌类分区）</span></label>
+      <div className="recipe-group-chips" role="group" aria-label="选择要随机的内容分类">
+        <span className="recipe-group-chips-label">随机内容：</span>
+        {visibleGroups.map(group => {
+          const absent = !presentGroups.has(group)
+          const checked = includeGroups.includes(group) && !absent
+          return <button key={group} type="button"
+            className={`recipe-group-chip${checked ? ' active' : ''}${absent ? ' absent' : ''}`}
+            aria-pressed={checked}
+            disabled={absent}
+            title={absent ? `当前配方不含「${PARTITION_GROUP_LABELS[group]}」分类的分区` : `切换是否随机「${PARTITION_GROUP_LABELS[group]}」`}
+            onClick={() => toggleGroup(group)}>
+            {PARTITION_GROUP_LABELS[group]}
+          </button>
+        })}
+      </div>
+      {activeGroupCount === 0 && <p className="recipe-help warn">请至少勾选 1 个当前配方包含的分类。</p>}
       {isStudio && <>
         <label className="recipe-check"><input type="checkbox" checked={structuredSections} onChange={event => setStructuredSections(event.target.checked)} />
-          <span>按语义填入结构化分段</span></label>
+          <span>按分类填入对应结构化栏目（未选分类保持原内容不变）</span></label>
         <label className="recipe-check"><input type="checkbox" checked={applyStyleEdits} onChange={event => setApplyStyleEdits(event.target.checked)} />
           <span>允许配方微调画风词</span></label>
         <label className="recipe-check"><input type="checkbox" checked={applyNegativeEdits} onChange={event => setApplyNegativeEdits(event.target.checked)} />
           <span>允许配方微调负面词</span></label>
-        <label className="recipe-check"><input type="checkbox" checked={autoShape} onChange={event => setAutoShape(event.target.checked)} />
-          <span>跟随配方自动切换横/竖/方比例</span></label>
+        <label className="recipe-check"><input type="checkbox" checked={autoShape && cameraEnabled} disabled={!cameraEnabled}
+          onChange={event => setAutoShape(event.target.checked)} />
+          <span>跟随配方自动切换横/竖/方比例{!cameraEnabled ? '（需勾选「视角」）' : ''}</span></label>
         {structuredSections && consumer.draft.character_prompts.length > 1 && <label><span>应用到角色</span>
           <select value={targetFigure} onChange={event => setTargetFigure(Number(event.target.value))}>
             {consumer.draft.character_prompts.map((_, i) => <option key={i} value={i}>人物 {i + 1}</option>)}
@@ -1765,9 +1807,9 @@ function SamplePanel({ api, open, recipe, focus, consumer, recipeRef, saved, onD
           <span>配方画风追加词并入正向提示词</span></label>
         <label className="recipe-check"><input type="checkbox" checked={applyNegativeEdits} onChange={event => setApplyNegativeEdits(event.target.checked)} />
           <span>允许配方微调负向词</span></label>
-        <label className="recipe-check"><input type="checkbox" checked={autoShape && !comfyCanvasLocked} disabled={comfyCanvasLocked}
+        <label className="recipe-check"><input type="checkbox" checked={autoShape && !comfyCanvasLocked && cameraEnabled} disabled={comfyCanvasLocked || !cameraEnabled}
           onChange={event => setAutoShape(event.target.checked)} />
-          <span>跟随配方切换横/竖/方画布{comfyCanvasLocked ? '（底图/骨架模式锁定尺寸）' : ''}</span></label>
+          <span>跟随配方切换横/竖/方画布{comfyCanvasLocked ? '（底图/骨架模式锁定尺寸）' : !cameraEnabled ? '（需勾选「视角」）' : ''}</span></label>
         {consumer.draft.figures.length > 1 && <label><span>应用到人物</span>
           <select value={targetFigure} onChange={event => setTargetFigure(Number(event.target.value))}>
             {consumer.draft.figures.map((_, i) => <option key={i} value={i}>人物 {i + 1}</option>)}
@@ -1791,13 +1833,13 @@ function SamplePanel({ api, open, recipe, focus, consumer, recipeRef, saved, onD
         <button className="text-action" type="button" disabled={busy || !valid} onClick={() => { if (window.confirm('清空训练集列表，换成这次生成的条目？')) void generateDataset(true) }}>生成并替换整个列表</button>
       </>}
       {isStudio && <>
-        <button className="secondary" type="button" disabled={busy} onClick={() => void applySingle()}>抽 1 条填入出图区</button>
+        <button className="secondary" type="button" disabled={busy || activeGroupCount === 0} onClick={() => void applySingle()}>抽 1 条填入出图区</button>
         <button className="primary" type="button" disabled={busy || !valid} onClick={() => void submitBatch()}>
           {submitting ? '正在提交队列…' : `批量随机出图（${valid ? count : ''} 组）`}
         </button>
       </>}
       {isComfy && <>
-        <button className="secondary" type="button" disabled={busy} onClick={() => void applySingle()}>抽 1 条填入场景</button>
+        <button className="secondary" type="button" disabled={busy || activeGroupCount === 0} onClick={() => void applySingle()}>抽 1 条填入场景</button>
         <button className="primary" type="button" disabled={busy || !valid || !consumer.serverReady || comfyAutoBaseMode}
           title={!consumer.serverReady ? '请先连接 Colab GPU 服务器' : comfyAutoBaseMode ? '请先切回 ComfyUI 直出模式' : undefined}
           onClick={() => void submitBatch()}>
@@ -1848,6 +1890,9 @@ function SampleView({ recipe, result, style, negative, comfyPreview }: {
       const notes = item.draws.filter(draw => draw.partition === '-rule' || draw.option === '-removed' || draw.option === '-skip' || draw.partition === '-meta')
       const edits = item.style_edits
       const negativeEdits = item.negative_edits
+      const targetFig = comfyPreview && comfyPreview.draft.figures.length > 0
+        ? comfyPreview.draft.figures[Math.min(Math.max(0, comfyPreview.options.targetFigureIndex), comfyPreview.draft.figures.length - 1)]
+        : undefined
       const mappedComfy = comfyPreview ? mapSampleForComfy(item, recipe, {
         basePrompt: comfyPreview.draft.base_prompt,
         negative: comfyPreview.draft.negative,
@@ -1855,15 +1900,17 @@ function SampleView({ recipe, result, style, negative, comfyPreview }: {
         width: comfyPreview.draft.canvas.w,
         height: comfyPreview.draft.canvas.h,
         hasFigures: comfyPreview.draft.figures.length > 0,
+        figurePrompt: targetFig?.prompt ?? '',
+        figureAction: targetFig?.action ?? '',
       }, comfyPreview.options) : null
 
       return <li key={item.id}>
         <span className="recipe-preview-index">{index + 1}</span>
         <div>
           {mappedComfy ? <>
-            {mappedComfy.identityPrompt && <p className="recipe-preview-prompt"><strong>外貌：</strong>{mappedComfy.identityPrompt}</p>}
-            {mappedComfy.actionPrompt && <p className="recipe-preview-prompt"><strong>动作/服饰：</strong>{mappedComfy.actionPrompt}</p>}
-            {mappedComfy.basePrompt && <p className="recipe-preview-prompt"><strong>场景：</strong>{mappedComfy.basePrompt}</p>}
+            {mappedComfy.identityPrompt && <p className="recipe-preview-prompt"><strong>角色特征：</strong>{mappedComfy.identityPrompt}</p>}
+            {mappedComfy.actionPrompt && <p className="recipe-preview-prompt"><strong>动作与服饰：</strong>{mappedComfy.actionPrompt}</p>}
+            {mappedComfy.basePrompt && <p className="recipe-preview-prompt"><strong>视角与场景：</strong>{mappedComfy.basePrompt}</p>}
             {mappedComfy.canvas && <p className="recipe-muted">画布：{mappedComfy.canvas.w}×{mappedComfy.canvas.h}</p>}
           </> : <p className="recipe-preview-prompt">{item.prompt}</p>}
           {!mappedComfy && (edits.add.length > 0 || edits.remove.length > 0) && <p className="recipe-style-edit">画风 {edits.add.map(tag => <b key={`a${tag}`} className="add">+ {tag}</b>)}{edits.remove.map(tag => <b key={`r${tag}`} className="remove">− {tag}</b>)}

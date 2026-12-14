@@ -406,3 +406,37 @@ def test_comfy_scene_multi_variant_random_run(tmp_path: Path, private_key: Path)
         assert detail["items"][0]["override"]["base_prompt"] == "sunset beach, waves"
         assert detail["items"][0]["draws"][0]["label"] == "海滩"
         assert detail["items"][1]["override"]["canvas"] == {"h": 832, "line_width": None, "w": 1216}
+
+
+def test_fine_grained_camera_and_expression_group_omission() -> None:
+    recipe = basic_template()
+    # Omitting camera drops framing/direction/elevation/roll AND clears item.shape.
+    no_camera = sample(
+        recipe, 12, 99,
+        include_segments=True,
+        omit_groups={"identity", "camera"},
+    )
+    assert len(no_camera.items) > 0
+    for item in no_camera.items:
+        assert item.shape is None
+        assert item.segments is not None
+        for part_id in ("subject", "hairstyle", "framing", "direction", "elevation", "roll"):
+            assert part_id not in item.segments
+
+    # Outfit + expression only: skips identity, camera, pose, scene cleanly.
+    outfit_expr = sample(
+        recipe, 12, 99,
+        include_segments=True,
+        omit_groups={"identity", "camera", "pose", "scene", "other"},
+    )
+    assert len(outfit_expr.items) > 0
+    allowed = {
+        part.id for part in recipe.partitions
+        if partition_group(part)
+        in {"outfit", "expression"}
+    }
+    for item in outfit_expr.items:
+        assert item.segments is not None
+        for part_id in item.segments:
+            if part_id != "-rule":
+                assert part_id in allowed
