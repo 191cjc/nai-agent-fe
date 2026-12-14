@@ -101,19 +101,23 @@ export function CharacterForm({ scene, loras, preset, defaults, lockLora = false
       <button className="text-action" type="button" onClick={() => set('positive', found.features)}>移除这些词</button></p>}
     <label className="field comfy-text-field"><span>角色负向词（可选）</span>
       <textarea rows={2} maxLength={20000} value={input.negative} onChange={event => set('negative', event.target.value)} /></label>
-    <div className="comfy-actions">
-      <button className="primary" type="submit" disabled={scene.acting || !input.name.trim()}>保存</button>
+    <div className="action-footer">
       <button className="text-action" type="button" onClick={onDone}>取消</button>
+      <button className="primary" type="submit" disabled={scene.acting || !input.name.trim()}>保存</button>
     </div>
   </form>
 }
 
-export const CharacterPresetManager = observer(({ scene, loras, onClose }: { scene: SceneStore; loras: ComfyLora[]; onClose: () => void }) => {
+export const CharacterPresetManager = observer(({ scene, loras, onClose }: { scene: SceneStore; loras: ComfyLora[]; onClose?: () => void }) => {
   const [editing, setEditing] = useState<{ preset: ComfyCharacterPreset | null } | null>(null)
-  return <section className="scene-drawer" aria-label="角色预设">
-    <div className="comfy-card-head"><strong>角色预设</strong><span className="subtle">启用 Anima LoRA 时自动添加触发词</span>
-      <button className="secondary" type="button" onClick={() => setEditing({ preset: null })}><Plus size={14} aria-hidden="true" /> 新建</button>
-      <button className="icon-button" type="button" aria-label="关闭角色预设" onClick={onClose}><X size={16} aria-hidden="true" /></button></div>
+  return <section className={onClose ? "scene-drawer" : "comfy-card"} aria-label="角色预设">
+    <div className="comfy-card-head">
+      <div className="card-head-title"><strong>角色预设</strong><span className="subtle">启用 Anima LoRA 时自动添加触发词</span></div>
+      <div className="card-head-actions">
+        <button className="primary" type="button" onClick={() => setEditing({ preset: null })}><Plus size={14} aria-hidden="true" /> 新建预设</button>
+        {onClose && <button className="icon-button" type="button" aria-label="关闭角色预设" onClick={onClose}><X size={16} aria-hidden="true" /></button>}
+      </div>
+    </div>
     {scene.charactersWithActions.length > 0 && <p className="alert">{scene.charactersWithActions.map(item => `「${item.name}」`).join('')} 的特征里混有动作词。
       <button className="text-action" type="button" disabled={scene.acting} onClick={() => void scene.cleanCharacterActions()}>一键移除</button></p>}
     {editing && !editing.preset && <CharacterForm scene={scene} loras={loras} preset={null} onDone={() => setEditing(null)} />}

@@ -61,7 +61,11 @@ export class CharacterWorkflowStore {
   private listController: AbortController | null = null
   private paginationController: AbortController | null = null
 
-  constructor(private readonly api: WorkspaceApi, private readonly onActivity: () => void) {
+  constructor(
+    private readonly api: WorkspaceApi,
+    private readonly onActivity: () => void,
+    private readonly onShow: () => void = () => {},
+  ) {
     makeAutoObservable(this, undefined, { autoBind: true })
   }
 
@@ -132,6 +136,7 @@ export class CharacterWorkflowStore {
 
   async show(id?: string): Promise<void> {
     this.open = true
+    this.onShow()
     void this.loadList(this.listOffset)
     if (id && id !== this.detail?.id) await this.select(id)
     else if (this.detail) void this.refresh()

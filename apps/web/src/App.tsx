@@ -2,10 +2,9 @@ import { Suspense, useEffect, useRef, useState, type FormEvent, type KeyboardEve
 import { observer } from 'mobx-react-lite'
 import {
   ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp,
-  Download, FlaskConical, History, Image as ImageIcon, Layers, ListChecks, LogOut, RefreshCw, Search, Send, Server, Settings2,
-  Sparkles, Tags, Trash2, WandSparkles, X,
+  FlaskConical, Image as ImageIcon, ListChecks, LogOut, RefreshCw, Search, Send, Settings2,
+  Sparkles, Tags, WandSparkles, X,
 } from 'lucide-react'
-import { ApiFailure, errorText } from './api'
 import type { GenerationDraft, GenerationStore } from './store'
 import { AppStore, NATIVE_CHARACTER_MODELS, supportsNativeCharacters } from './store'
 import { PromptSectionsEditor } from './PromptSections'
@@ -13,8 +12,10 @@ import { effectiveCharacterPrompt, promptTextTargetKey, type PromptTextTarget } 
 import { SectionAssistantButton, SectionAssistantPopover, type AssistantOpening } from './SectionAssistant'
 import { PromptEditor } from './PromptEditor'
 import { StyleExperimentConfig, StyleExperimentProgress } from './StyleExperiment'
-import { CharacterWorkflow, ComfyWorkspace, DatasetExportPanel, DatasetReviewRequests, DatasetRunConfig } from './dataset-lazy'
-import { PromptSummary } from './PromptSummary'
+import {
+  CharacterWorkflow, ComfyCharactersView, ComfyGalleryView, ComfyLorasView,
+  ComfyScenePage, ComfyTrainingArchiveView, DatasetReviewRequests, DatasetRunConfig,
+} from './dataset-lazy'
 import { GenerationParameters } from './GenerationParameters'
 import { SavedExperimentList, SavedResultViewer } from './SavedResults'
 import { AccountBalance } from './AccountBalance'
@@ -22,12 +23,14 @@ import { ImageSaveButton, ImageSeedButton } from './ImageActions'
 import { imageMirrored } from './result-images'
 import { StylePresetBar } from './StylePresetBar'
 import type { NovelAiStyleSettings } from './comfy-api'
+import { isColabServer } from './comfy-server-memory'
 import { mobileUi, setMobileTab, useIsMobile } from './mobile'
 import { MobileNav } from './MobileNav'
-import { TasksPage } from './TasksPage'
+import { TasksPage, activeTaskCount } from './TasksPage'
 import { MorePage } from './MorePage'
-import { ResultsPage } from './ResultsPage'
-
+import { NovelAiGallery } from './NovelAiGallery'
+import { ColabGpuPill, ColabGpuPopover } from './ColabGpuControl'
+import { ASSETS_SUBTABS, DATASET_SUBTABS, GALLERY_SUBTABS, WORKSPACE_SECTIONS } from './workspace-nav'
 
 const MODEL_LABELS: Record<typeof NATIVE_CHARACTER_MODELS[number], string> = {
   'nai-diffusion-4-full': 'V4 Full', 'nai-diffusion-4-curated-preview': 'V4 Curated',
@@ -39,9 +42,11 @@ const clampNumber = (text: string, fallback: number, low: number, high: number) 
   return Number.isFinite(value) && text.trim() !== '' ? Math.min(high, Math.max(low, value)) : fallback
 }
 function novelAiStyle(draft: GenerationDraft): NovelAiStyleSettings {
-  return { kind: 'novelai', style_prompt: draft.style_prompt.slice(0, 3000), negative_prompt: draft.negative_prompt.slice(0, 3000),
+  return {
+    kind: 'novelai', style_prompt: draft.style_prompt.slice(0, 3000), negative_prompt: draft.negative_prompt.slice(0, 3000),
     steps: Math.round(clampNumber(draft.steps, 28, 1, 50)), cfg_scale: clampNumber(draft.cfg_scale, 5, 0, 20),
-    sampler: draft.sampler.trim() || 'k_euler_ancestral', quality: draft.quality }
+    sampler: draft.sampler.trim() || 'k_euler_ancestral', quality: draft.quality,
+  }
 }
 function applyNovelAiStyle(generation: GenerationStore, settings: NovelAiStyleSettings): void {
   generation.setField('style_prompt', settings.style_prompt)
@@ -125,9 +130,6 @@ function NumericField({ label, name, value, onChange, min, max, step = 1, placeh
 const Editor = observer(({ store, active }: { store: AppStore; active: boolean }) => {
   const [panel, setPanel] = useState<PromptPanel>('positive')
   const [experimentOpen, setExperimentOpen] = useState(false)
-  const [datasetOpen, setDatasetOpen] = useState(false)
-  // Keep the lazy panel mounted after first use so collapsing never discards edited selections.
-  const [datasetLoaded, setDatasetLoaded] = useState(false)
   const [assistant, setAssistant] = useState<AssistantOpening | null>(null)
   const assistantSequence = useRef(0)
   const generation = store.generation
@@ -160,40 +162,44 @@ const Editor = observer(({ store, active }: { store: AppStore; active: boolean }
   }
 
   return <div className="editor">
-      <div className="prompt-composer">
-        <div className="prompt-tabs" role="tablist" aria-label="提示词类型" aria-orientation="vertical" onKeyDown={onPromptTabKeyDown}>
-          {PROMPT_TABS.map(([name, label]) => <button key={name} id={`prompt-tab-${name}`} type="button" role="tab"
-            aria-selected={panel === name} aria-controls={`prompt-panel-${name}`} tabIndex={panel === name ? 0 : -1}
-            className={panel === name ? 'prompt-tab active' : 'prompt-tab'} onClick={() => changePanel(name)}>{label}</button>)}
+    <div className="prompt-composer">
+      <div className="prompt-tabs" role="tablist" aria-label="提示词类型" aria-orientation="vertical" onKeyDown={onPromptTabKeyDown}>
+        {PROMPT_TABS.map(([name, label]) => <button key={name} id={`prompt-tab-${name}`} type="button" role="tab"
+          aria-selected={panel === name} aria-controls={`prompt-panel-${name}`} tabIndex={panel === name ? 0 : -1}
+          className={panel === name ? 'prompt-tab active' : 'prompt-tab'} onClick={() => changePanel(name)}>{label}</button>)}
+      </div>
+      <div className="prompt-panel prompt-stack" id="prompt-panel-positive" role="tabpanel" aria-labelledby="prompt-tab-positive" hidden={panel !== 'positive'}>
+        <div className="field prompt-field">
+          <div className="style-prompt-heading">
+            <label htmlFor="style-prompt">画风</label>
+            <div className="prompt-heading-actions">
+              <SectionAssistantButton target={{ scope: 'style' }} label="画风" activeTarget={assistantValid ? assistant?.target ?? null : null} onOpen={openAssistant} />
+              <button className={experimentOpen ? 'text-action active' : 'text-action'} type="button" aria-expanded={experimentOpen} aria-controls="style-experiment-config"
+                onClick={() => setExperimentOpen(!experimentOpen)}><FlaskConical size={14} aria-hidden="true" /> 画风实验</button>
+            </div>
+          </div>
+          <PromptEditor id="style-prompt" label="画风" value={draft.style_prompt} rows={2} placeholder="画风、媒介与画质标签"
+            onFocus={() => generation.setPositiveTagTarget('style_prompt')}
+            onChange={value => generation.setField('style_prompt', value)} />
+          <StylePresetBar<NovelAiStyleSettings> client={store.comfy.client} target="novelai" model={draft.model}
+            capture={() => novelAiStyle(draft)} apply={settings => applyNovelAiStyle(generation, settings)} />
+          <StyleExperimentConfig generation={generation} hidden={!experimentOpen} />
         </div>
-        <div className="prompt-panel prompt-stack" id="prompt-panel-positive" role="tabpanel" aria-labelledby="prompt-tab-positive" hidden={panel !== 'positive'}>
-          <div className="field prompt-field"><div className="style-prompt-heading"><label htmlFor="style-prompt">画风</label>
-            <div className="prompt-heading-actions"><SectionAssistantButton target={{ scope: 'style' }} label="画风" activeTarget={assistantValid ? assistant?.target ?? null : null} onOpen={openAssistant} />
-            <button className="text-action" type="button" aria-expanded={experimentOpen} aria-controls="style-experiment-config"
-              onClick={() => setExperimentOpen(!experimentOpen)}><FlaskConical size={14} aria-hidden="true" /> 画风实验</button>
-            <button className="text-action" type="button" aria-expanded={datasetOpen} aria-controls="dataset-run-config"
-              onClick={() => { setDatasetLoaded(true); setDatasetOpen(!datasetOpen) }}><Layers size={14} aria-hidden="true" /> 训练集批跑</button>
-            <button className="text-action" type="button" aria-haspopup="dialog" onClick={() => void store.characterWorkflows.show()}><Sparkles size={14} aria-hidden="true" /> 角色 LoRA 工作流</button>
-            <button className="text-action" type="button" aria-haspopup="dialog" title="审核打分 / 打标程序提出的训练集修改（弃置、增删训练词、镜像）" onClick={store.datasetReview.show}><ListChecks size={14} aria-hidden="true" /> 修改请求</button></div></div>
-            <PromptEditor id="style-prompt" label="画风" value={draft.style_prompt} rows={2} placeholder="画风、媒介与画质标签"
-              onFocus={() => generation.setPositiveTagTarget('style_prompt')}
-              onChange={value => generation.setField('style_prompt', value)} />
-            <StylePresetBar<NovelAiStyleSettings> client={store.comfy.client} target="novelai" model={draft.model}
-              capture={() => novelAiStyle(draft)} apply={settings => applyNovelAiStyle(generation, settings)} />
-            <StyleExperimentConfig generation={generation} hidden={!experimentOpen} />
-            {datasetLoaded && <Suspense fallback={<p className="subtle" role="status">正在加载训练集提示词库...</p>}>
-              <DatasetRunConfig generation={generation} api={store.api} hidden={!datasetOpen} onOpenWorkflow={() => void store.characterWorkflows.show()} /></Suspense>}</div>
-          <PromptSectionsEditor store={store} assistantTarget={assistantValid ? assistant?.target ?? null : null} onAssistant={openAssistant} />
-        </div>
-        <div className="prompt-panel" id="prompt-panel-negative" role="tabpanel" aria-labelledby="prompt-tab-negative" hidden={panel !== 'negative'}>
-          <div className="field prompt-field"><div className="style-prompt-heading"><label htmlFor="negative-prompt">负面提示词</label>
-            <SectionAssistantButton target={{ scope: 'negative' }} label="负面提示词" activeTarget={assistantValid ? assistant?.target ?? null : null} onOpen={openAssistant} /></div>
-            <PromptEditor id="negative-prompt" label="负面提示词" value={draft.negative_prompt} rows={8} placeholder="排除的内容，应用于整张图像"
-              onChange={value => generation.setField('negative_prompt', value)} /></div>
+        <PromptSectionsEditor store={store} assistantTarget={assistantValid ? assistant?.target ?? null : null} onAssistant={openAssistant} />
+      </div>
+      <div className="prompt-panel" id="prompt-panel-negative" role="tabpanel" aria-labelledby="prompt-tab-negative" hidden={panel !== 'negative'}>
+        <div className="field prompt-field">
+          <div className="style-prompt-heading">
+            <label htmlFor="negative-prompt">负面提示词</label>
+            <SectionAssistantButton target={{ scope: 'negative' }} label="负面提示词" activeTarget={assistantValid ? assistant?.target ?? null : null} onOpen={openAssistant} />
+          </div>
+          <PromptEditor id="negative-prompt" label="负面提示词" value={draft.negative_prompt} rows={8} placeholder="排除的内容，应用于整张图像"
+            onChange={value => generation.setField('negative_prompt', value)} />
         </div>
       </div>
-      <p className="prompt-hint prompt-weight-compatibility">数字权重适用于 V4 及更新模型。</p>
-      {assistantValid && assistant && <SectionAssistantPopover key={assistant.id} api={store.api} generation={generation} opening={assistant} onClose={() => setAssistant(null)} />}
+    </div>
+    <p className="prompt-hint prompt-weight-compatibility">数字权重适用于 V4 及更新模型。</p>
+    {assistantValid && assistant && <SectionAssistantPopover key={assistant.id} api={store.api} generation={generation} opening={assistant} onClose={() => setAssistant(null)} />}
   </div>
 })
 
@@ -202,16 +208,16 @@ const GenerateControls = observer(({ store, onOpenSettings }: { store: AppStore;
   const draft = generation.draft
   const active = generation.operationLocked || generation.experimentRunning || generation.busy || generation.activeId !== null || generation.submitUncertain
   return <div className="submit-row">
-        <button className="settings-link" type="button" onClick={onOpenSettings} title="打开生成设置">
-          <Settings2 size={16} aria-hidden="true" />
-          <span>{draft.model || '选择模型'} · {draft.width}×{draft.height} · {draft.steps} 步</span>
-        </button>
-        <button className="primary generate-button" type="submit" form="generation-form" disabled={active}>
-          <WandSparkles size={17} aria-hidden="true" />{generation.runs.creating ? '正在创建实验...' : generation.runs.pendingId ? '实验待核对'
-            : !generation.runs.initialized ? '待连接实验状态' : generation.experimentRunning ? '实验/训练集进行中'
-              : generation.activeId ? '正在生成...' : generation.submitUncertain ? '待核对历史' : generation.busy ? '正在提交...' : '生成图像'}
-        </button>
-      </div>
+    <button className="settings-link" type="button" onClick={onOpenSettings} title="打开生成设置">
+      <Settings2 size={16} aria-hidden="true" />
+      <span>{draft.model || '选择模型'} · {draft.width}×{draft.height} · {draft.steps} 步</span>
+    </button>
+    <button className="primary generate-button" type="submit" form="generation-form" disabled={active}>
+      <WandSparkles size={17} aria-hidden="true" />{generation.runs.creating ? '正在创建实验...' : generation.runs.pendingId ? '实验待核对'
+        : !generation.runs.initialized ? '待连接实验状态' : generation.experimentRunning ? '实验/训练集进行中'
+          : generation.activeId ? '正在生成...' : generation.submitUncertain ? '待核对历史' : generation.busy ? '正在提交...' : '生成图像'}
+    </button>
+  </div>
 })
 
 function SidePanel({ id, title, hidden, onClose, children }: {
@@ -241,73 +247,70 @@ const SettingsPanel = observer(({ store, hidden, onClose }: { store: AppStore; h
   const showManualSampler = manualSampler || (draft.sampler !== '' && !selectedSampler)
 
   return <SidePanel id="generation-settings" title="生成设置" hidden={hidden} onClose={onClose}>
-      <section className="settings-section" aria-labelledby="model-settings-title">
-        <h3 id="model-settings-title">模型与采样</h3>
-        <label className="field"><span>模型 <span className="required">*</span></span>
-          <select value={showManualModel ? 'manual' : draft.model} onChange={event => {
-            const value = event.target.value
-            setManualModel(value === 'manual')
-            if (value !== 'manual') generation.setField('model', value)
-          }}>
-            <option value="" disabled>请选择模型</option>
-            {NATIVE_CHARACTER_MODELS.map(model => <option key={model} value={model}>{MODEL_LABELS[model]} · {model}</option>)}
-            <option value="manual">手动输入 ID</option>
-          </select></label>
-        {showManualModel && <label className="field"><span>手动模型 ID <span className="required">*</span></span>
-          <input value={draft.model} maxLength={80} autoComplete="off" placeholder="输入模型 ID"
-            onChange={event => { setManualModel(true); generation.setField('model', event.target.value) }} /></label>}
-        <p className="prompt-hint">独立人物支持列表中的 V4 / V4.5 / V5 模型。</p>
-        {draft.character_prompts.some(character => effectiveCharacterPrompt(character).trim()) && draft.model.trim() && !supportsNativeCharacters(draft.model)
-          && <p className="model-hint" role="status">当前模型不支持独立人物，请选择列表中的模型。</p>}
-        <label className="field"><span>采样器 <span className="required">*</span></span>
-          <select value={showManualSampler ? 'manual' : draft.sampler} onChange={event => {
-            const value = event.target.value
-            setManualSampler(value === 'manual')
-            if (value !== 'manual') generation.setField('sampler', value)
-          }}>
-            <option value="" disabled>请选择采样器</option>
-            {SAMPLER_PRESETS.map(preset => <option key={preset.id} value={preset.id}>{preset.label} · {preset.id}</option>)}
-            <option value="manual">手动输入 ID</option>
-          </select></label>
-        {showManualSampler && <label className="field"><span>手动采样器 ID <span className="required">*</span></span>
-          <input value={draft.sampler} maxLength={80} autoComplete="off" placeholder="输入采样器 ID"
-            onChange={event => {
-              setManualSampler(true)
-              generation.setField('sampler', event.target.value)
-            }} /></label>}
-      </section>
-      <section className="settings-section" aria-labelledby="canvas-settings-title">
-        <h3 id="canvas-settings-title">画布</h3>
-        <label className="field"><span>图像尺寸</span>
-          <select value={selectedResolution?.id ?? 'history'} onChange={event => {
-            const preset = RESOLUTION_PRESETS.find(option => option.id === event.target.value)
-            if (preset) generation.setResolution(preset.width, preset.height)
-          }}>
-            {!selectedResolution && <option value="history" disabled>历史尺寸 · {draft.width}×{draft.height}</option>}
-            {RESOLUTION_TIERS.map(tier => <optgroup key={tier} label={tier}>
-              {RESOLUTION_PRESETS.filter(preset => preset.tier === tier).map(preset =>
-                <option key={preset.id} value={preset.id}>{preset.label} · {preset.width}×{preset.height}</option>)}
-            </optgroup>)}
-          </select>
-        </label>
-      </section>
-      <section className="settings-section" aria-labelledby="sampling-settings-title">
-        <h3 id="sampling-settings-title">采样</h3>
-        <div className="settings-grid">
-          <NumericField label="步数" name="steps" value={draft.steps} min={1} max={50} onChange={setNumeric} />
-          <NumericField label="CFG 系数" name="cfg_scale" value={draft.cfg_scale} min={0} max={20} step="any" onChange={setNumeric} />
-          <div className="field seed-field"><label htmlFor="generation-seed">种子</label>
-            <div className="seed-input-row"><input id="generation-seed" type="number" inputMode="decimal" value={draft.seed}
-              min={1} max={4294967295} step={1} placeholder="随机" onChange={event => generation.setField('seed', event.target.value)} />
-              <button className="icon-button" type="button" title="清空种子，使用随机种子" aria-label="清空种子，使用随机种子"
-                disabled={!draft.seed} onClick={() => generation.setField('seed', '')}><X size={16} aria-hidden="true" /></button>
-            </div>
+    <section className="settings-section" aria-labelledby="model-settings-title">
+      <h3 id="model-settings-title">模型与采样</h3>
+      <label className="field"><span>模型 <span className="required">*</span></span>
+        <select value={showManualModel ? 'manual' : draft.model} onChange={event => {
+          const value = event.target.value
+          setManualModel(value === 'manual')
+          if (value !== 'manual') generation.setField('model', value)
+        }}>
+          <option value="" disabled>请选择模型</option>
+          {NATIVE_CHARACTER_MODELS.map(model => <option key={model} value={model}>{MODEL_LABELS[model]} · {model}</option>)}
+          <option value="manual">手动输入 ID</option>
+        </select></label>
+      {showManualModel && <label className="field"><span>手动模型 ID <span className="required">*</span></span>
+        <input value={draft.model} maxLength={80} autoComplete="off" placeholder="输入模型 ID"
+          onChange={event => { setManualModel(true); generation.setField('model', event.target.value) }} /></label>}
+      <p className="prompt-hint">独立人物支持列表中的 V4 / V4.5 / V5 模型。</p>
+      {draft.character_prompts.some(character => effectiveCharacterPrompt(character).trim()) && draft.model.trim() && !supportsNativeCharacters(draft.model)
+        && <p className="model-hint" role="status">当前模型不支持独立人物，请选择列表中的模型。</p>}
+      <label className="field"><span>采样器 <span className="required">*</span></span>
+        <select value={showManualSampler ? 'manual' : draft.sampler} onChange={event => {
+          const value = event.target.value
+          setManualSampler(value === 'manual')
+          if (value !== 'manual') generation.setField('sampler', value)
+        }}>
+          <option value="" disabled>请选择采样器</option>
+          {SAMPLER_PRESETS.map(preset => <option key={preset.id} value={preset.id}>{preset.label} · {preset.id}</option>)}
+          <option value="manual">手动输入 ID</option>
+        </select></label>
+      {showManualSampler && <label className="field"><span>手动采样器 ID <span className="required">*</span></span>
+        <input value={draft.sampler} maxLength={80} autoComplete="off" placeholder="输入采样器 ID"
+          onChange={event => { setManualSampler(true); generation.setField('sampler', event.target.value) }} /></label>}
+    </section>
+    <section className="settings-section" aria-labelledby="canvas-settings-title">
+      <h3 id="canvas-settings-title">画布</h3>
+      <label className="field"><span>图像尺寸</span>
+        <select value={selectedResolution?.id ?? 'history'} onChange={event => {
+          const preset = RESOLUTION_PRESETS.find(option => option.id === event.target.value)
+          if (preset) generation.setResolution(preset.width, preset.height)
+        }}>
+          {!selectedResolution && <option value="history" disabled>历史尺寸 · {draft.width}×{draft.height}</option>}
+          {RESOLUTION_TIERS.map(tier => <optgroup key={tier} label={tier}>
+            {RESOLUTION_PRESETS.filter(preset => preset.tier === tier).map(preset =>
+              <option key={preset.id} value={preset.id}>{preset.label} · {preset.width}×{preset.height}</option>)}
+          </optgroup>)}
+        </select>
+      </label>
+    </section>
+    <section className="settings-section" aria-labelledby="sampling-settings-title">
+      <h3 id="sampling-settings-title">采样</h3>
+      <div className="settings-grid">
+        <NumericField label="步数" name="steps" value={draft.steps} min={1} max={50} onChange={setNumeric} />
+        <NumericField label="CFG 系数" name="cfg_scale" value={draft.cfg_scale} min={0} max={20} step="any" onChange={setNumeric} />
+        <div className="field seed-field"><label htmlFor="generation-seed">种子</label>
+          <div className="seed-input-row"><input id="generation-seed" type="number" inputMode="decimal" value={draft.seed}
+            min={1} max={4294967295} step={1} placeholder="随机" onChange={event => generation.setField('seed', event.target.value)} />
+            <button className="icon-button" type="button" title="清空种子，使用随机种子" aria-label="清空种子，使用随机种子"
+              disabled={!draft.seed} onClick={() => generation.setField('seed', '')}><X size={16} aria-hidden="true" /></button>
           </div>
-          <NumericField label="张数" name="sample_count" value={draft.sample_count} min={1} max={8} onChange={setNumeric} />
         </div>
-        <label className="quality-toggle"><input type="checkbox" checked={draft.quality}
-          onChange={event => generation.setField('quality', event.target.checked)} /><span>高质量预设</span></label>
-      </section>
+        <NumericField label="张数" name="sample_count" value={draft.sample_count} min={1} max={8} onChange={setNumeric} />
+      </div>
+      <label className="quality-toggle"><input type="checkbox" checked={draft.quality}
+        onChange={event => generation.setField('quality', event.target.checked)} /><span>高质量预设</span></label>
+    </section>
   </SidePanel>
 })
 
@@ -332,8 +335,8 @@ const Result = observer(({ store, hidden }: { store: AppStore; hidden: boolean }
       ? current : { jobId, index: images[0]?.index ?? null })
   }, [jobId, images])
 
-  function select(position: number) {
-    const next = images[position]
+  function select(nextPos: number) {
+    const next = images[nextPos]
     if (!next || !job) return
     setSelection({ jobId: job.id, index: next.index })
     viewerRef.current?.focus({ preventScroll: true })
@@ -341,9 +344,9 @@ const Result = observer(({ store, hidden }: { store: AppStore; hidden: boolean }
 
   const placeholder = generation.busy ? '正在提交生成任务...'
     : generation.activeId || generation.checking ? '正在生成，请稍候...'
-      : generation.experimentRunning ? '实验或训练集正在服务器运行，可在队列中查看进度和已保存结果。'
+      : generation.experimentRunning ? '实验或训练集正在服务器运行，可在右上角「任务中心」查看进度。'
         : job?.status === 'failed' ? '本次生成失败，参数仍可查看。'
-          : job?.status === 'succeeded' ? '图片已过期或暂不可用，参数仍可在历史记录中查看。'
+          : job?.status === 'succeeded' ? '图片已过期或暂不可用，参数仍可在「图库」中查看。'
             : '在下方填写提示词，开始创作。'
 
   return <section className="canvas-view result-section" aria-labelledby="result-title" hidden={hidden}>
@@ -381,12 +384,14 @@ const Result = observer(({ store, hidden }: { store: AppStore; hidden: boolean }
       <figcaption className="canvas-caption">
         <span aria-live="polite" aria-atomic="true">{image && job ? `图像 ${image.index + 1} / ${job.image_count}`
           : job ? `实际种子 ${job.effective_seed}` : '图像画布'}</span>
-        {image && job && !hidden && <button className="text-action" type="button" title="在 ComfyUI 场景页用角色 LoRA + 画风重绘这张图"
-          onClick={() => void store.comfy.repaintFrom(job, image.index)}>送去 ComfyUI 角色重绘</button>}
-        {image && job && !hidden && <ImageSaveButton key={image.url} url={image.url} filename={image.filename} mirrored={mirrored}
-          isCurrent={() => store.auth.status === 'ready' && !store.auth.loggingOut && store.savedResults.selection === null
-            && generation.job?.id === job.id && imageMirrored(generation.job, image.index) === mirrored
-            && generation.images.some(candidate => candidate.url === image.url)} />}
+        <div className="action-row">
+          {image && job && !hidden && <button className="secondary" type="button" title="在场景重绘页用角色 LoRA + 画风重绘这张图"
+            onClick={() => void store.comfy.repaintFrom(job, image.index)}>送去角色重绘</button>}
+          {image && job && !hidden && <ImageSaveButton key={image.url} url={image.url} filename={image.filename} mirrored={mirrored}
+            isCurrent={() => store.auth.status === 'ready' && !store.auth.loggingOut && store.savedResults.selection === null
+              && generation.job?.id === job.id && imageMirrored(generation.job, image.index) === mirrored
+              && generation.images.some(candidate => candidate.url === image.url)} />}
+        </div>
       </figcaption>
     </figure>
     {(job || generation.activeId) && <div className="canvas-metadata">
@@ -401,7 +406,7 @@ const Result = observer(({ store, hidden }: { store: AppStore; hidden: boolean }
         onClick={() => void generation.refresh()}><RefreshCw size={14} aria-hidden="true" /> 检查状态</button>}
       {job && <details className="result-parameters"><summary>本次生成参数{job.status === 'succeeded' ? ` · ${job.image_count} 张` : ''}</summary>
         <GenerationParameters job={job} />
-        {job.result_expires_at !== null && <p>图片私有保存至 {new Date(job.result_expires_at * 1000).toLocaleString()}；刷新后可从历史记录重新查看。</p>}
+        {job.result_expires_at !== null && <p>图片私有保存至 {new Date(job.result_expires_at * 1000).toLocaleString()}；刷新后可在「图库」重新查看。</p>}
       </details>}
     </div>}
   </section>
@@ -463,110 +468,72 @@ const Advice = observer(({ store }: { store: AppStore }) => {
   </div>
 })
 
-type HistoryMode = 'generations' | 'experiments'
-
-const HistoryPanel = observer(({ store, onView, onReuse, onResume, mode, onModeChange }: {
-  store: AppStore; onView: () => void; onReuse: () => void; onResume: () => void
-  mode: HistoryMode; onModeChange: (mode: HistoryMode) => void
-}) => {
-  const history = store.history
-  const activeExperimentIds = store.styleRuns.activeIds
-  const [selecting, setSelecting] = useState(false)
-  const [selected, setSelected] = useState<readonly string[]>([])
-  const [exporting, setExporting] = useState(false)
-
-  function toggleSelected(id: string, value: boolean) {
-    setSelected(current => value ? [...current.filter(item => item !== id), id] : current.filter(item => item !== id))
-  }
-
-  function endSelection() {
-    setSelecting(false)
-    setExporting(false)
-    setSelected([])
-  }
-
-  return <div className="tool-content">
-    <div className="history-mode" aria-label="历史记录分类">
-      <button className={mode === 'generations' ? 'active' : ''} type="button" aria-pressed={mode === 'generations'} onClick={() => onModeChange('generations')}>生成记录</button>
-      <button className={mode === 'experiments' ? 'active' : ''} type="button" aria-pressed={mode === 'experiments'} onClick={() => onModeChange('experiments')}>实验与训练集</button>
-    </div>
-    <div className="history-tab-content" hidden={mode !== 'generations'}>
-    <div className="history-toolbar"><span>已保存的生成记录</span>
-      <button type="button" className="icon-button" title="刷新历史" aria-label="刷新历史"
-        onClick={() => void history.load()} disabled={history.loading || history.deletingId !== null}><RefreshCw size={17} /></button></div>
-    <p className="prompt-hint">图片由服务器私有保存，可查看和下载。删除记录也会删除它保存的图片。</p>
-    <div className="history-selection">
-      {selecting ? <>
-        <span>已选 {selected.length} 条（可跨页）</span>
-        <button className="text-action" type="button" disabled={!selected.length || exporting} onClick={() => setExporting(true)}><Download size={15} aria-hidden="true" /> 导出训练集</button>
-        <button className="text-action" type="button" onClick={endSelection}>取消选择</button>
-      </> : <button className="text-action" type="button" onClick={() => setSelecting(true)}><Layers size={15} aria-hidden="true" /> 选择图片导出训练集</button>}
-    </div>
-    {selecting && exporting && <Suspense fallback={null}><DatasetExportPanel key={selected.join(',')} api={store.api} source={{ kind: 'selection', ids: selected }} onClose={() => setExporting(false)} /></Suspense>}
-    <Alert text={history.error} />
-    {history.loading && <p className="subtle" role="status">正在加载历史...</p>}
-    {!history.loading && !history.error && history.items.length === 0 && <p className="subtle">暂无历史记录</p>}
-    <div className="history-list">{history.items.map(item => <article className="history-item" key={item.id}>
-      {selecting && item.status === 'succeeded' && !item.parameters.preparation && <label className="history-select"><input type="checkbox" checked={selected.includes(item.id)} disabled={exporting}
-        onChange={event => toggleSelected(item.id, event.target.checked)} /> 选入训练集</label>}
-      <div className="history-top"><time dateTime={new Date(item.created_at * 1000).toISOString()}>{new Date(item.created_at * 1000).toLocaleString()}</time><span className={`status status-${item.status}`}>{statusText(item.status)}</span></div>
-      <PromptSummary parameters={item.parameters} />
-      {item.parameters.negative_prompt && <p className="history-negative">排除：{item.parameters.negative_prompt}</p>}
-      <div className="history-meta">{item.parameters.model} · {item.parameters.width}×{item.parameters.height} · 种子 {item.effective_seed}</div>
-      <div className="history-meta">{item.parameters.sampler} · {item.parameters.steps} 步 · CFG {item.parameters.cfg_scale} · {item.parameters.sample_count} 张 · {item.parameters.quality ? '高质量' : '标准质量'}</div>
-      {item.error_code && <p className="history-negative">{errorText(new ApiFailure(0, item.error_code, '生成失败，请检查服务状态。'))}</p>}
-      <div className="history-actions">
-        {item.parameters.preparation && <button className="text-action" type="button" onClick={() => void store.characterWorkflows.show(item.parameters.preparation!.workflow_id)}><Layers size={15} /> 打开所属三视图工作流</button>}
-        {item.status === 'succeeded' && !item.parameters.preparation && <button className="text-action" type="button" onClick={() => { void store.savedResults.openGeneration(item.id); onView() }}><ImageIcon size={15} /> 查看图片</button>}
-        {!item.parameters.preparation && <button className="text-action" type="button" onClick={() => { store.generation.reuse(item); onReuse() }}><History size={15} /> 复用</button>}
-        {!item.parameters.preparation && (item.status === 'queued' || item.status === 'running') && <button className="text-action" type="button"
-          disabled={store.generation.experimentRunning || store.generation.operationLocked || store.generation.activeId !== null || store.generation.busy || store.generation.submitUncertain}
-          onClick={() => { store.generation.resume(item.id); onResume() }}><RefreshCw size={15} /> 查看状态</button>}
-        <button className="icon-button danger" type="button" title={item.parameters.experiment && activeExperimentIds.includes(item.parameters.experiment.id) ? '实验结束或停止后可删除' : item.status === 'queued' || item.status === 'running' ? '任务完成后可删除' : '删除历史记录'} aria-label={`删除 ${new Date(item.created_at * 1000).toLocaleString()} 的历史记录`}
-          disabled={Boolean(item.parameters.preparation) || history.deletingId !== null || item.status === 'queued' || item.status === 'running' || (!!item.parameters.experiment && activeExperimentIds.includes(item.parameters.experiment.id))} onClick={() => {
-            if (window.confirm('确定删除这条记录及其保存的图片？此操作无法撤销。')) void history.delete(item.id)
-          }}><Trash2 size={16} /></button>
-      </div>
-    </article>)}</div>
-    <div className="pager">
-      <button className="icon-button" type="button" title="上一页历史" aria-label="上一页历史" disabled={history.loading || history.deletingId !== null || history.offset === 0}
-        onClick={() => void history.load(Math.max(0, history.offset - 20))}><ArrowLeft size={18} /></button>
-      <span>第 {Math.floor(history.offset / 20) + 1} 页</span>
-      <button className="icon-button" type="button" title="下一页历史" aria-label="下一页历史" disabled={history.loading || history.deletingId !== null || history.nextOffset === null}
-        onClick={() => { if (history.nextOffset !== null) void history.load(history.nextOffset) }}><ArrowRight size={18} /></button>
-    </div>
-    </div>
-    <div className="history-tab-content" hidden={mode !== 'experiments'}><SavedExperimentList saved={store.savedResults} api={store.api} onView={onView} activeIds={activeExperimentIds} /></div>
-  </div>
-})
-
-const LEFT_PANELS = [
+const STUDIO_PANELS = [
   { name: 'settings', id: 'generation-settings', Icon: Settings2, label: '生成设置' },
-  { name: 'history', id: 'workspace-history', Icon: History, label: '历史记录' },
   { name: 'tags', id: 'workspace-tags', Icon: Tags, label: '提示词查询' },
   { name: 'advice', id: 'workspace-advice', Icon: Sparkles, label: 'AI 建议' },
 ] as const
-type Panel = (typeof LEFT_PANELS)[number]['name']
+type StudioPanel = (typeof STUDIO_PANELS)[number]['name']
+
+function PageHeader<T extends string>({ tabs, active, onSelect, ariaLabel, right }: {
+  tabs: readonly { id: T; label: string }[]
+  active: T
+  onSelect: (id: T) => void
+  ariaLabel: string
+  right?: ReactNode
+}) {
+  return <div className="page-header">
+    <nav className="nav-tabs" aria-label={ariaLabel}>
+      {tabs.map(tab => <button key={tab.id} type="button" className={active === tab.id ? 'active' : ''}
+        aria-current={active === tab.id ? 'page' : undefined} onClick={() => onSelect(tab.id)}>
+        {tab.label}
+      </button>)}
+    </nav>
+    {right && <div className="page-header-actions">{right}</div>}
+  </div>
+}
+
+const PageLoading = ({ label }: { label: string }) => (
+  <div className="workspace-empty" role="status"><p className="subtle">{label}</p></div>
+)
 
 const Workspace = observer(({ store }: { store: AppStore }) => {
-  const [historyMode, setHistoryMode] = useState<HistoryMode>('generations')
   const [promptsOpen, setPromptsOpen] = useState(true)
   const [focusTarget, setFocusTarget] = useState<'prompts' | 'canvas' | null>(null)
+  const [styleBatchLoaded, setStyleBatchLoaded] = useState(false)
   const promptBodyRef = useRef<HTMLDivElement>(null)
   const promptToggleRef = useRef<HTMLButtonElement>(null)
-  const [activePanel, setActivePanel] = useState<Panel | null>(() =>
+  const [activePanel, setActivePanel] = useState<StudioPanel | null>(() =>
     typeof window !== 'undefined' && window.matchMedia('(min-width: 901px)').matches ? 'settings' : null)
+
   useEffect(() => { void store.enterWorkspace() }, [store])
   const mobile = useIsMobile()
   const mobileTab = mobileUi.tab
-  // Phones: the 「结果」 tab is the history panel full screen; other tabs close panels.
-  useEffect(() => {
-    if (!mobile) return
-    setActivePanel(null)
-  }, [mobile, mobileTab, store])
+  const nav = store.nav
+  const showingMobileOverlay = mobile && (mobileTab === 'tasks' || mobileTab === 'more')
+  const showingStudio = !showingMobileOverlay && nav.section === 'studio'
+  const showGpu = nav.gpuOpen || Boolean(store.comfy.connectConfirm)
 
   useEffect(() => {
-    if (focusTarget === null || (focusTarget === 'prompts' && (activePanel !== null || !promptsOpen))) return
+    if (nav.section === 'datasets' && nav.datasetTab === 'style-batch') setStyleBatchLoaded(true)
+  }, [nav.section, nav.datasetTab])
+
+  // Keep Colab status synced only while Colab UI is visible or active Colab server is in use.
+  const activeServer = store.comfy.activeServer
+  const watchColab = showGpu || nav.section === 'scene' || (Boolean(activeServer) && isColabServer(activeServer!))
+  useEffect(() => {
+    if (!watchColab) return
+    void store.comfy.colab.open()
+    return store.comfy.colab.close
+  }, [store.comfy.colab, watchColab])
+
+  useEffect(() => {
+    if (!mobile) return
+    if (mobileTab === 'tasks' || mobileTab === 'more') setActivePanel(null)
+  }, [mobile, mobileTab])
+
+  useEffect(() => {
+    if (focusTarget === null || !showingStudio || (focusTarget === 'prompts' && (activePanel !== null || !promptsOpen))) return
     if (focusTarget === 'prompts') {
       const body = promptBodyRef.current
       if (body) body.scrollTop = 0
@@ -575,23 +542,16 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
       target?.focus({ preventScroll: true })
     } else document.getElementById('result-title')?.focus({ preventScroll: true })
     setFocusTarget(null)
-  }, [focusTarget, activePanel, promptsOpen])
+  }, [focusTarget, activePanel, promptsOpen, showingStudio])
 
   function closePanel() {
     if (activePanel === null) return
     document.getElementById(`panel-toggle-${activePanel}`)?.focus()
     setActivePanel(null)
-    if (mobile && mobileUi.tab === 'results') setMobileTab('create')
   }
 
-  /** Phones: viewing a result or reusing prompts happens on the 「出图」 tab. */
-  function toCreate() {
-    setActivePanel(null)
-    if (mobile) setMobileTab('create')
-  }
-
-  function openPanel(name: Panel) {
-    const previous = LEFT_PANELS.find(panel => panel.name === activePanel)
+  function openPanel(name: StudioPanel) {
+    const previous = STUDIO_PANELS.find(panel => panel.name === activePanel)
     if (previous && previous.name !== name && document.getElementById(previous.id)?.contains(document.activeElement)) {
       document.getElementById(`panel-toggle-${name}`)?.focus()
     }
@@ -617,17 +577,24 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
     setFocusTarget('prompts')
   }
 
-  const fromResults = useRef(false)
   function closeSavedResult() {
     store.savedResults.close()
-    setFocusTarget('canvas')
-    // Phones: closing an image opened from 「结果」 goes back there.
-    if (mobile && fromResults.current) { fromResults.current = false; setMobileTab('results') }
+    if (showingStudio) setFocusTarget('canvas')
   }
 
-  function revealCurrentResult() {
+  function reuseToStudio() {
+    store.savedResults.close()
+    if (mobile) setMobileTab('create')
+    store.navigate({ section: 'studio' })
+    openPrompts()
+  }
+
+  function resumeToStudio() {
+    store.savedResults.close()
+    if (mobile) setMobileTab('create')
+    store.navigate({ section: 'studio' })
     setActivePanel(null)
-    closeSavedResult()
+    setFocusTarget('canvas')
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -640,75 +607,201 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
     void generation.submit()
   }
 
-  const activePanelLabel = LEFT_PANELS.find(panel => panel.name === activePanel)?.label
+  function toggleGpu() {
+    const nextOpen = !nav.gpuOpen
+    nav.toggleGpu()
+    if (nextOpen) void store.comfy.ensureOpen()
+  }
+
+  function openGpu() {
+    void store.comfy.ensureOpen()
+    nav.openGpu()
+  }
+
+  function refreshDatasets() {
+    if (nav.datasetTab === 'workflow') { void store.characterWorkflows.loadList(store.characterWorkflows.listOffset); if (store.characterWorkflows.detail) void store.characterWorkflows.refresh() }
+    else if (nav.datasetTab === 'saved') { void store.savedResults.loadExperiments(); void store.savedResults.loadCollections() }
+  }
+
+  function refreshGallery() {
+    if (nav.galleryTab === 'novelai') void store.history.load(store.history.offset)
+    else void store.comfy.loadRuns(0)
+  }
+
+  function refreshAssets() {
+    if (nav.assetsTab === 'training-archive') void store.comfy.loadTrainings()
+    else void store.comfy.refreshAll()
+  }
+
+  const activePanelLabel = STUDIO_PANELS.find(panel => panel.name === activePanel)?.label
+  const tasksCount = activeTaskCount(store)
 
   return <div className={mobile ? 'app-shell is-mobile' : 'app-shell'} onKeyDown={event => {
-    if (event.key === 'Escape' && !event.defaultPrevented && activePanel !== null) {
-      event.preventDefault()
-      closePanel()
+    if (event.key === 'Escape' && !event.defaultPrevented) {
+      if (nav.gpuOpen || nav.tasksOpen) { event.preventDefault(); nav.closePopovers(); return }
+      if (showingStudio && activePanel !== null) { event.preventDefault(); closePanel() }
     }
   }}>
-    <header className="app-header"><div className="brand"><ImageIcon size={21} aria-hidden="true" /><span>NovelAI</span><span className="brand-sub">图像工作台</span></div>
-      <div className="header-actions"><button className="secondary header-comfy" type="button" aria-haspopup="dialog" onClick={() => void store.comfy.show()}><Server size={15} aria-hidden="true" /> ComfyUI 作图{store.comfy.activeRuns.length ? ` · ${store.comfy.activeRuns.length}` : ''}</button>
-        <AccountBalance store={store.balance} /><span className="user-label">{store.auth.user?.label}</span>
-        <button className="icon-button" type="button" title="退出登录" aria-label="退出登录" disabled={store.auth.loggingOut}
-          onClick={() => void store.auth.logout()}><LogOut size={19} /></button></div>
-    </header>
-    {store.auth.error && <div className="auth-alert"><Alert text={store.auth.error} /></div>}
-    <main className="workspace-body">
-      <nav className="side-rail" aria-label="工作台导航">
-        {LEFT_PANELS.map(({ name, id, Icon, label }) => <button key={name} id={`panel-toggle-${name}`}
-          className={activePanel === name ? 'rail-button active' : 'rail-button'} type="button" title={label} aria-label={label}
-          aria-expanded={activePanel === name} aria-controls={id} onClick={() => activePanel === name ? closePanel() : openPanel(name)}>
-          <Icon size={19} aria-hidden="true" /><span className="rail-label">{label}</span>
-        </button>)}
-      </nav>
-      {activePanel !== null && <button className="settings-scrim" type="button" aria-label={`关闭${activePanelLabel}`} onClick={closePanel} />}
-      <SettingsPanel store={store} hidden={activePanel !== 'settings'} onClose={closePanel} />
-      {LEFT_PANELS.filter(panel => panel.name !== 'settings').map(({ name, id, label }) =>
-        <SidePanel key={name} id={id} title={label} hidden={activePanel !== name} onClose={closePanel}>
-          {name === 'history' ? <HistoryPanel store={store} onView={mobile ? toCreate : closePanel} onReuse={() => { if (mobile) setMobileTab('create'); openPrompts() }} onResume={() => { if (mobile) setMobileTab('create'); revealCurrentResult() }}
-            mode={historyMode} onModeChange={setHistoryMode} /> : name === 'tags' ? <TagSearch store={store} /> : <Advice store={store} />}
-        </SidePanel>)}
-      {mobile && mobileTab === 'tasks' && <TasksPage store={store} />}
-      {mobile && mobileTab === 'results' && <ResultsPage store={store} onView={() => { fromResults.current = true; setMobileTab('create') }}
-        onReuse={() => { setMobileTab('create'); openPrompts() }} />}
-      {mobile && mobileTab === 'more' && <MorePage store={store} onPanel={setActivePanel} onHistoryMode={setHistoryMode} />}
-      <div className="main-column" hidden={mobile && (mobileTab === 'tasks' || mobileTab === 'more' || mobileTab === 'results')}>
-        <div className="canvas-stage">
-          <div className="canvas-region" aria-label="图像画布">
-            <Result store={store} hidden={store.savedResults.selection !== null} />
-            <SavedResultViewer saved={store.savedResults} api={store.api} onClose={closeSavedResult}
-              onUseSeed={seed => store.generation.setField('seed', String(seed))}
-              canSave={() => store.auth.status === 'ready' && !store.auth.loggingOut}
-              onRerunQueued={run => store.generation.runs.track(run)}
-              onRepaint={(job, index) => void store.comfy.repaintFrom(job, index)} />
-          </div>
-          <section className="prompt-dock" aria-label="提示词抽屉">
-            <button ref={promptToggleRef} className="prompt-drawer-toggle" id="prompt-drawer-toggle" type="button"
-              aria-expanded={promptsOpen} aria-controls="prompt-drawer-body" onClick={togglePrompts}>
-              <span><WandSparkles size={15} aria-hidden="true" /><strong>提示词</strong><span className="prompt-drawer-summary">画风 · 公共 · 人物</span></span>
-              <span className="prompt-disclosure-label">{promptsOpen ? '收起' : '展开'}{promptsOpen ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronUp size={16} aria-hidden="true" />}</span>
+    <header className="app-header">
+      <div className="header-left">
+        <button type="button" className="brand" onClick={() => { if (mobile) setMobileTab('create'); store.navigate({ section: 'studio' }) }}>
+          <ImageIcon size={20} aria-hidden="true" />
+          <span>NovelAI</span>
+          <span className="brand-sub">工作台</span>
+        </button>
+        {!mobile && <nav className="top-nav" aria-label="主工作区导航">
+          {WORKSPACE_SECTIONS.map(item => {
+            const isActive = nav.section === item.id
+            const badge = item.id === 'scene' ? store.comfy.activeRuns.length : 0
+            return <button key={item.id} type="button" className={isActive ? 'top-nav-item active' : 'top-nav-item'}
+              aria-current={isActive ? 'page' : undefined}
+              onClick={() => { store.savedResults.close(); store.navigate({ section: item.id }) }}>
+              <span>{item.label}</span>
+              {badge > 0 && <b className="nav-badge">{badge}</b>}
             </button>
-            <div ref={promptBodyRef} className="prompt-drawer-body" id="prompt-drawer-body" hidden={!promptsOpen && !mobile}>
-              <form id="generation-form" onSubmit={submit}><Editor store={store} active={promptsOpen || mobile} /></form>
-            </div>
-          </section>
-        </div>
-        <div className="workspace-operations"><StyleExperimentProgress generation={store.generation} saved={store.savedResults} /></div>
-        {store.generation.submitUncertain && <div className="uncertain-bar" role="alert">
-          <span>提交结果未知，请核对历史记录。</span>
-          <button className="secondary" type="button" onClick={() => { setHistoryMode('generations'); openPanel('history'); void store.history.load(0) }}>查看历史</button>
-          <button className="secondary" type="button" onClick={() => store.generation.acknowledgeUncertain()}>核对后继续</button>
-        </div>}
-        {store.generation.error && !store.generation.submitUncertain && <div className="generation-feedback"><Alert text={store.generation.error} /></div>}
-        <GenerateControls store={store} onOpenSettings={() => openPanel('settings')} />
+          })}
+        </nav>}
       </div>
+
+      <div className="header-actions">
+        {!mobile && <button type="button" className={nav.tasksOpen ? 'header-btn active' : 'header-btn'}
+          aria-expanded={nav.tasksOpen} onClick={nav.toggleTasks} title="查看进行中的生成、批跑与重绘任务">
+          <ListChecks size={15} aria-hidden="true" />
+          <span>任务</span>
+          {tasksCount > 0 && <b className="nav-badge">{tasksCount}</b>}
+        </button>}
+        <ColabGpuPill store={store.comfy} open={showGpu} onToggle={toggleGpu} />
+        <AccountBalance store={store.balance} />
+        {!mobile && <span className="user-label">{store.auth.user?.label}</span>}
+        {!mobile && <button className="icon-button" type="button" title="退出登录" aria-label="退出登录" disabled={store.auth.loggingOut}
+          onClick={() => void store.auth.logout()}><LogOut size={18} /></button>}
+      </div>
+    </header>
+
+    {showGpu && <ColabGpuPopover store={store.comfy} onClose={nav.closeGpu} />}
+    {!mobile && nav.tasksOpen && <TasksPage store={store} onClose={nav.closeTasks} />}
+    {store.auth.error && <div className="auth-alert"><Alert text={store.auth.error} /></div>}
+
+    <main className="workspace-body">
+      {/* Studio (NovelAI) — kept mounted so prompt edits and draft drawers survive section switching */}
+      <div className="studio-layout" hidden={!showingStudio}>
+        <nav className="side-rail" aria-label="出图工具">
+          {STUDIO_PANELS.map(({ name, id, Icon, label }) => <button key={name} id={`panel-toggle-${name}`}
+            className={activePanel === name ? 'rail-button active' : 'rail-button'} type="button" title={label} aria-label={label}
+            aria-expanded={activePanel === name} aria-controls={id} onClick={() => activePanel === name ? closePanel() : openPanel(name)}>
+            <Icon size={19} aria-hidden="true" /><span className="rail-label">{label}</span>
+          </button>)}
+        </nav>
+        {activePanel !== null && <button className="settings-scrim" type="button" aria-label={`关闭${activePanelLabel}`} onClick={closePanel} />}
+        <SettingsPanel store={store} hidden={activePanel !== 'settings'} onClose={closePanel} />
+        <SidePanel id="workspace-tags" title="提示词查询" hidden={activePanel !== 'tags'} onClose={closePanel}><TagSearch store={store} /></SidePanel>
+        <SidePanel id="workspace-advice" title="AI 建议" hidden={activePanel !== 'advice'} onClose={closePanel}><Advice store={store} /></SidePanel>
+        <div className="main-column">
+          <div className="canvas-stage">
+            <div className="canvas-region" aria-label="图像画布">
+              <Result store={store} hidden={store.savedResults.selection !== null} />
+              {showingStudio && <SavedResultViewer saved={store.savedResults} api={store.api} onClose={closeSavedResult}
+                onUseSeed={seed => store.generation.setField('seed', String(seed))}
+                canSave={() => store.auth.status === 'ready' && !store.auth.loggingOut}
+                onRerunQueued={run => store.generation.runs.track(run)}
+                onRepaint={(job, index) => { store.savedResults.close(); void store.comfy.repaintFrom(job, index) }} />}
+            </div>
+            <section className="prompt-dock" aria-label="提示词抽屉">
+              <button ref={promptToggleRef} className="prompt-drawer-toggle" id="prompt-drawer-toggle" type="button"
+                aria-expanded={promptsOpen} aria-controls="prompt-drawer-body" onClick={togglePrompts}>
+                <span><WandSparkles size={15} aria-hidden="true" /><strong>提示词</strong><span className="prompt-drawer-summary">画风 · 公共 · 人物</span></span>
+                <span className="prompt-disclosure-label">{promptsOpen ? '收起' : '展开'}{promptsOpen ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronUp size={16} aria-hidden="true" />}</span>
+              </button>
+              <div ref={promptBodyRef} className="prompt-drawer-body" id="prompt-drawer-body" hidden={!promptsOpen && !mobile}>
+                <form id="generation-form" onSubmit={submit}><Editor store={store} active={showingStudio && (promptsOpen || mobile)} /></form>
+              </div>
+            </section>
+          </div>
+          <div className="workspace-operations"><StyleExperimentProgress generation={store.generation} saved={store.savedResults} /></div>
+          {store.generation.submitUncertain && <div className="uncertain-bar" role="alert">
+            <span>提交结果未知，请核对图库记录。</span>
+            <button className="secondary" type="button" onClick={() => { store.navigate({ section: 'gallery', galleryTab: 'novelai' }); void store.history.load(0) }}>查看图库</button>
+            <button className="secondary" type="button" onClick={() => store.generation.acknowledgeUncertain()}>核对后继续</button>
+          </div>}
+          {store.generation.error && !store.generation.submitUncertain && <div className="generation-feedback"><Alert text={store.generation.error} /></div>}
+          <GenerateControls store={store} onOpenSettings={() => openPanel('settings')} />
+        </div>
+      </div>
+
+      {/* Scene Builder (ComfyUI Anima) */}
+      {!showingMobileOverlay && nav.section === 'scene' && <div className="workspace-page">
+        <Suspense fallback={<PageLoading label="正在加载场景重绘工作台…" />}>
+          <ComfyScenePage store={store.comfy} onOpenGpu={openGpu} />
+        </Suspense>
+      </div>}
+
+      {/* Datasets & Character Workflows */}
+      {!showingMobileOverlay && nav.section === 'datasets' && <div className="workspace-page">
+        <PageHeader tabs={DATASET_SUBTABS} active={nav.datasetTab} ariaLabel="训练集与角色功能"
+          onSelect={tab => store.navigate({ section: 'datasets', datasetTab: tab })}
+          right={(nav.datasetTab === 'workflow' || nav.datasetTab === 'saved') ? <button className="icon-button" type="button" title="刷新" aria-label="刷新" onClick={refreshDatasets}><RefreshCw size={16} aria-hidden="true" /></button> : undefined} />
+        <div className="workspace-page-body">
+          {nav.datasetTab === 'workflow' && <Suspense fallback={<PageLoading label="正在加载角色工作流…" />}>
+            <CharacterWorkflow app={store} />
+          </Suspense>}
+          {styleBatchLoaded && <div className="mounted-tab-host" hidden={nav.datasetTab !== 'style-batch'}>
+            <Suspense fallback={<PageLoading label="正在加载画风批跑工具…" />}>
+              <DatasetRunConfig generation={store.generation} api={store.api}
+                onOpenSettings={() => { store.navigate({ section: 'studio' }); openPanel('settings') }} />
+            </Suspense>
+          </div>}
+          {nav.datasetTab === 'review-requests' && <Suspense fallback={<PageLoading label="正在加载修改请求…" />}>
+            <DatasetReviewRequests app={store} />
+          </Suspense>}
+          {nav.datasetTab === 'saved' && <div className="page-scroll"><div className="page-container">
+            <SavedExperimentList saved={store.savedResults} api={store.api} onView={() => {}} activeIds={store.styleRuns.activeIds} />
+          </div></div>}
+        </div>
+      </div>}
+
+      {/* Unified Gallery (NovelAI + ComfyUI) */}
+      {!showingMobileOverlay && nav.section === 'gallery' && <div className="workspace-page">
+        <PageHeader tabs={GALLERY_SUBTABS} active={nav.galleryTab} ariaLabel="图库来源"
+          onSelect={tab => store.navigate({ section: 'gallery', galleryTab: tab })}
+          right={<button className="icon-button" type="button" title="刷新图库" aria-label="刷新图库" onClick={refreshGallery}><RefreshCw size={16} aria-hidden="true" /></button>} />
+        <div className="workspace-page-body">
+          {nav.galleryTab === 'novelai'
+            ? <NovelAiGallery store={store} onReuse={reuseToStudio} onResume={resumeToStudio} />
+            : <Suspense fallback={<PageLoading label="正在加载 ComfyUI 图库…" />}>
+                <ComfyGalleryView store={store.comfy} />
+              </Suspense>}
+        </div>
+      </div>}
+
+      {/* Assets (LoRA Library + Character Presets + Training Archive) */}
+      {!showingMobileOverlay && nav.section === 'assets' && <div className="workspace-page">
+        <PageHeader tabs={ASSETS_SUBTABS} active={nav.assetsTab} ariaLabel="资产库分类"
+          onSelect={tab => store.navigate({ section: 'assets', assetsTab: tab })}
+          right={<button className="icon-button" type="button" title="刷新资产库" aria-label="刷新资产库" disabled={store.comfy.loading} onClick={refreshAssets}><RefreshCw size={16} aria-hidden="true" /></button>} />
+        <div className="workspace-page-body">
+          <Suspense fallback={<PageLoading label="正在加载资产库…" />}>
+            {nav.assetsTab === 'loras' && <ComfyLorasView store={store.comfy} />}
+            {nav.assetsTab === 'characters' && <ComfyCharactersView store={store.comfy} />}
+            {nav.assetsTab === 'training-archive' && <ComfyTrainingArchiveView store={store.comfy} />}
+          </Suspense>
+        </div>
+      </div>}
+
+      {/* Mobile full-page overlays */}
+      {mobile && mobileTab === 'tasks' && <TasksPage store={store} />}
+      {mobile && mobileTab === 'more' && <MorePage store={store} onStudioPanel={openPanel} />}
+
+      {/* Saved result / review-grid overlay when opened from Gallery, Datasets, or Tasks */}
+      {!showingStudio && store.savedResults.selection !== null && <div className="saved-viewer-overlay" role="region" aria-label="已保存结果查看器">
+        <SavedResultViewer saved={store.savedResults} api={store.api} onClose={closeSavedResult}
+          onUseSeed={seed => store.generation.setField('seed', String(seed))}
+          canSave={() => store.auth.status === 'ready' && !store.auth.loggingOut}
+          onRerunQueued={run => store.generation.runs.track(run)}
+          onRepaint={(job, index) => { store.savedResults.close(); void store.comfy.repaintFrom(job, index) }} />
+      </div>}
     </main>
+
     {mobile && <MobileNav store={store} />}
-    {store.comfy.open && <Suspense fallback={<div className="workflow-loading" role="status">正在加载 ComfyUI 页面…<button className="secondary" type="button" onClick={store.comfy.close}>关闭</button></div>}><ComfyWorkspace store={store.comfy} footer={mobile ? <MobileNav store={store} /> : null} /></Suspense>}
-    {store.datasetReview.open && <Suspense fallback={<div className="workflow-loading" role="status">正在加载修改请求…<button className="secondary" type="button" onClick={store.datasetReview.close}>关闭</button></div>}><DatasetReviewRequests app={store} /></Suspense>}
-    {store.characterWorkflows.open && <Suspense fallback={<div className="workflow-loading" role="status">正在加载角色工作流…<button className="secondary" type="button" onClick={store.characterWorkflows.close}>关闭</button></div>}><CharacterWorkflow app={store} /></Suspense>}
   </div>
 })
 

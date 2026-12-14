@@ -23,6 +23,7 @@ import { BalanceStore } from './balance-store'
 import { ComfyStore } from './comfy-store'
 import { CharacterWorkflowStore } from './character-workflow-store'
 import { DatasetReviewStore } from './dataset-review-store'
+import { WorkspaceNavStore, routeForComfyTab, type RouteTarget } from './workspace-nav'
 import { applyImageMirrorUpdates, imagePurged, withImageMirror, type ImageMirrorUpdate } from './result-images'
 import { DEFAULT_NOVELAI_NEGATIVE_PROMPT } from './generation-defaults'
 import { appendPromptText, compilePromptComments } from './prompt-weights'
@@ -978,13 +979,16 @@ export class AppStore {
   readonly styleRuns: StyleRunStore
   readonly promptSnapshots: PromptSnapshotStore
   readonly balance: BalanceStore
+  readonly nav: WorkspaceNavStore
   readonly characterWorkflows: CharacterWorkflowStore
   readonly comfy: ComfyStore
   readonly datasetReview: DatasetReviewStore
   private workspaceUser: UserInfo | null = null
   private workspaceEntryVersion = 0
+  private syncingNav = false
 
   constructor(fetcher: typeof fetch = fetch) {
+    this.nav = new WorkspaceNavStore()
     this.api = new WorkspaceApi(fetcher, () => this.auth.expire())
     this.auth = new AuthStore(this.api, () => this.resetProtected(), () => {
       this.workspaceEntryVersion += 1
@@ -996,15 +1000,45 @@ export class AppStore {
       this.characterWorkflows.detach()
       this.datasetReview.reset()
       this.comfy.close()
+      this.nav.reset()
     })
     this.balance = new BalanceStore(this.api)
-    this.comfy = new ComfyStore(this.api)
+    this.comfy = new ComfyStore(this.api, undefined, tab => {
+      if (this.syncingNav) return
+      this.syncingNav = true
+      try {
+        const next = routeForComfyTab(tab)
+        if (this.datasetReview.open) this.datasetReview.close()
+        if (this.characterWorkflows.open) this.characterWorkflows.close()
+        this.nav.go(next)
+      } finally {
+        this.syncingNav = false
+      }
+    })
     // Accepted review requests change discard/mirror marks; drop a matching idle result.
     this.datasetReview = new DatasetReviewStore(changed => {
       changed.forEach(id => this.generation.invalidateDatasetResult(id))
+    }, () => {
+      if (this.syncingNav) return
+      this.syncingNav = true
+      try {
+        if (this.characterWorkflows.open) this.characterWorkflows.close()
+        this.nav.go({ section: 'datasets', datasetTab: 'review-requests' })
+      } finally {
+        this.syncingNav = false
+      }
     })
     this.characterWorkflows = new CharacterWorkflowStore(this.api, () => {
       this.history.refresh(); this.balance.noteActivity(); void this.styleRuns.refresh()
+    }, () => {
+      if (this.syncingNav) return
+      this.syncingNav = true
+      try {
+        if (this.datasetReview.open) this.datasetReview.close()
+        this.nav.go({ section: 'datasets', datasetTab: 'workflow' })
+      } finally {
+        this.syncingNav = false
+      }
     })
     this.savedResults = new SavedResultsStore(
       this.api,
@@ -1058,9 +1092,42 @@ export class AppStore {
     this.generation.reuse(latest)
   }
 
+  navigate(target: RouteTarget): void {
+    if (this.syncingNav) return
+    this.syncingNav = true
+    try {
+      this.nav.go(target)
+      const inWorkflow = this.nav.section === 'datasets' && this.nav.datasetTab === 'workflow'
+      const inReview = this.nav.section === 'datasets' && this.nav.datasetTab === 'review-requests'
+      if (!inWorkflow && this.characterWorkflows.open) this.characterWorkflows.close()
+      if (!inReview && this.datasetReview.open) this.datasetReview.close()
+      if (inWorkflow && !this.characterWorkflows.open) void this.characterWorkflows.show()
+      if (inReview && !this.datasetReview.open) this.datasetReview.show()
+      if (this.nav.section === 'datasets' && this.nav.datasetTab === 'saved' && !this.savedResults.listLoaded && !this.savedResults.listLoading) {
+        void this.savedResults.loadExperiments()
+      }
+      if (this.nav.section === 'gallery' && this.nav.galleryTab === 'novelai' && !this.history.items.length && !this.history.loading) {
+        void this.history.load(0)
+      }
+      const comfyTab = this.nav.comfyTab
+      if (comfyTab) {
+        if (!this.comfy.open) void this.comfy.show(comfyTab)
+        else if (this.comfy.tab !== comfyTab) this.comfy.setTab(comfyTab)
+        if (this.nav.section === 'assets' && this.nav.assetsTab === 'characters') {
+          void this.comfy.scene.loadPresets().catch(() => undefined)
+        }
+      } else if (target.openGpu) {
+        void this.comfy.ensureOpen()
+      }
+    } finally {
+      this.syncingNav = false
+    }
+  }
+
   resetProtected(): void {
     this.workspaceEntryVersion += 1
     this.workspaceUser = null
+    this.nav.reset()
     this.generation.reset()
     this.history.reset()
     this.tags.reset()
@@ -1086,5 +1153,6 @@ export class AppStore {
     this.characterWorkflows.reset()
     this.datasetReview.reset()
     this.comfy.reset()
+    this.nav.reset()
   }
 }

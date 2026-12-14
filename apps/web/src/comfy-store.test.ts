@@ -90,3 +90,28 @@ test('one-click connect keeps the selected Anima style and figure overrides', as
     store.scene.dispose()
   }
 })
+
+test('refreshAll prioritizes a ready Colab bridge over legacy servers and emits tab navigation hooks', async () => {
+  const legacyServer = {
+    id: 'srv-old', name: 'old-5090', host: 'i-2.gpushare.com', port: 26130, username: 'root',
+    key_id: 'k1', key_name: 'k1', install_dir: null, comfy_port: 8188, status: 'ready',
+    host_key_fingerprint: 'SHA256:old', pending_host_key_fingerprint: null, probe: null, probed_at: 10, updated_at: 200,
+  }
+  const colabServer = {
+    id: 'srv-colab', name: 'colab-nai2', host: '127.0.0.1', port: 2302, username: 'root',
+    key_id: 'k2', key_name: 'colab', install_dir: null, comfy_port: 8188, status: 'ready',
+    host_key_fingerprint: 'SHA256:colab', pending_host_key_fingerprint: null, probe: null, probed_at: 5, updated_at: 100,
+  }
+  const seenTabs: string[] = []
+  const store = new ComfyStore(new WorkspaceApi(async path => {
+    if (path === '/api/comfy/servers') return Response.json({ items: [legacyServer, colabServer] })
+    return Response.json({ items: [], next_offset: null })
+  }), null, tab => { seenTabs.push(tab) })
+  await store.show('gallery')
+  assert.equal(store.colabServer?.id, 'srv-colab')
+  assert.equal(store.activeServer?.id, 'srv-colab')
+  store.setTab('loras')
+  assert.deepEqual(seenTabs, ['gallery', 'loras'])
+  store.close()
+  store.scene.dispose()
+})

@@ -5,7 +5,7 @@ import { BookmarkPlus, Check, Copy, Download, FlipHorizontal2, ImagePlus, Layers
 import { MAX_EXPERIMENT_NAME, type Capabilities, type ExperimentRunState, type GenerationRequest, type ReferenceImage } from './api'
 import type { AppStore } from './store'
 import { PRECISE_MODELS } from './store'
-import { ReferencePicker } from './CharacterDataset'
+import { ReferencePicker } from './ReferencePicker'
 import { ReferenceThumb } from './ReferencePreview'
 import { PromptLibrary } from './DatasetRun'
 import { defaultCharacterEntries } from './dataset-defaults'
@@ -744,7 +744,7 @@ const DatasetStep = observer(({ app }: { app: AppStore }) => {
       }
     })
   }
-  function review(id: string) { store.close(); void app.savedResults.openExperiment(id) }
+  function review(id: string) { void app.savedResults.openExperiment(id) }
   const modeHint = mode === 'both'
     ? '内容库一由 GPT 生成，内容库二由 NovelAI 生成，各自使用对应服务的设置。'
     : mode === 'gpt_gemini'
@@ -799,21 +799,11 @@ const DatasetStep = observer(({ app }: { app: AppStore }) => {
 
 export const CharacterWorkflow = observer(({ app }: { app: AppStore }) => {
   const store: CharacterWorkflowStore = app.characterWorkflows
-  const dialogRef = useRef<HTMLDialogElement>(null)
   const [newName, setNewName] = useState('')
-  useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const dialog = dialogRef.current; dialog?.showModal()
-    return () => { dialog?.close(); if (opener?.isConnected) opener.focus({ preventScroll: true }) }
-  }, [])
-  return createPortal(<dialog ref={dialogRef} className="snapshot-dialog workflow-dialog" aria-labelledby="workflow-heading"
-    onCancel={event => { if (event.target === event.currentTarget) { event.preventDefault(); store.close() } }}
-    onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
-    onClick={event => { if (event.target === event.currentTarget) store.close() }}>
-    <div className="snapshot-dialog-content"><header className="snapshot-dialog-header"><h2 id="workflow-heading">角色 LoRA 训练集工作流</h2><button className="icon-button" type="button" aria-label="关闭工作流" onClick={store.close}><X size={18} aria-hidden="true" /></button></header>
-      <div className="workflow-layout"><aside className="workflow-sidebar" aria-label="已保存的角色工作流">
-        <label className="field"><span>新工作流名称</span><input value={newName} maxLength={MAX_EXPERIMENT_NAME} placeholder="角色名称" onChange={event => setNewName(event.target.value)} /></label>
-        <button className="secondary" type="button" disabled={store.actionLocked || !newName.trim()} onClick={() => void store.create(newName.trim(), draftDefaults(store.capabilities?.gpt_image_model))}><Plus size={14} aria-hidden="true" /> 创建并完整保存</button>
+  return <div className="workspace-split character-workflow-page" aria-label="角色 LoRA 训练集工作流">
+      <aside className="workflow-sidebar" aria-label="已保存的角色工作流">
+        <label className="field"><span>新工作流名称</span><input value={newName} maxLength={MAX_EXPERIMENT_NAME} placeholder="输入角色名称" onChange={event => setNewName(event.target.value)} /></label>
+        <button className="primary" type="button" disabled={store.actionLocked || !newName.trim()} onClick={() => void store.create(newName.trim(), draftDefaults(store.capabilities?.gpt_image_model))}><Plus size={14} aria-hidden="true" /> 创建工作流</button>
         <div className="history-toolbar"><strong>已保存</strong><button className="icon-button" type="button" aria-label="刷新工作流列表" disabled={store.listLoading} onClick={() => void store.loadList(store.listOffset)}><RefreshCw size={15} aria-hidden="true" /></button></div>
         {store.listLoading && <p className="subtle" role="status">正在读取…</p>}
         {store.list.map(item => <button className={item.id === store.detail?.id ? 'workflow-list-item selected' : 'workflow-list-item'} key={item.id} type="button" disabled={store.acting || store.loading} aria-current={item.id === store.detail?.id ? 'true' : undefined}
@@ -836,10 +826,8 @@ export const CharacterWorkflow = observer(({ app }: { app: AppStore }) => {
           <fieldset className="workflow-step" disabled={store.acting || store.loading}><legend className="sr-only">{STEPS[store.step]}</legend>
             {store.step === 0 ? <PreparationStep key={store.detail.id} app={app} /> : store.step === 1 ? <TraitsStep key={store.detail.id} app={app} /> : <DatasetStep key={store.detail.id} app={app} />}
           </fieldset>
-          <footer className="workflow-step-footer"><button type="button" className="secondary" disabled={store.step === 0} onClick={() => { store.step -= 1 }}>上一步</button><button type="button" className="secondary" disabled={store.step === 2} onClick={() => { store.step += 1 }}>下一步</button></footer>
+          <footer className="workflow-step-footer"><button type="button" className="secondary" disabled={store.step === 0} onClick={() => { store.step -= 1 }}>上一步</button><button type="button" className="primary" disabled={store.step === 2} onClick={() => { store.step += 1 }}>下一步</button></footer>
         </> : !store.loading && <div className="workflow-empty"><Sparkles size={28} aria-hidden="true" /><p>创建或打开一个角色，依次准备四视图、确认特征，再选择 GPT、Gemini、NovelAI 单用、双混或三引擎混用来创建训练集。已有三视图工作流可继续打开使用。</p></div>}
-      </div></div>
-      <footer className="snapshot-dialog-footer"><span className="prompt-hint">关闭仅离开界面，服务器继续执行。生成和建议只由明确按钮触发。</span><button className="secondary" type="button" onClick={store.close}>关闭</button></footer>
-    </div>
-  </dialog>, document.body)
+      </div>
+  </div>
 })

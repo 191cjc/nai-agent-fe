@@ -55,17 +55,20 @@ export class ComfyStore {
   private uploadController: AbortController | null = null
 
   private readonly storage: ServerStorage | null
+  private readonly onShow: (tab: ComfyTab) => void
 
-  constructor(api: WorkspaceApi, storage: ServerStorage | null = localServerStorage()) {
+  constructor(api: WorkspaceApi, storage: ServerStorage | null = localServerStorage(), onShow: (tab: ComfyTab) => void = () => {}) {
     this.client = new ComfyApi(api)
     this.colab = new ColabStore(this.client)
     this.storage = storage
+    this.onShow = onShow
     this.scene = new SceneStore({ client: this.client, library: () => this.loras, errorText: comfyErrorText, legacyStorage: localDraftStorage(), onRun: run => this.addRun(run) })
-    makeAutoObservable<ComfyStore, 'client' | 'epoch' | 'timer' | 'images' | 'storage' | 'uploadController'>(this,
-      { client: false, epoch: false, timer: false, images: false, scene: false, colab: false, storage: false, uploadController: false }, { autoBind: true })
+    makeAutoObservable<ComfyStore, 'client' | 'epoch' | 'timer' | 'images' | 'storage' | 'uploadController' | 'onShow'>(this,
+      { client: false, epoch: false, timer: false, images: false, scene: false, colab: false, storage: false, uploadController: false, onShow: false }, { autoBind: true })
   }
 
   get api(): ComfyApi { return this.client }
+  get colabServer(): ComfyServer | null { return this.servers.find(isColabServer) ?? null }
   isComfyReady(server: ComfyServer): boolean {
     if (!isColabServer(server)) return !!server.probe?.comfyui_ready
     return server.status === 'ready' && server.comfy_port === 8188 && this.colab.ready
@@ -94,7 +97,17 @@ export class ComfyStore {
   async show(tab?: ComfyTab): Promise<void> {
     this.open = true
     if (tab) this.tab = tab
+    this.onShow(this.tab)
     if (this.tab === 'scene') void this.scene.loadDraft()
+    void this.loadTrainings().catch(() => undefined)
+    await this.refreshAll()
+    this.schedule()
+  }
+
+  /** Open the store in the background (e.g. from the global Colab GPU pill) without switching pages. */
+  async ensureOpen(): Promise<void> {
+    if (this.open) return
+    this.open = true
     void this.loadTrainings().catch(() => undefined)
     await this.refreshAll()
     this.schedule()
@@ -135,10 +148,10 @@ export class ComfyStore {
 
   setTab(tab: ComfyTab): void {
     this.tab = tab; this.error = ''; this.notice = ''; this.scene.clearMessages()
+    if (this.open) this.onShow(tab)
     if (tab === 'scene' && this.open) void this.scene.loadDraft()
     if (tab === 'training' && this.open) {
       void this.loadTrainings().catch(() => undefined)
-      void this.loadTrainingSets().catch(() => undefined)
     }
   }
 
@@ -192,7 +205,9 @@ export class ComfyStore {
       runInAction(() => {
         this.loras = loras; this.keys = keys; this.servers = servers; this.profiles = profiles
         this.presets = presets.filter(preset => preset.key === 'anima-colab' || preset.key === 'anima-mirror')
-        if (!this.activeServer) this.selectedServerId = rememberedServerId(servers, this.storage)
+        const readyColab = servers.find(server => isColabServer(server) && server.status === 'ready')
+        if (readyColab && (!this.activeServer || !isColabServer(this.activeServer))) this.selectedServerId = readyColab.id
+        else if (!this.activeServer) this.selectedServerId = rememberedServerId(servers, this.storage)
         this.restoreConnect()
       })
       await Promise.all([this.loadRuns(0, epoch), this.scene.loadPresets(), ...servers.map(server => this.loadProvision(server.id, epoch))])

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { observer } from 'mobx-react-lite'
 import { Ban, Check, CheckSquare, FileUp, FlipHorizontal2, RefreshCw, RotateCcw, Save, Square, Trash2, Undo2, X } from 'lucide-react'
 import {
@@ -103,7 +102,6 @@ const DEFAULT_FILTERS: Filters = { action: '', status: 'pending', sort: 'item', 
 export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
   const api = app.api
   const store = app.datasetReview
-  const dialogRef = useRef<HTMLDialogElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const [requests, setRequests] = useState<ReviewRequestSummary[]>([])
   const [listNext, setListNext] = useState<number | null>(null)
@@ -153,10 +151,11 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
   const openViewer = (item: ReviewItem) => setViewer({ item, url: null, error: '' })
 
   useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const dialog = dialogRef.current; dialog?.showModal()
-    return () => { dialog?.close(); if (opener?.isConnected) opener.focus({ preventScroll: true }) }
-  }, [])
+    if (!viewer) return
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setViewer(null) } }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [viewer])
   useEffect(() => () => previewCache.clear(), [previewCache])
 
   const loadList = useCallback(async (append: boolean, from = 0) => {
@@ -464,7 +463,6 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
   const requestDirty = summary !== null && requestDraft.trim() !== summary.tag_filter.join('\n')
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const current = Math.floor(offset / PAGE_SIZE)
-  const close = store.close
 
   function itemActions(item: ReviewItem) {
     return <>
@@ -479,15 +477,10 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
     </>
   }
 
-  return createPortal(<dialog ref={dialogRef} className="snapshot-dialog workflow-dialog review-request-dialog" aria-labelledby="review-request-heading"
-    onCancel={event => { if (event.target === event.currentTarget) { event.preventDefault(); if (viewer) setViewer(null); else close() } }}
-    onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
-    onClick={event => { if (event.target === event.currentTarget) close() }}>
-    <div className="snapshot-dialog-content"><header className="snapshot-dialog-header"><h2 id="review-request-heading">训练集修改请求</h2>
-      <button className="icon-button" type="button" aria-label="关闭修改请求" onClick={close}><X size={18} aria-hidden="true" /></button></header>
-      <div className="workflow-layout"><aside className="workflow-sidebar" aria-label="已导入的修改请求">
+  return <div className="workspace-split review-request-page" aria-label="训练集修改请求">
+      <aside className="workflow-sidebar" aria-label="已导入的修改请求">
         <input ref={fileInput} type="file" accept=".json,application/json" hidden onChange={event => void importFile(event.target.files)} />
-        <button className="secondary" type="button" disabled={importing} onClick={() => fileInput.current?.click()}>
+        <button className="primary" type="button" disabled={importing} onClick={() => fileInput.current?.click()}>
           <FileUp size={14} aria-hidden="true" /> {importing ? '正在导入…' : '导入 JSON'}</button>
         {importError && <p className="alert review-request-problem" role="alert">{importError}</p>}
         <div className="history-toolbar"><strong>已导入</strong><button className="icon-button" type="button" aria-label="刷新请求列表" disabled={listLoading} onClick={() => void loadList(false)}><RefreshCw size={15} aria-hidden="true" /></button></div>
@@ -622,8 +615,7 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
             <button className="secondary" type="button" disabled={current >= pages - 1} onClick={() => { setOffset((current + 1) * PAGE_SIZE); setChosen(new Set()) }}>下一页</button>
           </div>}
         </>}
-      </div></div>
-    </div>
+      </div>
     {viewer && viewerItem && <div className="review-request-viewer" role="dialog" aria-label={`第 ${viewerItem.item_no} 条原图`} onClick={event => { if (event.target === event.currentTarget) setViewer(null) }}>
       <div className="review-request-viewer-bar"><span>第 {viewerItem.item_no} 条 · {ACTION_LABELS[viewerItem.action]} · {STATUS_LABELS[viewerItem.status]}{viewerItem.discarded ? ' · 已弃置' : ''}</span>
         <span className="review-request-viewer-nav">
@@ -648,7 +640,7 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
         </aside>
       </div>
     </div>}
-  </dialog>, document.body)
+  </div>
 })
 
 type TagProps = { item: ReviewItem; filtered: (tag: string) => boolean; glossary: TagGlossary | null }

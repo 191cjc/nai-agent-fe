@@ -675,17 +675,18 @@ const RunFooter = observer(({ store, scene, onOpenGpu }: { store: ComfyStore; sc
         onChange={value => set(draft => { draft.seeds.value = value }, 'seed')} />}
     </div>
     <div className="scene-footer-actions">
+      <button className="text-action danger" type="button" title="恢复默认设置（可撤销）"
+        onClick={() => { if (window.confirm('清空场景，恢复全部默认设置？（可撤销）')) scene.resetDraft() }}>重置</button>
+      <span className="action-spacer" />
       <button className="secondary" type="button" disabled={scene.acting} onClick={() => void scene.checkWorkflow(store.serverId || undefined)}
-        title={store.serverId ? '检查工作流并核对服务器节点和模型是否就绪' : '静态编译检查节点和提示词'}>检查</button>
+        title={store.serverId ? '检查工作流并核对 Colab 节点和模型是否就绪' : '静态编译检查节点和提示词'}>检查</button>
       {store.serverId
         ? <button className="primary scene-go-btn" type="button" disabled={scene.acting || store.acting} onClick={() => void scene.run(store.serverId)}>
             <Play size={15} aria-hidden="true" /> 开始作图
           </button>
         : <button className="primary scene-go-btn" type="button" onClick={() => onOpenGpu?.()}>
-            <Server size={15} aria-hidden="true" /> 先连接 GPU 服务器
+            <Server size={15} aria-hidden="true" /> 先连接 Colab GPU
           </button>}
-      <button className="text-action danger" type="button" title="恢复默认设置（可撤销）"
-        onClick={() => { if (window.confirm('清空场景，恢复全部默认设置？（可撤销）')) scene.resetDraft() }}>重置</button>
     </div>
   </footer>
 })

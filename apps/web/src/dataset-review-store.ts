@@ -9,12 +9,16 @@ export class DatasetReviewStore {
   /** Experiments whose discard/mirror marks changed while the page was open. */
   changedExperiments = new Set<string>()
 
-  constructor(private readonly onClose: (changedExperiments: ReadonlySet<string>) => void = () => {}) {
+  constructor(
+    private readonly onClose: (changedExperiments: ReadonlySet<string>) => void = () => {},
+    private readonly onShow: () => void = () => {},
+  ) {
     makeAutoObservable(this, undefined, { autoBind: true })
   }
 
   show(): void {
     this.open = true
+    this.onShow()
   }
 
   noteChanged(experimentIds: Iterable<string>): void {

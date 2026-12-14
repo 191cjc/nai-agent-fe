@@ -1,34 +1,55 @@
 import { observer } from 'mobx-react-lite'
-import { BookUser, ChevronRight, FlaskConical, GraduationCap, History, ListChecks, LogOut, Package, Server, Settings2, Sparkles, Tags } from 'lucide-react'
+import {
+  Archive, BookUser, ChevronRight, Cpu, FolderKanban, Layers,
+  ListChecks, LogOut, Package, Settings2, Sparkles, Tags, UserRound,
+} from 'lucide-react'
 import type { AppStore } from './store'
-import type { ComfyTab } from './comfy-store'
+import { setMobileTab } from './mobile'
 
-type Panel = 'settings' | 'history' | 'tags' | 'advice'
+type StudioPanel = 'settings' | 'tags' | 'advice'
 
-/** Phone 「更多」 page: every feature that has no bottom tab of its own. */
-export const MorePage = observer(({ store, onPanel, onHistoryMode }: {
-  store: AppStore; onPanel: (panel: Panel) => void; onHistoryMode: (mode: 'generations' | 'experiments') => void
+/** Phone 「更多」 hub: opens Studio drawers, Datasets & Workflows, Assets, or Colab GPU control. */
+export const MorePage = observer(({ store, onStudioPanel }: {
+  store: AppStore; onStudioPanel: (panel: StudioPanel) => void
 }) => {
-  const comfy = (tab: ComfyTab) => { void store.comfy.show(tab) }
-  const item = (label: string, Icon: typeof Tags, onClick: () => void, hint?: string) =>
-    <button type="button" className="more-item" onClick={onClick}><Icon size={18} aria-hidden="true" /><span>{label}{hint && <small>{hint}</small>}</span><ChevronRight size={16} aria-hidden="true" /></button>
+  const goRoute = (target: Parameters<AppStore['navigate']>[0]) => {
+    setMobileTab('create')
+    store.navigate(target)
+  }
+  const openDrawer = (panel: StudioPanel) => {
+    setMobileTab('create')
+    store.navigate({ section: 'studio' })
+    onStudioPanel(panel)
+  }
+  const item = (label: string, Icon: typeof Tags, onClick: () => void, hint?: string) => (
+    <button type="button" className="more-item" onClick={onClick}>
+      <Icon size={18} aria-hidden="true" />
+      <span>{label}{hint && <small>{hint}</small>}</span>
+      <ChevronRight size={16} aria-hidden="true" />
+    </button>
+  )
   return <div className="mobile-page more-page">
     <div className="mobile-page-head"><h2>更多</h2><span className="subtle">{store.auth.user?.label}</span></div>
-    <h3>出图</h3>
-    {item('生成设置', Settings2, () => onPanel('settings'), '模型、尺寸、采样、种子')}
-    {item('提示词查询', Tags, () => onPanel('tags'))}
-    {item('AI 建议', Sparkles, () => onPanel('advice'))}
-    {item('实验与训练集记录', FlaskConical, () => { onHistoryMode('experiments'); onPanel('history') })}
-    <h3>角色与训练</h3>
-    {item('角色预设', BookUser, () => comfy('scene'), '在重绘页「角色预设」管理')}
-    {item('角色 LoRA 工作流', History, () => { void store.characterWorkflows.show() })}
-    {item('训练集修改请求', ListChecks, store.datasetReview.show, '审核打分程序的弃置、训练词、镜像建议')}
-    {item('LoRA 训练', GraduationCap, () => comfy('training'))}
-    <h3>ComfyUI</h3>
-    {item('GPU 服务器', Server, () => comfy('servers'))}
-    {item('LoRA 库', Package, () => comfy('loras'))}
-    {item('环境配置', Settings2, () => comfy('profiles'))}
+
+    <h3>出图工具</h3>
+    {item('生成设置', Settings2, () => openDrawer('settings'), '模型、尺寸、采样、种子')}
+    {item('提示词查询', Tags, () => openDrawer('tags'))}
+    {item('AI 建议', Sparkles, () => openDrawer('advice'))}
+
+    <h3>训练集与角色</h3>
+    {item('角色工作流', UserRound, () => goRoute({ section: 'datasets', datasetTab: 'workflow' }), '角色视图 → 特征 → 训练集')}
+    {item('画风批跑', Layers, () => goRoute({ section: 'datasets', datasetTab: 'style-batch' }), '固定画风 + 随机配方批量出图')}
+    {item('修改请求', ListChecks, () => goRoute({ section: 'datasets', datasetTab: 'review-requests' }), '审核打分程序的弃置、训练词、镜像建议')}
+    {item('已保存与合集', FolderKanban, () => goRoute({ section: 'datasets', datasetTab: 'saved' }), '浏览、审图、合集与导出 zip')}
+
+    <h3>资产与算力</h3>
+    {item('Colab GPU 控制', Cpu, () => { void store.comfy.ensureOpen(); store.nav.openGpu() }, '申请 / 复用 / 挂载 Drive / 连接 Anima')}
+    {item('LoRA 库', Package, () => goRoute({ section: 'assets', assetsTab: 'loras' }), '上传、管理、组合切片')}
+    {item('角色预设', BookUser, () => goRoute({ section: 'assets', assetsTab: 'characters' }), '绑定 Anima LoRA 与外观特征词')}
+    {item('训练归档', Archive, () => goRoute({ section: 'assets', assetsTab: 'training-archive' }), '历史训练记录与留存核验')}
+
     <button type="button" className="more-item danger" disabled={store.auth.loggingOut} onClick={() => void store.auth.logout()}>
-      <LogOut size={18} aria-hidden="true" /><span>退出登录</span></button>
+      <LogOut size={18} aria-hidden="true" /><span>退出登录</span>
+    </button>
   </div>
 })
