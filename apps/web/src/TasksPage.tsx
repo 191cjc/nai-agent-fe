@@ -100,7 +100,7 @@ export const TasksPage = observer(({ store, onClose }: { store: AppStore; onClos
       {batchRuns.map(run => {
         const done = Number(run.processed_count) || 0
         const total = Number(run.total) || 0
-        const kindLabel = run.kind === 'dataset' ? '训练集批跑' : run.kind === 'rerun' ? '补跑批次' : '画风实验'
+        const kindLabel = run.kind === 'dataset' ? '训练集批跑' : run.kind === 'studio_random' ? '随机作图批跑' : run.kind === 'rerun' ? '补跑批次' : '画风实验'
         const stopping = run.status === 'stopping' || store.styleRuns.stoppingIds.includes(run.id)
         return <article key={run.id} className="task-card">
           <div className="task-row">

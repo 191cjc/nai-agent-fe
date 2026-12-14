@@ -19,6 +19,7 @@ from .generations import (
     GenerationRequest,
     ReferenceImageUse,
     ReferenceUse,
+    StudioRandomItem,
 )
 from .prompt_comments import compile_prompt_comments, prompt_lines
 from .recipe_engine import MAX_ITEMS, resolve_style
@@ -376,4 +377,133 @@ class DatasetRunCreate(BaseModel):
                 key_traits=self.character.key_traits,
                 avoid_traits=self.character.avoid_traits,
             ).model_dump(mode="json", exclude_none=True)
+        return json.dumps(definition, sort_keys=True, separators=(",", ":")), str(len(self.items))
+
+
+MAX_STUDIO_RANDOM_ITEMS = 200
+
+
+def _validate_recipe_snapshots_for_items(
+    recipe_snapshots: list[DatasetRecipeSnapshot],
+    items: list[DatasetItem] | list[StudioRandomItem],
+) -> None:
+    snapshots = {item.id: item for item in recipe_snapshots}
+    if len(snapshots) != len(recipe_snapshots):
+        raise ValueError("Duplicate recipe snapshot id")
+    frozen_snapshots(recipe_snapshots)
+    partitions = {
+        key: {part.id: {option.id for option in part.options}
+              for part in snapshot.recipe.partitions}
+        for key, snapshot in snapshots.items()
+    }
+    slots = {
+        key: {slot.id: {value.id for value in slot.values} for slot in snapshot.recipe.slots}
+        for key, snapshot in snapshots.items()
+    }
+    rules = {key: {rule.id for rule in snapshot.recipe.rules}
+             for key, snapshot in snapshots.items()}
+    used: set[str] = set()
+    for item in items:
+        reference = item.recipe
+        if reference is None or reference.snapshot_id is None:
+            continue
+        snapshot_id = reference.snapshot_id
+        snapshot = snapshots.get(snapshot_id)
+        if snapshot is None or snapshot.recipe_id != reference.id:
+            raise ValueError("Item references an unknown or mismatched recipe snapshot")
+        used.add(snapshot_id)
+        for draw in item.draws:
+            if draw.partition == "-rule":
+                if draw.option not in rules[snapshot_id]:
+                    raise ValueError("Draw rule does not exist in its recipe snapshot")
+            elif draw.partition not in ("-style", "-meta"):
+                options = partitions[snapshot_id].get(draw.partition)
+                if options is None or (
+                    draw.option not in ("-skip", "-removed") and draw.option not in options
+                ):
+                    raise ValueError("Draw option does not exist in its recipe snapshot")
+            for slot_id, value_id in (draw.values or {}).items():
+                if value_id not in slots[snapshot_id].get(slot_id, set()):
+                    raise ValueError("Draw value does not exist in its recipe snapshot")
+    if used != set(snapshots):
+        raise ValueError("Recipe snapshots must be referenced by selected items")
+
+
+def studio_random_parameters(
+    parameters: GenerationRequest, item: StudioRandomItem, *, seed: int | None,
+    context: ExperimentContext | None = None,
+) -> GenerationRequest:
+    """Build one NovelAI GenerationRequest from a studio random batch item."""
+    update: dict = {
+        "positive_prompt": item.prompt,
+        "character_prompts": [character.model_dump() for character in item.characters],
+        "prompt_sections": (
+            item.prompt_sections.model_dump(mode="json")
+            if item.prompt_sections is not None else None
+        ),
+        "seed": seed,
+        "experiment": context,
+    }
+    if item.width is not None:
+        update["width"], update["height"] = item.width, item.height
+    if item.style_edits is not None and parameters.style_prompt.strip():
+        update["style_prompt"] = resolve_style(
+            parameters.style_prompt, item.style_edits.model_dump(),
+        )
+    elif item.style_edits is not None and item.style_edits.add:
+        update["style_prompt"] = resolve_style("", item.style_edits.model_dump())
+    if item.negative_edits is not None:
+        update["negative_prompt"] = resolve_style(
+            parameters.negative_prompt, item.negative_edits.model_dump(),
+        )
+    return GenerationRequest.model_validate({**parameters.model_dump(mode="json"), **update})
+
+
+class StudioRandomRunCreate(BaseModel):
+    """Queued random-recipe batch for normal NovelAI drawing (distinct from training sets)."""
+
+    id: UUID
+    parameters: GenerationRequest
+    items: list[StudioRandomItem] = Field(min_length=1, max_length=MAX_STUDIO_RANDOM_ITEMS)
+    recipe_snapshots: list[DatasetRecipeSnapshot] = Field(
+        default_factory=list, max_length=MAX_RECIPE_SNAPSHOTS,
+        exclude_if=lambda value: not value,
+    )
+    name: ExperimentName = Field(default=None, max_length=400)
+    _item_seeds: list[int] | None = PrivateAttr(default=None)
+
+    @property
+    def item_seeds(self) -> list[int] | None:
+        return self._item_seeds
+
+    def with_item_seeds(self, seeds: list[int]) -> "StudioRandomRunCreate":
+        if len(seeds) != len(self.items):
+            raise ValueError("One seed per item is required")
+        copy = self.model_copy()
+        copy._item_seeds = list(seeds)
+        return copy
+
+    @model_validator(mode="after")
+    def valid_plan(self) -> Self:
+        _validate_recipe_snapshots_for_items(self.recipe_snapshots, self.items)
+        parameters = self.parameters
+        if (parameters.experiment is not None or parameters.reference is not None
+                or parameters.preparation is not None):
+            raise ValueError("Run parameters must not inherit experiment or reference identity")
+        if len({item.id for item in self.items}) != len(self.items):
+            raise ValueError("Duplicate studio random item id")
+        for item in self.items:
+            studio_random_parameters(parameters, item, seed=parameters.seed)
+        return self
+
+    def definition(self) -> tuple[str, str]:
+        definition: dict = {
+            "kind": "studio_random",
+            "parameters": self.parameters.model_dump(mode="json"),
+            "items": [item.model_dump() for item in self.items],
+        }
+        if self.recipe_snapshots:
+            definition["recipe_snapshots"] = frozen_snapshots(self.recipe_snapshots)
+        if self.item_seeds is not None:
+            definition["seeds"] = self.item_seeds
         return json.dumps(definition, sort_keys=True, separators=(",", ":")), str(len(self.items))

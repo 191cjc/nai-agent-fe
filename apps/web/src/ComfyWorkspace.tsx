@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { observer } from 'mobx-react-lite'
-import { Download, RefreshCw, Square, Trash2, Type, Upload, Wand2, X } from 'lucide-react'
+import { Download, RefreshCw, Shuffle, Square, Trash2, Type, Upload, Wand2, X } from 'lucide-react'
+import { compactDrawLabels } from './recipe-adapter'
 import {
   failureText, retentionPending, TRAINING_ACTIVE,
   type ComfyImage, type ComfyLora, type ComfyLoraArch, type ComfyLoraKind,
@@ -56,7 +57,7 @@ export const ComfyGalleryView = observer(({ store }: { store: ComfyStore }) => {
     <aside className="workflow-sidebar" aria-label="ComfyUI 作图记录">
       {store.runs.map(item => <button key={item.id} type="button" className={item.id === run?.id ? 'workflow-list-item selected' : 'workflow-list-item'} onClick={() => store.selectRun(item.id)}>
         {item.cover_image_id ? <ComfyImg store={store} className="comfy-cover" alt="" path={`/api/comfy/images/${item.cover_image_id}/thumbnail`} /> : <div className="comfy-cover comfy-img-missing">—</div>}
-        <strong>{item.source_kind === 'scene' ? '场景 · ' : ''}{item.template_name}</strong>
+        <strong>{item.has_variants ? '随机 · ' : item.source_kind === 'scene' ? '场景 · ' : ''}{item.template_name}</strong>
         <span>{RUN_STATUS[item.status]} · {item.image_count} 张 · {time(item.created_at)}</span>
       </button>)}
       {!store.runs.length && !store.loading && <p className="subtle">还没有 ComfyUI 作图记录。</p>}
@@ -74,14 +75,31 @@ const ROLE_LABEL = { final: '终图', first_pass: '第一遍' } as const
 const orderedImages = (images: ComfyImage[]) => [...images].sort((a, b) => Number(a.role !== 'first_pass') - Number(b.role !== 'first_pass') || a.index - b.index)
 
 const RunDetailView = observer(({ store, run, onView }: { store: ComfyStore; run: ComfyRunDetail; onView: (image: ComfyImage) => void }) => {
+  const [drawFilter, setDrawFilter] = useState<string | null>(null)
+  useEffect(() => { setDrawFilter(null) }, [run.id])
   const prompt = run.bindings.find(binding => binding.role === 'positive')
   const isScene = run.source_kind === 'scene'
-  const paired = (run.items ?? []).some(item => item.images.some(image => image.role === 'first_pass'))
+  const items = useMemo(() => run.items ?? [], [run.items])
+  const paired = items.some(item => item.images.some(image => image.role === 'first_pass'))
+  const drawCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of items) {
+      const unique = new Set(compactDrawLabels(item.draws ?? [], 32))
+      for (const label of unique) counts.set(label, (counts.get(label) ?? 0) + 1)
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 24)
+  }, [items])
+  const visibleItems = drawFilter
+    ? items.filter(item => compactDrawLabels(item.draws ?? [], 64).includes(drawFilter))
+    : items
   return <div className="comfy-run-detail">
     <div className="detail-head">
       <div className="detail-head-info">
         <RunLine store={store} run={run} />
-        <p className="subtle">{run.server_name} · {isScene ? '场景' : `${run.template_name} v${run.revision ?? '—'}`} · {time(run.created_at)} · 种子：{({ random: '随机', increment: '递增', fixed: '固定' })[run.seed_mode]}{run.base_seed ? `（基准 ${run.base_seed}）` : ''}</p>
+        <p className="subtle">
+          {run.has_variants && <><Shuffle size={12} aria-hidden="true" /> 随机配方变体 · </>}
+          {run.server_name} · {isScene ? '场景' : `${run.template_name} v${run.revision ?? '—'}`} · {time(run.created_at)} · 种子：{({ random: '随机', increment: '递增', fixed: '固定' })[run.seed_mode]}{run.base_seed ? `（基准 ${run.base_seed}）` : ''}
+        </p>
       </div>
       <div className="action-row">
         {isScene && <button className="primary" type="button" disabled={!run.scene} onClick={() => store.openSceneRun(run)}>在编辑器中打开</button>}
@@ -92,14 +110,27 @@ const RunDetailView = observer(({ store, run, onView }: { store: ComfyStore; run
     </div>
     {run.error_code && <p className="alert">{failureText(run.error_code)}{run.error_message ? `：${run.error_message}` : ''}</p>}
     {isScene && run.scene ? <SceneSummary store={store} scene={run.scene} /> : prompt && <p className="comfy-prompt">{String(run.values[prompt.key] ?? '')}</p>}
+    {drawCounts.length > 0 && <div className="comfy-variant-filter" role="group" aria-label="按抽中标签筛选">
+      <button type="button" className={drawFilter === null ? 'active' : ''} onClick={() => setDrawFilter(null)}>全部（{items.length}）</button>
+      {drawCounts.map(([label, count]) => (
+        <button key={label} type="button" className={drawFilter === label ? 'active' : ''}
+          onClick={() => setDrawFilter(current => current === label ? null : label)}>
+          {label} ({count})
+        </button>
+      ))}
+    </div>}
     {paired && <p className="subtle">每张的「第一遍」（未重绘）与「终图」并排显示。</p>}
-    <div className="comfy-grid">{(run.items ?? []).map(item => item.images.length ? orderedImages(item.images).map(image =>
-      <button key={image.id} type="button" className={`comfy-tile${image.role === 'first_pass' ? ' comfy-tile-first' : ''}`} onClick={() => onView(image)} title={`第 ${item.ordinal} 张 · 种子 ${item.seed ?? '—'}`}>
-        <ComfyImg store={store} path={image.thumbnail_url} alt={`第 ${item.ordinal} 张${paired ? ` ${ROLE_LABEL[image.role ?? 'final']}` : ''}`} />
-        <span>#{item.ordinal}{image.index && !paired ? `-${image.index + 1}` : ''}{paired ? ` · ${ROLE_LABEL[image.role ?? 'final']}` : ''}</span>
-      </button>)
-      : <div key={item.ordinal} className="comfy-tile comfy-tile-empty"><span>#{item.ordinal} {ITEM_STATUS[item.status]}</span>
-        {item.error_code && <small>{failureText(item.error_code)}{item.error_message ? `：${item.error_message}` : ''}</small>}</div>)}</div>
+    <div className="comfy-grid">{visibleItems.map(item => {
+      const labels = compactDrawLabels(item.draws ?? [], 4)
+      const tip = `第 ${item.ordinal} 张 · 种子 ${item.seed ?? '—'}${labels.length ? ` · ${labels.join(' / ')}` : ''}`
+      return item.images.length ? orderedImages(item.images).map(image =>
+        <button key={image.id} type="button" className={`comfy-tile${image.role === 'first_pass' ? ' comfy-tile-first' : ''}`} onClick={() => onView(image)} title={tip}>
+          <ComfyImg store={store} path={image.thumbnail_url} alt={`第 ${item.ordinal} 张${paired ? ` ${ROLE_LABEL[image.role ?? 'final']}` : ''}`} />
+          <span>#{item.ordinal}{image.index && !paired ? `-${image.index + 1}` : ''}{paired ? ` · ${ROLE_LABEL[image.role ?? 'final']}` : ''}{labels.length ? ` · ${labels[0]}` : ''}</span>
+        </button>)
+        : <div key={item.ordinal} className="comfy-tile comfy-tile-empty"><span>#{item.ordinal} {ITEM_STATUS[item.status]}</span>
+          {item.error_code && <small>{failureText(item.error_code)}{item.error_message ? `：${item.error_message}` : ''}</small>}</div>
+    })}</div>
   </div>
 })
 
@@ -144,6 +175,9 @@ const ImageViewer = observer(({ store, run, image, onClose }: { store: ComfyStor
       <span>#{image.ordinal}{image.role === 'first_pass' ? ' · 第一遍' : ''} · {image.width}×{image.height} · 种子 {item?.seed ?? '—'}</span>
       <div className="action-row">
         {url && <a className="secondary" href={url} download={`${baseName}.${extension}`}><Download size={14} aria-hidden="true" /> 下载原图</a>}
+        {run.source_kind === 'scene' && run.scene && item?.override && <button className="secondary" type="button"
+          title="将这张随机变体的提示词与画布载入场景编辑器继续修改"
+          onClick={() => { store.openSceneRun(run, item.override); onClose() }}><Shuffle size={14} aria-hidden="true" /> 载入此张到编辑器</button>}
         {run.source_kind === 'scene' && run.scene && <button className="primary" type="button" title="用这张图做底图，只重绘勾选的人物（框外保持原样）"
           onClick={() => { store.refineImage(run, image); onClose() }}><Wand2 size={14} aria-hidden="true" /> 精修</button>}
         <button className="secondary" type="button" disabled={!url} onClick={() => setLettering(true)}><Type size={14} aria-hidden="true" /> 镶字</button>
@@ -151,6 +185,13 @@ const ImageViewer = observer(({ store, run, image, onClose }: { store: ComfyStor
         <button className="icon-button" type="button" aria-label="关闭" autoFocus onClick={onClose}><X size={18} aria-hidden="true" /></button>
       </div>
     </div>
+    {(item?.draws?.length || item?.override) && <div className="comfy-viewer-meta">
+      {item?.draws && item.draws.length > 0 && <div className="quick-roll-chips">
+        {compactDrawLabels(item.draws, 12).map((label, i) => <span key={i} className="quick-roll-chip">{label}</span>)}
+      </div>}
+      {typeof item?.override?.base_prompt === 'string' && item.override.base_prompt && <p className="comfy-prompt"><strong>场景：</strong>{item.override.base_prompt}</p>}
+      {Array.isArray(item?.override?.figure_prompts) && item.override.figure_prompts.map((fp: unknown, idx: number) => typeof fp === 'string' && fp ? <p key={idx} className="comfy-prompt"><strong>人物 {idx + 1}：</strong>{fp}</p> : null)}
+    </div>}
     <div className="comfy-viewer-image" onClick={onClose}>{url ? <img src={url} alt={`第 ${image.ordinal} 张`} onClick={event => event.stopPropagation()} /> : <p className="subtle">加载中…</p>}</div>
   </div>
 })

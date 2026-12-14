@@ -204,7 +204,7 @@ def test_lora_library_arch_inference_and_legacy_sidecar(tmp_path: Path) -> None:
 def test_character_preset_shared_features_dual_lora_and_schema32_migration(tmp_path: Path) -> None:
     db = Database(tmp_path / "novelai.sqlite3")
     db.migrate()
-    assert SCHEMA_VERSION == 32
+    assert SCHEMA_VERSION == 33
     with db.connect(write=True) as conn:
         conn.execute("INSERT INTO users (id, label, created_at) VALUES ('u1', 'alice', 1)")
     store = CharacterPresetStore(db)

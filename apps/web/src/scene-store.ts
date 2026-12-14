@@ -1,8 +1,9 @@
 import { makeAutoObservable, reaction, runInAction } from 'mobx'
 import type {
   ComfyApi, ComfyCharacterPreset, ComfyCharacterPresetInput, ComfyPosePreset, ComfyPosePresetInput, ComfyRequirementResult, ComfyRunDetail,
-  ComfyBaseUpload, ComfyLora, ComfySceneAuto, ComfySceneCompileResult, ComfySceneDraft,
+  ComfyBaseUpload, ComfyLora, ComfySceneAuto, ComfySceneCompileResult, ComfySceneDraft, ComfySceneVariant,
 } from './comfy-api'
+import type { DatasetRecipeSnapshot } from './recipe'
 import {
   MAX_FIGURES, applyPosePreset, dragJointPose, isAnimaCheckpoint, splitActionTags, switchArchitecture, type JointDragMode, type SceneArchitecture, autoRegion, defaultDraft, featurePrompt, dragRegion, freeSlot, mirrorFigure, newFigure,
   normalizeDraft, refitFigure, restoreJoint, rotateFigure, scaleFigure, stripRegions, toScene, translateFigure, withBase, withComfyBase, withoutBase,
@@ -951,6 +952,45 @@ export class SceneStore {
     const run = await this.guarded(() => this.options.client.createSceneRun(body), '已加入队列，可在下方或图库查看进度。')
     if (run) {
       if (run.notes?.length) runInAction(() => { this.notice = `已加入队列。${run.notes!.join('；')}。` })
+      this.options.onRun?.(run)
+    }
+    return run
+  }
+
+  /** Replace the working draft from a random recipe roll (undoable via Ctrl+Z / undo()). */
+  applyRandomDraft(next: SceneDraft): void {
+    this.checkpoint()
+    this.replace(next)
+  }
+
+  /** Submit a multi-variant random ComfyUI scene run (each ordinal compiles its own prompts/canvas). */
+  async runVariants(
+    serverId: string,
+    variants: ComfySceneVariant[],
+    options: { name?: string; recipeSnapshots?: DatasetRecipeSnapshot[] } = {},
+  ): Promise<ComfyRunDetail | undefined> {
+    if (!serverId || this.acting || !variants.length) return undefined
+    const problems = this.problems
+    if (problems.length) { this.error = problems[0]; return undefined }
+    if (this.draft.novelai && !this.draft.base) {
+      this.error = '批量随机变体请先切换到 ComfyUI 直出模式（NovelAI 自动底图暂不支持多变体批跑）。'
+      return undefined
+    }
+    const baseScene = this.scene
+    const body = {
+      id: this.newKey(),
+      server_id: serverId,
+      name: (options.name || '').trim() || this.runName || '随机配方场景',
+      scene: { ...baseScene, count: variants.length },
+      variants,
+      ...(options.recipeSnapshots?.length ? { recipe_snapshots: options.recipeSnapshots } : {}),
+    }
+    const run = await this.guarded(
+      () => this.options.client.createSceneRun(body),
+      `已加入 ComfyUI 队列（${variants.length} 张随机变体），可在任务中心或 ComfyUI 图库查看进度。`,
+    )
+    if (run) {
+      if (run.notes?.length) runInAction(() => { this.notice = `已加入队列（${variants.length} 张）。${run.notes!.join('；')}。` })
       this.options.onRun?.(run)
     }
     return run

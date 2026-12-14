@@ -121,7 +121,7 @@ export class SavedResultsStore {
   }
 
   private notifyReviewChange(selection: SavedSelection | null, change: DatasetReviewChange): void {
-    if (selection !== this.selection || !paged(selection) || this.summary?.kind !== 'dataset') return
+    if (selection !== this.selection || !paged(selection) || (this.summary?.kind !== 'dataset' && this.summary?.kind !== 'studio_random')) return
     this.reviewListeners.forEach(listener => listener(change))
   }
 
@@ -262,7 +262,7 @@ export class SavedResultsStore {
     this.close()
     this.selection = { kind: 'experiment', id }
     this.summary = this.experiments.find(experiment => experiment.id === id) ?? null
-    this.grid = this.summary?.kind === 'dataset'
+    this.grid = this.summary?.kind === 'dataset' || this.summary?.kind === 'studio_random'
     await this.loadGroup(0, 0, true)
   }
 
@@ -591,7 +591,7 @@ export class SavedResultsStore {
   }
 
   showGrid(): void {
-    if (!paged(this.selection) || this.summary?.kind !== 'dataset' || this.purgeBusy) return
+    if (!paged(this.selection) || (this.summary?.kind !== 'dataset' && this.summary?.kind !== 'studio_random') || this.purgeBusy) return
     this.grid = true
     this.clearViewerImages()
   }
@@ -605,7 +605,7 @@ export class SavedResultsStore {
   /** One current-set mutation; late results cannot repopulate another selection/session. */
   async purgeDiscardedImages(): Promise<ImagePurgeResult> {
     const selection = this.selection
-    if (!paged(selection) || this.summary?.kind !== 'dataset' || this.purgeBusy) {
+    if (!paged(selection) || (this.summary?.kind !== 'dataset' && this.summary?.kind !== 'studio_random') || this.purgeBusy) {
       throw new ApiFailure(0, 'invalid_state', '请先打开要清理的训练集。')
     }
     this.purgeBusy = true
@@ -676,11 +676,11 @@ export class SavedResultsStore {
         job = await this.api.generation(selection.id, controller.signal)
       }
       if (epoch !== this.viewerEpoch) return
-      if (!job && summary?.kind !== 'dataset') throw new ApiFailure(404, 'not_found', '没有可查看的实验组。')
+      if (!job && summary?.kind !== 'dataset' && summary?.kind !== 'studio_random') throw new ApiFailure(404, 'not_found', '没有可查看的实验组。')
       runInAction(() => {
         this.job = job ? applyImageMirrorUpdates(job, this.mirrorUpdates.values(), mirrorRevision) : null
         this.summary = summary ? this.applyCoverMirrorUpdates(summary, mirrorRevision) : null
-        if (preferGrid) this.grid = summary?.kind === 'dataset'
+        if (preferGrid) this.grid = summary?.kind === 'dataset' || summary?.kind === 'studio_random'
         this.nextGroupOffset = nextOffset
         const indexes = this.retainedIndexes
         this.imageIndex = requestedImage === 'last' ? indexes.at(-1) ?? 0

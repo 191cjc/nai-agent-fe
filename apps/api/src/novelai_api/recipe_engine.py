@@ -65,6 +65,42 @@ Id = Annotated[str, Field(min_length=1, max_length=64, pattern=ID_PATTERN)]
 Tag = Annotated[str, Field(min_length=1, max_length=300)]
 Label = Annotated[str, Field(max_length=100)]
 Condition = dict[str, Any]
+PartitionGroup = Literal["identity", "outfit", "pose", "scene", "other"]
+
+# Default semantic group for built-in template partition ids when a recipe omits `group`.
+DEFAULT_PARTITION_GROUPS: dict[str, PartitionGroup] = {
+    "subject": "identity",
+    "fantasy": "identity",
+    "hairstyle": "identity",
+    "bangs": "identity",
+    "hair-color": "identity",
+    "skin": "identity",
+    "body-type": "identity",
+    "eye-color": "identity",
+    "forehead-mark": "identity",
+    "outfit-family": "outfit",
+    "outfit": "outfit",
+    "costume-headwear": "outfit",
+    "costume-details": "outfit",
+    "bunny-accessories": "outfit",
+    "bottom": "outfit",
+    "footwear-status": "outfit",
+    "shoes": "outfit",
+    "legwear": "outfit",
+    "accessory": "outfit",
+    "pose-group": "pose",
+    "framing": "pose",
+    "pose": "pose",
+    "direction": "pose",
+    "elevation": "pose",
+    "roll": "pose",
+    "expression": "pose",
+    "gaze": "pose",
+    "hands": "pose",
+    "scene": "scene",
+    "time": "scene",
+    "weather": "scene",
+}
 
 @lru_cache(maxsize=65536)
 def tag_key(tag: str) -> str:
@@ -201,12 +237,21 @@ class Option(_Model):
 class Partition(_Model):
     id: Id
     label: Label = ""
+    group: PartitionGroup | None = Field(default=None, exclude_if=lambda value: value is None)
+    target_section: str | None = Field(
+        default=None, max_length=32, exclude_if=lambda value: value is None,
+    )
     mode: Literal["one", "fill"] = "one"
     max_draws: int = Field(default=1, ge=1, le=10)
     quota: bool = False
     when: Condition | None = None
     needs: list[Id] = Field(default_factory=list, max_length=32)
     options: list[Option] = Field(min_length=1, max_length=200)
+
+
+def partition_group(part: Partition) -> PartitionGroup:
+    """Semantic group of a partition, falling back to built-in id defaults."""
+    return part.group or DEFAULT_PARTITION_GROUPS.get(part.id, "other")
 
 class Rule(_Model):
     id: Id
@@ -676,8 +721,8 @@ class _Item:
     removed: list[tuple[_Draw, str]] = field(default_factory=list)
     rule_hits: list[Rule] = field(default_factory=list)
     content_ops: list[tuple[str, str, str]] = field(default_factory=list)
-    style_ops: list[tuple[str, str, _Draw | None]] = field(default_factory=list)
-    negative_ops: list[tuple[str, str]] = field(default_factory=list)
+    style_ops: list[tuple[str, str, _Draw | None, str | None]] = field(default_factory=list)
+    negative_ops: list[tuple[str, str, str | None]] = field(default_factory=list)
     stale: bool = False
 
     @property
@@ -977,25 +1022,73 @@ class Sampler:
             for tag in option.effects.remove_tags:
                 item.content_ops.append(("remove", tag, part.id))
             for tag in option.effects.style_add:
-                item.style_ops.append(("add", tag, draw))
+                item.style_ops.append(("add", tag, draw, part.id))
             for template in option.style_add_templates:
-                item.style_ops.append(("template", template, draw))
+                item.style_ops.append(("template", template, draw, part.id))
             for tag in option.effects.style_remove:
-                item.style_ops.append(("remove", tag, None))
+                item.style_ops.append(("remove", tag, None, part.id))
             for tag in option.effects.negative_add:
-                item.negative_ops.append(("add", tag))
+                item.negative_ops.append(("add", tag, part.id))
             for tag in option.effects.negative_remove:
-                item.negative_ops.append(("remove", tag))
+                item.negative_ops.append(("remove", tag, part.id))
             if option.effects.structural():
                 item.withdraw(f"{part.id}.{option.id}", draw.label)
             count += 1
             if option.none or part.mode == "one":
                 break
 
-    def apply_rules(self, item: _Item) -> None:
+    @staticmethod
+    def _condition_refs(condition: Condition | None) -> tuple[set[str], set[str]]:
+        parts: set[str] = set()
+        states: set[str] = set()
+        if not condition:
+            return parts, states
+        if "all" in condition:
+            for child in condition["all"]:
+                p, s = Sampler._condition_refs(child)
+                parts |= p
+                states |= s
+        elif "any" in condition:
+            for child in condition["any"]:
+                p, s = Sampler._condition_refs(child)
+                parts |= p
+                states |= s
+        elif "not" in condition:
+            return Sampler._condition_refs(condition["not"])
+        elif "chosen" in condition:
+            parts.add(condition["chosen"].split(".", 1)[0])
+        elif "partition_drawn" in condition:
+            parts.add(condition["partition_drawn"])
+        elif "state" in condition:
+            states.add(condition["state"])
+        return parts, states
+
+    def _omitted_only_states(self, omit_partitions: set[str]) -> set[str]:
+        if not omit_partitions:
+            return set()
+        setters: dict[str, set[str]] = {}
+        for part in self.recipe.partitions:
+            for option in part.options:
+                for key in option.effects.set:
+                    setters.setdefault(key, set()).add(part.id)
+                for use in option.slots.values():
+                    if use.set_state:
+                        setters.setdefault(use.set_state, set()).add(part.id)
+        return {key for key, pids in setters.items() if pids and pids <= omit_partitions}
+
+    def apply_rules(
+        self, item: _Item, *, omit_partitions: set[str] | None = None,
+        omitted_only_states: set[str] | None = None,
+    ) -> None:
+        omit = omit_partitions or set()
+        omit_states = omitted_only_states or set()
         for rule in self.recipe.rules:
             if rule.disabled or not item.evaluate(rule.when):
                 continue
+            if omit:
+                ref_parts, ref_states = self._condition_refs(rule.when)
+                if (ref_parts or ref_states) and ref_parts <= omit and ref_states <= omit_states:
+                    continue
             item.rule_hits.append(rule)
             item.withdraw(f"rule:{rule.id}", f"规则：{rule.label or rule.id}")
             for tag in rule.effects.content_add:
@@ -1003,28 +1096,42 @@ class Sampler:
             for tag in rule.effects.remove_tags:
                 item.content_ops.append(("remove", tag, "-rule"))
             for tag in rule.effects.style_add:
-                item.style_ops.append(("add", tag, None))
+                item.style_ops.append(("add", tag, None, None))
             for tag in rule.effects.style_remove:
-                item.style_ops.append(("remove", tag, None))
+                item.style_ops.append(("remove", tag, None, None))
             for tag in rule.effects.negative_add:
-                item.negative_ops.append(("add", tag))
+                item.negative_ops.append(("add", tag, None))
             for tag in rule.effects.negative_remove:
-                item.negative_ops.append(("remove", tag))
+                item.negative_ops.append(("remove", tag, None))
 
     @staticmethod
-    def assemble_negative(item: _Item) -> StyleEdits:
-        edits = {style_tag_key(tag): (op, tag) for op, tag in item.negative_ops}
+    def assemble_negative(
+        item: _Item, *, omit_partitions: set[str] | None = None,
+    ) -> StyleEdits:
+        omit = omit_partitions or set()
+        edits = {
+            style_tag_key(tag): (op, tag)
+            for op, tag, source_part in item.negative_ops
+            if source_part not in omit
+        }
         return StyleEdits(
             add=[tag for op, tag in edits.values() if op == "add"],
             remove=[tag for op, tag in edits.values() if op == "remove"],
         )
 
-    def assemble(self, item: _Item) -> tuple[str, dict[str, list[str]], list[str]]:
+    def assemble(
+        self, item: _Item, *, omit_partitions: set[str] | None = None,
+    ) -> tuple[str, dict[str, list[str]], list[str], dict[str, list[str]]]:
+        omit = omit_partitions or set()
         groups: dict[str, list[str]] = {part_id: [] for part_id in self.recipe.output_order}
         groups["-rule"] = []
         for draw in item.active:
+            if draw.partition in omit:
+                continue
             groups[draw.partition].extend(draw.tags)
         for op, tag, group in item.content_ops:
+            if group in omit:
+                continue
             if op == "add":
                 groups[group].append(tag)
             else:
@@ -1033,19 +1140,26 @@ class Sampler:
                     tags[:] = [t for t in tags if tag_key(t) != key]
         seen: set[str] = set()
         ordered: list[str] = []
+        segments: dict[str, list[str]] = {}
         hidden = item.hidden()
         forbidden = {tag_key(binding.tag) for binding in self.recipe.style_tags
                      if binding.needs in hidden}
-        for tags in groups.values():
+        for group_id, tags in groups.items():
+            group_kept: list[str] = []
             for fragment in tags:
                 for tag in split_tags(fragment):
                     key = tag_key(tag)
                     if key and key not in seen and key not in forbidden:
                         seen.add(key)
                         ordered.append(tag)
+                        group_kept.append(tag)
+            if group_kept:
+                segments[group_id] = group_kept
         # Invisible-region requirements are final, including after explicit additions.
         edits: dict[str, tuple[str, str]] = {}
-        for op, tag, source in item.style_ops:
+        for op, tag, source, source_part in item.style_ops:
+            if source_part in omit:
+                continue
             if op == "template":
                 if source is None or source.withdrawn_by is not None:
                     continue
@@ -1077,12 +1191,18 @@ class Sampler:
             "add": [tag for op, tag in edits.values() if op == "add"],
             "remove": [tag for op, tag in edits.values() if op == "remove"],
         }).model_dump()
-        return normalize_prompt(", ".join(ordered)), style, region_removed
+        return normalize_prompt(", ".join(ordered)), style, region_removed, segments
 
-def _record(item: _Item, recipe: DatasetRecipe, region_removed: list[str]) -> list[dict]:
+def _record(
+    item: _Item, recipe: DatasetRecipe, region_removed: list[str],
+    *, omit_partitions: set[str] | None = None,
+) -> list[dict]:
+    omit = omit_partitions or set()
     labels = {part.id: part.label or part.id for part in recipe.partitions}
     records: list[dict] = []
     for draw in item.active:
+        if draw.partition in omit:
+            continue
         record = {"partition": draw.partition, "option": draw.option.id, "label": draw.label}
         if draw.values:
             record["values"] = dict(draw.values)
@@ -1090,9 +1210,13 @@ def _record(item: _Item, recipe: DatasetRecipe, region_removed: list[str]) -> li
     reasons = {"invisible": "不可见", "condition": "条件不满足", "conflict": "冲突",
                "removed": "被移除"}
     for part_id, reason in item.skips.items():
+        if part_id in omit:
+            continue
         records.append({"partition": part_id, "option": "-skip", "reason": reason,
                         "label": f"{labels[part_id]}：跳过（{reasons[reason]}）"})
     for draw, by in item.removed:
+        if draw.partition in omit:
+            continue
         records.append({"partition": draw.partition, "option": "-removed",
                         "reason": f"by:{draw.withdrawn_by}",
                         "label": f"{draw.label}（被 {by} 移除）"})
@@ -1102,7 +1226,7 @@ def _record(item: _Item, recipe: DatasetRecipe, region_removed: list[str]) -> li
     for tag in region_removed:
         records.append({"partition": "-style", "option": "region-removed",
                         "label": f"画风：去掉 {tag}"})
-    if any(draw.option.child for draw in item.active):
+    if any(draw.option.child for draw in item.active if draw.partition not in omit):
         records.append({"partition": "-meta", "option": "child", "label": "儿童"})
     for record in records:
         record["label"] = record["label"][:100]
@@ -1116,6 +1240,9 @@ class SampleItem(BaseModel):
     style_edits: dict[str, list[str]]
     negative_edits: StyleEdits | None = Field(
         default=None, exclude_if=lambda value: value is None or not (value.add or value.remove),
+    )
+    segments: dict[str, list[str]] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
     )
 
 class OptionStat(BaseModel):
@@ -1152,12 +1279,21 @@ class SampleResult(BaseModel):
 class SampleStyleError(ValueError):
     """The aggregate prompt edits cannot become a queued dataset item."""
 
-def sample(recipe: DatasetRecipe, n: int, seed: int) -> SampleResult:
+def sample(
+    recipe: DatasetRecipe, n: int, seed: int, *,
+    include_segments: bool = False,
+    omit_groups: set[PartitionGroup] | None = None,
+) -> SampleResult:
     """Draw ``n`` items. The same recipe, n and seed always give the same result."""
     if not 1 <= n <= MAX_ITEMS:
         raise ValueError(f"n must be between 1 and {MAX_ITEMS}")
     rng = random.Random(seed)
     sampler = Sampler(recipe)
+    omit_partitions = (
+        {part.id for part in recipe.partitions if partition_group(part) in omit_groups}
+        if omit_groups else set()
+    )
+    omitted_only_states = sampler._omitted_only_states(omit_partitions)
     sampled = [_Item(recipe, sampler.descendants) for _ in range(n)]
     quota: dict[str, dict[int, str]] = {}
     targets: dict[str, dict[str, float]] = {}
@@ -1189,7 +1325,9 @@ def sample(recipe: DatasetRecipe, n: int, seed: int) -> SampleResult:
         for index, item in enumerate(sampled):
             sampler.draw_partition(rng, item, part, planned.get(index))
     for item in sampled:
-        sampler.apply_rules(item)
+        sampler.apply_rules(
+            item, omit_partitions=omit_partitions, omitted_only_states=omitted_only_states,
+        )
     counts: dict[str, dict[str, int]] = {part.id: {} for part in recipe.partitions}
     skips: dict[str, dict[str, int]] = {part.id: {} for part in recipe.partitions}
     values: dict[str, dict[str, dict[str, int]]] = {part.id: {} for part in recipe.partitions}
@@ -1203,7 +1341,9 @@ def sample(recipe: DatasetRecipe, n: int, seed: int) -> SampleResult:
     overflow = stale = 0
     for index, item in enumerate(sampled):
         try:
-            prompt, style, region_removed = sampler.assemble(item)
+            prompt, style, region_removed, segments = sampler.assemble(
+                item, omit_partitions=omit_partitions,
+            )
         except ValidationError as exception:
             first = exception.errors()[0]
             where = ".".join(str(part) for part in first["loc"])
@@ -1211,7 +1351,7 @@ def sample(recipe: DatasetRecipe, n: int, seed: int) -> SampleResult:
                 f"items.{index}.style_edits.{where}: {first['msg']}",
             ) from exception
         try:
-            negative = sampler.assemble_negative(item)
+            negative = sampler.assemble_negative(item, omit_partitions=omit_partitions)
         except ValidationError as exception:
             first = exception.errors()[0]
             where = ".".join(str(part) for part in first["loc"])
@@ -1247,11 +1387,15 @@ def sample(recipe: DatasetRecipe, n: int, seed: int) -> SampleResult:
             continue
         shape = None
         for draw in item.active:
+            if draw.partition in omit_partitions:
+                continue
             shape = draw.option.size or shape
         items.append(SampleItem(
             id=f"r{seed}-{index + 1:04d}", prompt=prompt, shape=shape,
-            draws=_record(item, recipe, region_removed), style_edits=style,
+            draws=_record(item, recipe, region_removed, omit_partitions=omit_partitions),
+            style_edits=style,
             negative_edits=negative if negative.add or negative.remove else None,
+            segments=segments if include_segments else None,
         ))
     partitions = []
     for part in recipe.partitions:

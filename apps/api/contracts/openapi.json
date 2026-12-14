@@ -1878,6 +1878,13 @@
       },
       "ComfyItemView": {
         "properties": {
+          "draws": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetDraw"
+            },
+            "title": "Draws",
+            "type": "array"
+          },
           "error_code": {
             "anyOf": [
               {
@@ -1921,6 +1928,28 @@
           "ordinal": {
             "title": "Ordinal",
             "type": "integer"
+          },
+          "override": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Override"
+          },
+          "recipe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecipeRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "seed": {
             "anyOf": [
@@ -3021,6 +3050,11 @@
             ],
             "title": "Finished At"
           },
+          "has_variants": {
+            "default": false,
+            "title": "Has Variants",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -3064,6 +3098,13 @@
               }
             ],
             "title": "Queue Position"
+          },
+          "recipe_snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetRecipeSnapshot"
+            },
+            "title": "Recipe Snapshots",
+            "type": "array"
           },
           "remote_queue_position": {
             "anyOf": [
@@ -3317,6 +3358,11 @@
               }
             ],
             "title": "Finished At"
+          },
+          "has_variants": {
+            "default": false,
+            "title": "Has Variants",
+            "type": "boolean"
           },
           "id": {
             "title": "Id",
@@ -4535,6 +4581,14 @@
             ],
             "title": "Name"
           },
+          "recipe_snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetRecipeSnapshot"
+            },
+            "maxItems": 16,
+            "title": "Recipe Snapshots",
+            "type": "array"
+          },
           "scene": {
             "$ref": "#/components/schemas/ComfyScene"
           },
@@ -4542,6 +4596,22 @@
             "format": "uuid",
             "title": "Server Id",
             "type": "string"
+          },
+          "variants": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ComfySceneVariant"
+                },
+                "maxItems": 500,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variants"
           }
         },
         "required": [
@@ -4753,6 +4823,93 @@
           }
         },
         "title": "ComfySceneStyle",
+        "type": "object"
+      },
+      "ComfySceneVariant": {
+        "additionalProperties": false,
+        "description": "Per-ordinal prompt/canvas override for a random-recipe ComfyUI scene run.",
+        "properties": {
+          "base_prompt": {
+            "anyOf": [
+              {
+                "maxLength": 20000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Prompt"
+          },
+          "canvas": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComfySceneCanvas"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "draws": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetDraw"
+            },
+            "maxItems": 1024,
+            "title": "Draws",
+            "type": "array"
+          },
+          "figure_prompts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Figure Prompts"
+          },
+          "negative": {
+            "anyOf": [
+              {
+                "maxLength": 20000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Negative"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality"
+          },
+          "recipe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecipeRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "ComfySceneVariant",
         "type": "object"
       },
       "ComfyServerCreate": {
@@ -6767,7 +6924,10 @@
           "kind": {
             "anyOf": [
               {
-                "const": "dataset",
+                "enum": [
+                  "dataset",
+                  "studio_random"
+                ],
                 "type": "string"
               },
               {
@@ -6794,6 +6954,16 @@
               }
             ],
             "title": "Rerun Of"
+          },
+          "studio_item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudioRandomItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "total": {
             "maxLength": 1000,
@@ -7018,7 +7188,8 @@
             "default": "style",
             "enum": [
               "style",
-              "dataset"
+              "dataset",
+              "studio_random"
             ],
             "title": "Kind",
             "type": "string"
@@ -7794,6 +7965,24 @@
       "Partition": {
         "additionalProperties": false,
         "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "identity",
+                  "outfit",
+                  "pose",
+                  "scene",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
+          },
           "id": {
             "maxLength": 64,
             "minLength": 1,
@@ -7847,6 +8036,18 @@
             "default": false,
             "title": "Quota",
             "type": "boolean"
+          },
+          "target_section": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Section"
           },
           "when": {
             "anyOf": [
@@ -9451,7 +9652,8 @@
             "enum": [
               "style",
               "dataset",
-              "rerun"
+              "rerun",
+              "studio_random"
             ],
             "title": "Kind",
             "type": "string"
@@ -9571,6 +9773,13 @@
             "title": "Status",
             "type": "string"
           },
+          "studio_items": {
+            "items": {
+              "$ref": "#/components/schemas/StudioRandomItem"
+            },
+            "title": "Studio Items",
+            "type": "array"
+          },
           "styles": {
             "anyOf": [
               {
@@ -9648,6 +9857,23 @@
             "title": "Prompt",
             "type": "string"
           },
+          "segments": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segments"
+          },
           "shape": {
             "anyOf": [
               {
@@ -9687,11 +9913,31 @@
       "SampleRequest": {
         "additionalProperties": false,
         "properties": {
+          "include_segments": {
+            "default": false,
+            "title": "Include Segments",
+            "type": "boolean"
+          },
           "n": {
             "maximum": 4000.0,
             "minimum": 1.0,
             "title": "N",
             "type": "integer"
+          },
+          "omit_groups": {
+            "items": {
+              "enum": [
+                "identity",
+                "outfit",
+                "pose",
+                "scene",
+                "other"
+              ],
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Omit Groups",
+            "type": "array"
           },
           "recipe": {
             "$ref": "#/components/schemas/DatasetRecipe"
@@ -10192,6 +10438,162 @@
           "created_at"
         ],
         "title": "StoredRecipe",
+        "type": "object"
+      },
+      "StudioRandomItem": {
+        "description": "One sampled prompt variant for a NovelAI normal-drawing random batch.",
+        "properties": {
+          "characters": {
+            "items": {
+              "$ref": "#/components/schemas/CharacterPrompt"
+            },
+            "maxItems": 6,
+            "title": "Characters",
+            "type": "array"
+          },
+          "draws": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetDraw"
+            },
+            "maxItems": 1024,
+            "title": "Draws",
+            "type": "array"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "maximum": 2048.0,
+                "minimum": 64.0,
+                "multipleOf": 64.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Id",
+            "type": "string"
+          },
+          "negative_edits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StyleEdits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prompt": {
+            "default": "",
+            "maxLength": 3000,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "prompt_sections": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptSections"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecipeRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "style_edits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StyleEdits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "width": {
+            "anyOf": [
+              {
+                "maximum": 2048.0,
+                "minimum": 64.0,
+                "multipleOf": 64.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "StudioRandomItem",
+        "type": "object"
+      },
+      "StudioRandomRunCreate": {
+        "description": "Queued random-recipe batch for normal NovelAI drawing (distinct from training sets).",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StudioRandomItem"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "parameters": {
+            "$ref": "#/components/schemas/GenerationRequest"
+          },
+          "recipe_snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetRecipeSnapshot"
+            },
+            "maxItems": 16,
+            "title": "Recipe Snapshots",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "parameters",
+          "items"
+        ],
+        "title": "StudioRandomRunCreate",
         "type": "object"
       },
       "StyleEdits": {
@@ -23430,6 +23832,72 @@
         "summary": "Basic Recipe Template"
       }
     },
+    "/api/dataset-recipes/templates/character-drawing": {
+      "get": {
+        "operationId": "character_drawing_recipe_template_api_dataset_recipes_templates_character_drawing_get",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetRecipe"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Character Drawing Recipe Template"
+      }
+    },
     "/api/dataset-recipes/{recipe_id}": {
       "delete": {
         "operationId": "delete_dataset_recipe_api_dataset_recipes__recipe_id__delete",
@@ -27014,6 +27482,102 @@
         "summary": "Create Rerun Batch"
       }
     },
+    "/api/studio-random-runs": {
+      "post": {
+        "operationId": "create_studio_random_run_api_studio_random_runs_post",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudioRandomRunCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Create Studio Random Run"
+      }
+    },
     "/api/style-experiment-runs": {
       "post": {
         "operationId": "create_style_run_api_style_experiment_runs_post",
@@ -27682,6 +28246,27 @@
               "minimum": 0,
               "title": "Offset",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "style",
+                    "dataset",
+                    "studio_random"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
             }
           },
           {

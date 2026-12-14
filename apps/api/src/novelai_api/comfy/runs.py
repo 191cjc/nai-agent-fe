@@ -22,13 +22,22 @@ from typing import Any, Literal
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..dataset_recipe_snapshots import (
+    MAX_RECIPE_SNAPSHOTS,
+    DatasetRecipeSnapshot,
+    frozen_snapshots,
+)
 from ..db import Database
+from ..generations import DatasetDraw, RecipeRef
+from ..recipe_engine import MAX_DRAW_RECORDS
 from . import scripts
 from .colab import RECHECK_INTERVAL, ColabService, is_colab_target
 from .images import FORMATS, ComfyImageStore, InvalidImage, StorageUnavailable, inspect_image
 from .profiles import CUSTOM_IMAGE_DIR
 from .scene import (
+    CharacterPreset,
     ComfyScene,
+    ComfySceneCanvas,
     SceneError,
     compile_scene,
     render_pose,
@@ -78,12 +87,63 @@ class ComfyRunCreate(BaseModel):
     seed_mode: Literal["random", "increment", "fixed"] = "random"
 
 
+class ComfySceneVariant(BaseModel):
+    """Per-ordinal prompt/canvas override for a random-recipe ComfyUI scene run."""
+
+    model_config = ConfigDict(extra="forbid")
+    base_prompt: str | None = Field(None, max_length=20_000)
+    negative: str | None = Field(None, max_length=20_000)
+    quality: str | None = Field(None, max_length=2000)
+    figure_prompts: list[str] | None = Field(None, max_length=8)
+    canvas: ComfySceneCanvas | None = None
+    draws: list[DatasetDraw] = Field(default_factory=list, max_length=MAX_DRAW_RECORDS)
+    recipe: RecipeRef | None = None
+
+    def override_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {}
+        if self.base_prompt is not None:
+            data["base_prompt"] = self.base_prompt
+        if self.negative is not None:
+            data["negative"] = self.negative
+        if self.quality is not None:
+            data["quality"] = self.quality
+        if self.figure_prompts is not None:
+            data["figure_prompts"] = self.figure_prompts
+        if self.canvas is not None:
+            data["canvas"] = self.canvas.model_dump(mode="json")
+        return data
+
+
+def apply_scene_variant(scene: ComfyScene, override: dict[str, Any]) -> ComfyScene:
+    """Merge one ordinal's override onto the frozen base scene."""
+    data = scene.model_dump(mode="json")
+    for key in ("base_prompt", "negative", "quality"):
+        if key in override and override[key] is not None:
+            data[key] = override[key]
+    if "canvas" in override and override["canvas"] is not None:
+        data["canvas"] = override["canvas"]
+    if "figure_prompts" in override and override["figure_prompts"] is not None:
+        prompts = override["figure_prompts"]
+        if len(prompts) != len(data["figures"]):
+            raise SceneError(
+                "comfy_variant_figures_mismatch",
+                "Variant figure_prompts count must match scene figures",
+            )
+        for figure, prompt in zip(data["figures"], prompts, strict=True):
+            figure["prompt"] = prompt
+    return ComfyScene.model_validate(data)
+
+
 class ComfySceneRunCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: uuid.UUID
     server_id: uuid.UUID
     name: str | None = Field(None, max_length=80)
     scene: ComfyScene
+    variants: list[ComfySceneVariant] | None = Field(None, min_length=1, max_length=MAX_COUNT)
+    recipe_snapshots: list[DatasetRecipeSnapshot] = Field(
+        default_factory=list, max_length=MAX_RECIPE_SNAPSHOTS,
+    )
 
 
 class ComfySceneCompileRequest(BaseModel):
@@ -135,6 +195,9 @@ class ComfyItemView(BaseModel):
     images: list[ComfyImageView]
     started_at: int | None
     finished_at: int | None
+    override: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
+    draws: list[DatasetDraw] = Field(default_factory=list, exclude_if=lambda value: not value)
+    recipe: RecipeRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ComfyRunView(BaseModel):
@@ -161,6 +224,7 @@ class ComfyRunView(BaseModel):
     error_code: str | None
     error_message: str | None
     cover_image_id: str | None
+    has_variants: bool = False
     created_at: int
     updated_at: int
     finished_at: int | None
@@ -170,6 +234,9 @@ class ComfyRunDetail(ComfyRunView):
     items: list[ComfyItemView]
     scene: dict[str, Any] | None = None  # frozen scene spec of scene runs
     notes: list[str] = Field(default_factory=list)  # compile notes of scene runs
+    recipe_snapshots: list[DatasetRecipeSnapshot] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
 
 
 class ComfyRunPage(BaseModel):
@@ -263,12 +330,28 @@ class RunStore:
         """Compile and freeze a scene run. Returns (run_id, pose PNG if newly created)."""
         server = self._servers.get(user_id, str(payload.server_id))
         scene = payload.scene
+        variants = payload.variants
+        if payload.recipe_snapshots and not variants:
+            raise ComfyFailure(422, "comfy_variant_invalid",
+                               "Recipe snapshots require scene variants")
+        frozen_snaps: list[dict[str, Any]] = []
+        if payload.recipe_snapshots:
+            try:
+                frozen_snaps = frozen_snapshots(payload.recipe_snapshots)
+            except ValueError as exception:
+                raise ComfyFailure(422, "comfy_variant_invalid", str(exception)) from None
+        effective_count = len(variants) if variants else scene.count
         scene_json = scene.model_dump_json()
         name = (payload.name or "").strip() or "场景"
-        definition = json.dumps({
+        def_body: dict[str, Any] = {
             "kind": "scene", "server_id": server.id, "name": name,
             "scene": json.loads(scene_json),
-        }, sort_keys=True, ensure_ascii=False)
+        }
+        if variants is not None:
+            def_body["variants"] = [v.model_dump(mode="json") for v in variants]
+        if frozen_snaps:
+            def_body["recipe_snapshots"] = frozen_snaps
+        definition = json.dumps(def_body, sort_keys=True, ensure_ascii=False)
         run_id = str(payload.id)
         with self._database.connect() as connection:
             existing = connection.execute(
@@ -285,8 +368,25 @@ class RunStore:
             else secrets.randbelow(2**50)
         try:
             compiled = compile_scene(scene, presets, base_seed, base_sha256)
-        except SceneError as exception:
-            raise ComfyFailure(422, exception.code, exception.message) from None
+            if variants is not None:
+                for idx, variant in enumerate(variants):
+                    if variant.canvas is not None and (
+                        scene.base is not None or compiled.pose_png is not None
+                    ):
+                        raise SceneError(
+                            "comfy_variant_canvas_locked",
+                            "带底图或骨架的场景不能按条切换画布尺寸",
+                        )
+                    variant_scene = apply_scene_variant(scene, variant.override_dict())
+                    variant_compiled = compile_scene(
+                        variant_scene, presets, base_seed, base_sha256,
+                    )
+                    if idx == 0:
+                        compiled = variant_compiled
+        except (SceneError, ValueError) as exception:
+            code = exception.code if isinstance(exception, SceneError) else "comfy_variant_invalid"
+            msg = exception.message if isinstance(exception, SceneError) else str(exception)
+            raise ComfyFailure(422, code, msg) from None
         binding = ComfyBinding(key="seed", label="种子", role="seed", kind="int",
                                node_id=compiled.seed_node, input="seed")
         meta = {
@@ -314,16 +414,36 @@ class RunStore:
                 "INSERT INTO comfy_runs (id, user_id, server_id, server_name, template_id, "
                 "template_name, revision, workflow_json, bindings_json, values_json, "
                 "definition_json, count, seed_mode, base_seed, status, created_at, updated_at, "
-                "source_kind, scene_json, compiled_json, pose_png_sha256) "
+                "source_kind, scene_json, compiled_json, pose_png_sha256, recipe_snapshots_json) "
                 "VALUES (?, ?, ?, ?, '', ?, 0, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, 'scene', "
-                "?, ?, ?)",
+                "?, ?, ?, ?)",
                 (run_id, user_id, server.id, server.name, name,
                  json.dumps(compiled.graph, ensure_ascii=False),
                  json.dumps([binding.model_dump()], ensure_ascii=False),
-                 json.dumps({"seed": base_seed}), definition, scene.count, scene.seeds.mode,
+                 json.dumps({"seed": base_seed}), definition, effective_count, scene.seeds.mode,
                  str(base_seed), now, now, scene_json, json.dumps(meta, ensure_ascii=False),
-                 compiled.pose_sha256),
+                 compiled.pose_sha256,
+                 json.dumps(frozen_snaps, ensure_ascii=False) if frozen_snaps else None),
             )
+            if variants is not None:
+                connection.executemany(
+                    "INSERT INTO comfy_run_item_plans "
+                    "(run_id, ordinal, override_json, draws_json, recipe_json) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    [
+                        (
+                            run_id,
+                            ordinal,
+                            json.dumps(variant.override_dict(), ensure_ascii=False),
+                            json.dumps(
+                                [draw.model_dump(mode="json") for draw in variant.draws],
+                                ensure_ascii=False,
+                            ) if variant.draws else None,
+                            variant.recipe.model_dump_json() if variant.recipe else None,
+                        )
+                        for ordinal, variant in enumerate(variants, start=1)
+                    ],
+                )
         return run_id, compiled.pose_png, compiled.masks
 
     def discard_new_run(self, run_id: str) -> None:
@@ -372,6 +492,9 @@ class RunStore:
             remote_queue_position=live.get("remote_queue_position"),
             server_error=live.get("server_error"), error_code=row["error_code"],
             error_message=row["error_message"], cover_image_id=cover["id"] if cover else None,
+            has_variants=connection.execute(
+                "SELECT 1 FROM comfy_run_item_plans WHERE run_id = ? LIMIT 1", (row["id"],),
+            ).fetchone() is not None,
             created_at=row["created_at"], updated_at=row["updated_at"],
             finished_at=row["finished_at"],
         )
@@ -391,17 +514,44 @@ class RunStore:
                 "SELECT * FROM comfy_images WHERE run_id = ? ORDER BY ordinal, image_index",
                 (run_id,),
             ).fetchall()
+            plans = connection.execute(
+                "SELECT ordinal, override_json, draws_json, recipe_json "
+                "FROM comfy_run_item_plans WHERE run_id = ?",
+                (run_id,),
+            ).fetchall()
         by_ordinal: dict[int, list[ComfyImageView]] = {}
         for image in images:
             by_ordinal.setdefault(image["ordinal"], []).append(_image_view(image))
+        plan_by_ordinal = {plan["ordinal"]: plan for plan in plans}
         scene = json.loads(row["scene_json"]) if row["scene_json"] else None
         notes = json.loads(row["compiled_json"] or "{}").get("warnings", []) if scene else []
-        return ComfyRunDetail(**view.model_dump(), scene=scene, notes=notes, items=[ComfyItemView(
-            ordinal=item["ordinal"], status=item["status"], seed=item["seed"],
-            error_code=item["error_code"], error_message=item["error_message"],
-            images=by_ordinal.get(item["ordinal"], []), started_at=item["started_at"],
-            finished_at=item["finished_at"],
-        ) for item in items])
+        snapshots = (
+            [DatasetRecipeSnapshot.model_validate(s)
+             for s in json.loads(row["recipe_snapshots_json"])]
+            if row["recipe_snapshots_json"] else []
+        )
+        detail_items: list[ComfyItemView] = []
+        for item in items:
+            plan = plan_by_ordinal.get(item["ordinal"])
+            detail_items.append(ComfyItemView(
+                ordinal=item["ordinal"], status=item["status"], seed=item["seed"],
+                error_code=item["error_code"], error_message=item["error_message"],
+                images=by_ordinal.get(item["ordinal"], []), started_at=item["started_at"],
+                finished_at=item["finished_at"],
+                override=json.loads(plan["override_json"]) if plan else None,
+                draws=(
+                    [DatasetDraw.model_validate(d) for d in json.loads(plan["draws_json"])]
+                    if plan and plan["draws_json"] else []
+                ),
+                recipe=(
+                    RecipeRef.model_validate(json.loads(plan["recipe_json"]))
+                    if plan and plan["recipe_json"] else None
+                ),
+            ))
+        return ComfyRunDetail(
+            **view.model_dump(), scene=scene, notes=notes,
+            recipe_snapshots=snapshots, items=detail_items,
+        )
 
     def page(self, user_id: str, limit: int, offset: int, live) -> ComfyRunPage:
         with self._database.connect() as connection:
@@ -495,6 +645,14 @@ class RunStore:
                 "SELECT * FROM comfy_run_items WHERE run_id = ? AND status IN (?, ?) "
                 "ORDER BY ordinal LIMIT 1", (run_id, *INFLIGHT),
             ).fetchone()
+
+    def item_plan(self, run_id: str, ordinal: int) -> dict[str, Any] | None:
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT override_json FROM comfy_run_item_plans "
+                "WHERE run_id = ? AND ordinal = ?", (run_id, ordinal),
+            ).fetchone()
+        return json.loads(row["override_json"]) if row else None
 
     def claim(self, run, seed_key: str | None):
         """Insert the next item with its prompt id before any remote call."""
@@ -1014,13 +1172,39 @@ class RunService:
                     await asyncio.to_thread(self.store.finish_run, run["id"], "completed")
                 self._live.pop(run["id"], None)
                 continue
-            item_values = dict(values)
-            if seed_key is not None and item["seed"] is not None:
-                item_values[seed_key] = int(item["seed"])
-            rendered = render(workflow, bindings, item_values)
-            if run["source_kind"] == "scene" and item["seed"] is not None:
-                # One seed binding only covers the first sampler; repaint passes follow it.
-                reseed_repaint(rendered, int(item["seed"]))
+            item_override = (
+                await asyncio.to_thread(self.store.item_plan, run["id"], item["ordinal"])
+                if run["source_kind"] == "scene" else None
+            )
+            if item_override is not None:
+                base_scene = ComfyScene.model_validate_json(run["scene_json"])
+                meta = json.loads(run["compiled_json"] or "{}")
+                frozen_presets = {
+                    key: CharacterPreset(**val)
+                    for key, val in (meta.get("presets") or {}).items()
+                }
+                base_name = meta.get("base_image")
+                base_sha = (
+                    base_name[:-4]
+                    if isinstance(base_name, str) and base_name.endswith(".png")
+                    else None
+                )
+                item_seed_int = (
+                    int(item["seed"]) if item["seed"] is not None
+                    else int(run["base_seed"] or 0)
+                )
+                variant_scene = apply_scene_variant(base_scene, item_override)
+                rendered = compile_scene(
+                    variant_scene, frozen_presets, item_seed_int, base_sha,
+                ).graph
+            else:
+                item_values = dict(values)
+                if seed_key is not None and item["seed"] is not None:
+                    item_values[seed_key] = int(item["seed"])
+                rendered = render(workflow, bindings, item_values)
+                if run["source_kind"] == "scene" and item["seed"] is not None:
+                    # One seed binding only covers the first sampler; repaint passes follow it.
+                    reseed_repaint(rendered, int(item["seed"]))
             await self._process(session, run, item, rendered, fresh)
 
     async def _process(self, session, run, item, rendered: dict[str, Any], fresh: bool) -> None:

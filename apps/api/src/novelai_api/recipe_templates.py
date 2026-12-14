@@ -4,9 +4,10 @@ This is repository-owned vocabulary, not content copied from a private dataset. 
 choices, quotas and cleanup rules remain editable in the ordinary recipe editor.
 """
 
+import copy
 from typing import Any
 
-from .recipe_engine import DatasetRecipe
+from .recipe_engine import DEFAULT_PARTITION_GROUPS, DatasetRecipe
 
 
 def _o(id: str, label: str, tags: str, weight: float = 1, **extra: Any) -> dict:
@@ -875,3 +876,94 @@ BASIC_TEMPLATE: dict[str, Any] = {
 
 def basic_template() -> DatasetRecipe:
     return DatasetRecipe.model_validate(BASIC_TEMPLATE)
+
+
+_IDENTITY_PARTITIONS = frozenset(
+    pid for pid, grp in DEFAULT_PARTITION_GROUPS.items() if grp == "identity"
+)
+_IDENTITY_STATES = frozenset({"age", "gender", "fantasy", "eye-view"})
+
+
+def _prune_identity_condition(cond: dict[str, Any] | None) -> dict[str, Any] | None:
+    if cond is None:
+        return None
+    if "all" in cond:
+        children = [c for c in (_prune_identity_condition(x) for x in cond["all"]) if c is not None]
+        if not children:
+            return None
+        return children[0] if len(children) == 1 else {"all": children}
+    if "any" in cond:
+        children = [c for c in (_prune_identity_condition(x) for x in cond["any"]) if c is not None]
+        if not children:
+            return None
+        return children[0] if len(children) == 1 else {"any": children}
+    if "not" in cond:
+        inner = _prune_identity_condition(cond["not"])
+        return None if inner is None else {"not": inner}
+    if "state" in cond and cond["state"] in _IDENTITY_STATES:
+        return None
+    if "chosen" in cond and cond["chosen"].split(".", 1)[0] in _IDENTITY_PARTITIONS:
+        return None
+    if "partition_drawn" in cond and cond["partition_drawn"] in _IDENTITY_PARTITIONS:
+        return None
+    return cond
+
+
+def character_drawing_template() -> DatasetRecipe:
+    """Random drawing template for a fixed character (ComfyUI LoRA / fixed OC).
+
+    Omits innate identity partitions (hair, eyes, skin, body type, fantasy traits) while
+    keeping framing, pose, direction, expression, outfit, footwear, accessories and scene.
+    """
+    data = copy.deepcopy(BASIC_TEMPLATE)
+    data["states"] = {k: v for k, v in data["states"].items() if k not in _IDENTITY_STATES}
+    data["draw_order"] = [p for p in data["draw_order"] if p not in _IDENTITY_PARTITIONS]
+    data["prompt_order"] = [p for p in data["prompt_order"] if p not in _IDENTITY_PARTITIONS]
+
+    partitions: list[dict[str, Any]] = []
+    for part in data["partitions"]:
+        if part["id"] in _IDENTITY_PARTITIONS:
+            continue
+        part["group"] = DEFAULT_PARTITION_GROUPS.get(part["id"], "other")
+        part["when"] = _prune_identity_condition(part.get("when"))
+        for opt in part["options"]:
+            opt["when"] = _prune_identity_condition(opt.get("when"))
+            mods = []
+            for mod in opt.get("weight_mods", []):
+                cleaned = _prune_identity_condition(mod.get("when"))
+                if cleaned is not None:
+                    mod["when"] = cleaned
+                    mods.append(mod)
+            opt["weight_mods"] = mods
+            eff = opt.get("effects") or {}
+            if "remove_partitions" in eff:
+                eff["remove_partitions"] = [
+                    p for p in eff["remove_partitions"] if p not in _IDENTITY_PARTITIONS
+                ]
+            if "remove_options" in eff:
+                eff["remove_options"] = [
+                    r for r in eff["remove_options"]
+                    if r.split(".", 1)[0] not in _IDENTITY_PARTITIONS
+                ]
+            if "allow_options" in eff:
+                eff["allow_options"] = {
+                    k: v for k, v in eff["allow_options"].items()
+                    if k not in _IDENTITY_PARTITIONS
+                }
+        partitions.append(part)
+    data["partitions"] = partitions
+
+    rules: list[dict[str, Any]] = []
+    for rule in data["rules"]:
+        cleaned = _prune_identity_condition(rule.get("when"))
+        if cleaned is None:
+            continue
+        rule["when"] = cleaned
+        eff = rule.get("effects") or {}
+        if "remove_partitions" in eff:
+            eff["remove_partitions"] = [
+                p for p in eff["remove_partitions"] if p not in _IDENTITY_PARTITIONS
+            ]
+        rules.append(rule)
+    data["rules"] = rules
+    return DatasetRecipe.model_validate(data)

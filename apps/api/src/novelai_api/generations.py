@@ -323,16 +323,56 @@ class DatasetItem(BaseModel):
         return value
 
 
+class StudioRandomItem(BaseModel):
+    """One sampled prompt variant for a NovelAI normal-drawing random batch."""
+
+    id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    prompt: str = Field(default="", max_length=3000)
+    characters: list[CharacterPrompt] = Field(
+        default_factory=list, max_length=6, exclude_if=lambda value: not value,
+    )
+    prompt_sections: PromptSections | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    width: int | None = Field(
+        default=None, ge=64, le=2048, multiple_of=64, exclude_if=lambda value: value is None,
+    )
+    height: int | None = Field(
+        default=None, ge=64, le=2048, multiple_of=64, exclude_if=lambda value: value is None,
+    )
+    draws: list[DatasetDraw] = Field(
+        default_factory=list, max_length=MAX_DRAW_RECORDS, exclude_if=lambda value: not value,
+    )
+    style_edits: StyleEdits | None = Field(default=None, exclude_if=lambda value: value is None)
+    negative_edits: StyleEdits | None = Field(
+        default=None, exclude_if=lambda value: value is None or not (value.add or value.remove),
+    )
+    recipe: RecipeRef | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def valid_studio_item(self) -> Self:
+        if (self.width is None) != (self.height is None):
+            raise ValueError("Studio item width and height go together")
+        if not self.prompt.strip() and not any(c.prompt.strip() for c in self.characters):
+            raise ValueError("Studio random item requires a prompt or character prompt")
+        return self
+
+
 class ExperimentContext(BaseModel):
     id: UUID
     ordinal: PositiveDecimal
     total: PositiveDecimal
     # Absent kind is a style weight group; stored style rows never carry these fields.
-    kind: Literal["dataset"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    kind: Literal["dataset", "studio_random"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     item: DatasetItem | None = Field(default=None, exclude_if=lambda value: value is None)
+    studio_item: StudioRandomItem | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     weights: list[ExperimentWeight] = Field(default_factory=list, max_length=1500)
-    # Dataset only: an owner-requested re-generation of this ordinal with a new random
-    # seed. Names the job it replaces; the run's own group for the ordinal stays intact.
+    # Dataset/studio-random only: an owner-requested re-generation of this ordinal with a
+    # new random seed. Names the job it replaces; the run's own group stays intact.
     rerun_of: str | None = Field(
         default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         exclude_if=lambda value: value is None,
@@ -342,12 +382,20 @@ class ExperimentContext(BaseModel):
     def valid_context(self) -> Self:
         if (len(self.ordinal), self.ordinal) > (len(self.total), self.total):
             raise ValueError("Experiment ordinal exceeds total")
-        if self.rerun_of is not None and self.kind != "dataset":
+        if self.rerun_of is not None and self.kind not in ("dataset", "studio_random"):
             raise ValueError("Only dataset groups can be re-run")
-        if self.kind is None and (self.item is not None or not self.weights):
+        if self.kind is None and (
+            self.item is not None or self.studio_item is not None or not self.weights
+        ):
             raise ValueError("Style experiment groups require weights only")
-        if self.kind == "dataset" and (self.item is None or self.weights):
+        if self.kind == "dataset" and (
+            self.item is None or self.studio_item is not None or self.weights
+        ):
             raise ValueError("Dataset groups require one item and no weights")
+        if self.kind == "studio_random" and (
+            self.studio_item is None or self.item is not None or self.weights
+        ):
+            raise ValueError("Studio random groups require one studio item and no weights")
         if len({weight.tag_index for weight in self.weights}) != len(self.weights):
             raise ValueError("Duplicate experiment tag index")
         if sum(len(weight.label) for weight in self.weights) > 3000:
@@ -612,7 +660,7 @@ class ExperimentRename(BaseModel):
 
 class ExperimentSummary(BaseModel):
     id: str
-    kind: Literal["style", "dataset"] = "style"
+    kind: Literal["style", "dataset", "studio_random"] = "style"
     total: str
     group_count: int
     # Includes re-runs: freezes one finite metadata pass while a live run grows.
@@ -755,7 +803,7 @@ class JobStore:
                 (user_id, str(context.id), context.ordinal, context.total),
             ).fetchone()
             # Dataset groups exist only as claims of a durable server-owned run.
-            dataset = context.kind == "dataset" and not run_claim
+            dataset = context.kind in ("dataset", "studio_random") and not run_claim
             if conflict or dataset or (server_run and not run_claim):
                 raise ExperimentConflict("Conflicting experiment group")
         connection.execute(
@@ -1205,10 +1253,23 @@ class JobStore:
             next_offset=offset + limit if len(rows) > limit else None,
         )
 
-    def experiments(self, user_id: str, *, limit: int, offset: int) -> ExperimentPage:
+    def experiments(
+        self, user_id: str, *, limit: int, offset: int,
+        kind: Literal["style", "dataset", "studio_random"] | None = None,
+    ) -> ExperimentPage:
+        if kind == "studio_random":
+            where = " WHERE experiment_kind = 'studio_random'"
+        elif kind == "dataset":
+            where = " WHERE experiment_kind = 'dataset'"
+        elif kind == "style":
+            where = " WHERE experiment_kind IS NULL"
+        else:
+            # Default Saved Results view keeps training sets & style experiments separate
+            # from ordinary studio random batches.
+            where = " WHERE experiment_kind IS NULL OR experiment_kind != 'studio_random'"
         with self.database.connect() as connection:
             rows = connection.execute(
-                EXPERIMENT_ROWS + EXPERIMENT_SUMMARY +
+                EXPERIMENT_ROWS + EXPERIMENT_SUMMARY + where +
                 " GROUP BY experiment_id, total ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
                 (user_id, limit + 1, offset),
             ).fetchall()

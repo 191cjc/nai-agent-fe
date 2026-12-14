@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { observer } from 'mobx-react-lite'
 import { useIsMobile } from './mobile'
 import {
@@ -19,6 +19,10 @@ import { SceneCanvas, figureColor } from './SceneCanvas'
 import { ScenePromptField } from './ScenePromptField'
 import { StylePresetBar } from './StylePresetBar'
 import type { ComfySceneAuto, ComfyStyleSettings, NovelAiStyleSettings } from './comfy-api'
+import { isAnimaCheckpoint } from './scene-geometry'
+import { RecipeQuickRoll } from './RecipeQuickRoll'
+import { LazyRecipeEditor } from './dataset-lazy'
+import { applySampleToComfyDraft, buildComfySceneVariant, defaultComfyWeightPolicy } from './recipe-adapter'
 
 /** Number input that only commits valid in-range values (optionally only on blur/Enter). */
 function NumberField({ label, value, min, max, step = 1, integer = false, allowEmpty = false, placeholder, commitOnBlur = false, disabled, onChange }: {
@@ -58,6 +62,8 @@ export const SceneTab = observer(({ store, onOpenGpu }: { store: ComfyStore; onO
   const scene = store.scene
   const [drawer, setDrawer] = useState(false)
   const [rightTab, setRightTab] = useState<RightTab>('base')
+  const [recipeModal, setRecipeModal] = useState<{ open: boolean; initialId?: string }>({ open: false })
+  const [recipeRefresh, setRecipeRefresh] = useState(0)
   const mobile = useIsMobile()
   const [step, setStep] = useState<SceneStep>('people')
   useEffect(() => {
@@ -96,6 +102,28 @@ export const SceneTab = observer(({ store, onOpenGpu }: { store: ComfyStore; onO
       {scene.notice && <p className="comfy-notice" role="status">{scene.notice}</p>}
       <DraftConflict scene={scene} />
       <CanvasToolbar scene={scene} drawer={drawer} setDrawer={setDrawer} />
+      <RecipeQuickRoll
+        api={store.client.workspaceApi}
+        target="comfy"
+        defaultKeepIdentity={scene.draft.figures.some(f => Boolean(f.character_preset || f.prompt.trim()))}
+        canvasLocked={Boolean(scene.draft.base) || (!isAnimaCheckpoint(scene.draft.sampler.checkpoint) && scene.draft.figures.length > 0)}
+        canUndo={scene.canUndo}
+        disabled={scene.acting}
+        refreshToken={recipeRefresh}
+        onRollResult={(item, recipe, opts) => {
+          const next = applySampleToComfyDraft(item, recipe, scene.draft, {
+            keepIdentity: opts.keepIdentity,
+            weightPolicy: defaultComfyWeightPolicy(scene.draft.sampler.checkpoint),
+            includeStyleAdd: true,
+            applyNegativeEdits: true,
+            autoShape: opts.autoShape,
+            targetFigureIndex: Math.max(0, scene.selectedIndex),
+          })
+          scene.applyRandomDraft(next)
+        }}
+        onUndo={() => scene.undo()}
+        onOpenEditor={selectedId => setRecipeModal({ open: true, initialId: selectedId })}
+      />
       {hasCanvas && <SceneCanvas scene={scene} />}
       {!mobile && !hasCanvas && <ScenePrompts store={store} />}
     </div>
@@ -122,6 +150,30 @@ export const SceneTab = observer(({ store, onOpenGpu }: { store: ComfyStore; onO
         <CharacterPresetManager scene={scene} loras={store.loras} onClose={() => setDrawer(false)} />
       </div>
     </div>}
+    {recipeModal.open && <Suspense fallback={null}>
+      <LazyRecipeEditor
+        api={store.client.workspaceApi}
+        open={recipeModal.open}
+        initialRecipeId={recipeModal.initialId}
+        onClose={() => setRecipeModal(prev => ({ ...prev, open: false }))}
+        onRecipesChanged={() => setRecipeRefresh(v => v + 1)}
+        consumer={{
+          kind: 'comfy-scene',
+          draft: scene.draft,
+          serverReady: Boolean(store.serverId),
+          busy: scene.acting || store.acting,
+          onApplySingle: (item, recipe, opts) => {
+            scene.applyRandomDraft(applySampleToComfyDraft(item, recipe, scene.draft, opts))
+          },
+          onSubmitBatch: async (items, recipe, opts, meta) => {
+            if (!store.serverId) return false
+            const variants = items.map(item => buildComfySceneVariant(item, recipe, scene.draft, opts, meta.recipeRef))
+            const run = await scene.runVariants(store.serverId, variants, { name: meta.name, recipeSnapshots: [meta.snapshot] })
+            return Boolean(run)
+          },
+        }}
+      />
+    </Suspense>}
     {mobile && <div className="scene-runbar">
       <button className="secondary" type="button" onClick={() => setStep('run')}>{scene.draft.count} 张 · {scene.draft.seeds.mode === 'random' ? '随机种子' : '指定种子'}</button>
       <button className="primary" type="button" disabled={scene.acting || store.acting || !store.serverId}

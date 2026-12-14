@@ -8,7 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .db import Database
-from .recipe_engine import MAX_ITEMS, DatasetRecipe
+from .recipe_engine import MAX_ITEMS, DatasetRecipe, PartitionGroup
 
 MAX_RECIPES = 100
 
@@ -42,6 +42,8 @@ class SampleRequest(BaseModel):
     recipe: DatasetRecipe
     n: int = Field(ge=1, le=MAX_ITEMS)
     seed: int = Field(ge=0, le=4294967295)
+    include_segments: bool = False
+    omit_groups: list[PartitionGroup] = Field(default_factory=list, max_length=5)
 
 class RecipeConflict(Exception):
     def __init__(self, code: str):

@@ -14,9 +14,11 @@ from pydantic import BaseModel, Field, PrivateAttr, model_validator
 from .dataset_plan import (
     CharacterPlan,
     DatasetRunCreate,
+    StudioRandomRunCreate,
     dataset_parameters,
     item_seed,
     random_item_seeds,
+    studio_random_parameters,
 )
 from .db import Database
 from .generations import (
@@ -30,6 +32,7 @@ from .generations import (
     JobStore,
     ReferenceImageUse,
     ResultStorageUnavailable,
+    StudioRandomItem,
 )
 from .reruns import RerunBatchCreate, RerunBatchItem, RerunRefused, rerun_parameters
 from .style_plan import ExperimentRange, create_style_plan
@@ -72,7 +75,7 @@ _ROW = f"SELECT rowid AS seq, *, {_INFLIGHT_COUNT} FROM style_experiment_runs "
 _INFLIGHT_ORDER = "ORDER BY length(ordinal), ordinal"
 
 
-def run_lane(request: "RunCreate | DatasetRunCreate") -> Lane:
+def run_lane(request: "RunCreate | DatasetRunCreate | StudioRandomRunCreate") -> Lane:
     """GPT and Gemini image character runs use their relays; everything else uses NovelAI."""
     character = getattr(request, "character", None)
     if character is not None and character.mode in ("gpt", "gemini"):
@@ -87,7 +90,7 @@ class RunState(BaseModel):
     _recipe_snapshots: list[dict] = PrivateAttr(default_factory=list)
     id: str
     # "rerun": a durable batch of paid re-runs of one training set's finished groups.
-    kind: Literal["style", "dataset", "rerun"] = "style"
+    kind: Literal["style", "dataset", "rerun", "studio_random"] = "style"
     lane: Lane = "novelai"
     # Unfinished runs only: 0 is the run its lane is executing, N waits behind N others.
     queue_position: int | None = None
@@ -114,6 +117,9 @@ class RunState(BaseModel):
     parameters: GenerationRequest
     ranges: list[ExperimentRange]
     items: list[DatasetItem] = Field(default_factory=list)
+    studio_items: list[StudioRandomItem] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
     # Dataset runs: one random seed per item (absent on older runs, which derive seeds from
     # the base seed). Never exposed to the browser.
     item_seeds: list[int] | None = Field(default=None, exclude=True)
@@ -160,14 +166,35 @@ CONTINUATION_SUFFIX = "（续）"
 def continuation_request(
     run: RunState, new_id: UUID, *, name: str | None, gpt_model: str | None = None,
     gemini_model: str | None = None,
-) -> tuple[DatasetRunCreate, list[ReferenceImageUse] | None]:
-    """A new dataset run for the stopped run's never-claimed items, rendered exactly as the
-    original would have: same seed per item, same style rotation and reference rotation."""
-    if run.kind != "dataset":
+) -> tuple[DatasetRunCreate | StudioRandomRunCreate, list[ReferenceImageUse] | None]:
+    """A new dataset or studio-random run for the stopped run's never-claimed items."""
+    if run.kind not in ("dataset", "studio_random"):
         raise ContinuationRefused("continuation_unsupported")
     if run.status in ("running", "stopping"):
         raise ContinuationRefused("experiment_run_active")
     offset = int(run.next_ordinal) - 1
+    if run.kind == "studio_random":
+        if offset >= len(run.studio_items):
+            raise ContinuationRefused("nothing_to_continue")
+        label = (name or "").strip()
+        if label:
+            label = label[:80 - len(CONTINUATION_SUFFIX)].rstrip() + CONTINUATION_SUFFIX
+        remaining_snapshots = {
+            item.recipe.snapshot_id for item in run.studio_items[offset:]
+            if item.recipe is not None
+        }
+        parameters = run.parameters.model_copy(update={"seed": run_item_seed(run, offset + 1)})
+        studio_req = StudioRandomRunCreate.model_validate({
+            "id": str(new_id),
+            "parameters": parameters.model_dump(mode="json"),
+            "items": [item.model_dump(mode="json") for item in run.studio_items[offset:]],
+            "recipe_snapshots": [snapshot for snapshot in run._recipe_snapshots
+                                 if snapshot["id"] in remaining_snapshots],
+            **({"name": label} if label else {}),
+        })
+        if run.item_seeds is not None:
+            studio_req = studio_req.with_item_seeds(run.item_seeds[offset:])
+        return studio_req, None
     if offset >= len(run.items):
         raise ContinuationRefused("nothing_to_continue")
     styles = None
@@ -252,11 +279,14 @@ class RunStore:
         definition = json.loads(row["definition_json"])
         kind = definition.get("kind", "style")
         version = definition.get("plan_version", 1)
-        if kind not in ("style", "dataset", "rerun") or version not in (1, 2):
+        if kind not in ("style", "dataset", "rerun", "studio_random") or version not in (1, 2):
             raise ValueError("Unsupported stored style plan version")
         rerun = kind == "rerun"
+        studio_random = kind == "studio_random"
         state = RunState(
-            kind=kind, items=[] if rerun else definition.get("items", []),
+            kind=kind,
+            items=[] if (rerun or studio_random) else definition.get("items", []),
+            studio_items=definition.get("items", []) if studio_random else [],
             item_seeds=definition.get("seeds"),
             styles=definition.get("styles"), character=definition.get("character"),
             rerun_experiment_id=definition.get("experiment_id") if rerun else None,
@@ -274,7 +304,8 @@ class RunStore:
         return state
 
     def create(
-        self, user_id: str, request: RunCreate | DatasetRunCreate | RerunBatchCreate,
+        self, user_id: str,
+        request: RunCreate | DatasetRunCreate | StudioRandomRunCreate | RerunBatchCreate,
         *, references: list[ReferenceImageUse] | None = None,
         rerun_base: "tuple[GenerationRequest, Lane] | None" = None,
     ) -> RunState:
@@ -285,7 +316,7 @@ class RunStore:
 
     def create_in_transaction(
         self, connection: sqlite3.Connection, user_id: str,
-        request: RunCreate | DatasetRunCreate | RerunBatchCreate,
+        request: RunCreate | DatasetRunCreate | StudioRandomRunCreate | RerunBatchCreate,
         *, references: list[ReferenceImageUse] | None = None,
         rerun_base: "tuple[GenerationRequest, Lane] | None" = None,
     ) -> RunState:
@@ -301,6 +332,8 @@ class RunStore:
             ):
                 # Style training sets: every item gets its own random seed. Character sets
                 # keep the base+N rule (their seeds stay owner-reproducible).
+                request = request.with_item_seeds(random_item_seeds(len(request.items)))
+            elif isinstance(request, StudioRandomRunCreate) and request.item_seeds is None:
                 request = request.with_item_seeds(random_item_seeds(len(request.items)))
             definition, total = (
                 request.definition(references) if isinstance(request, DatasetRunCreate)
@@ -740,6 +773,16 @@ def group_parameters(run: RunState) -> GenerationRequest:
                 id=run.id, ordinal=run.next_ordinal, total=run.total, kind="dataset", item=item,
             ),
             ordinal=ordinal, styles=run.styles, character=run.character,
+        )
+    if run.kind == "studio_random":
+        ordinal = int(run.next_ordinal)
+        item = run.studio_items[ordinal - 1]
+        return studio_random_parameters(
+            run.parameters, item, seed=run_item_seed(run, ordinal),
+            context=ExperimentContext(
+                id=run.id, ordinal=run.next_ordinal, total=run.total,
+                kind="studio_random", studio_item=item,
+            ),
         )
     plan = create_style_plan(run.parameters, run.ranges, plan_version=run._plan_version)
     source, weights = plan.combination(int(run.next_ordinal) - 1)

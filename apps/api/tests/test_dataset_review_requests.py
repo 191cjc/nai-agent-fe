@@ -412,9 +412,9 @@ def test_schema27_upgrade_preserves_rows_and_readiness_probes_new_tables(
     upgraded.migrate()
     upgraded.migrate()
     assert upgraded.check_ready()
-    assert SCHEMA_VERSION == 32
+    assert SCHEMA_VERSION == 33
     with upgraded.connect() as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 32
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 33
         assert [tuple(row) for row in connection.execute(
             "SELECT rowid, * FROM generation_jobs")] == before
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
@@ -674,7 +674,7 @@ def test_schema28_upgrade_backfills_applied_tags_and_keeps_rows(tmp_path: Path) 
     upgraded.migrate()
     assert upgraded.check_ready()
     with sqlite3.connect(upgraded.path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 32
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 33
         rows = connection.execute(
             "SELECT * FROM dataset_review_items ORDER BY item_no").fetchall()
         assert [row[:-1] for row in rows] == before
@@ -694,7 +694,9 @@ def test_schema28_upgrade_backfills_applied_tags_and_keeps_rows(tmp_path: Path) 
         0: {"add": ["hat", "white hair"], "remove": []}}
 
     # Readiness fails when the filter table or a new probed column is missing.
-    for statement in ("DROP TABLE review_tag_filters",
+    for statement in ("DROP TABLE comfy_run_item_plans",
+                      "ALTER TABLE comfy_runs DROP COLUMN recipe_snapshots_json",
+                      "DROP TABLE review_tag_filters",
                       "ALTER TABLE dataset_review_items DROP COLUMN applied_tags_json",
                       "ALTER TABLE dataset_review_requests DROP COLUMN tag_filter_json"):
         probe = Database(tmp_path / f"probe29-{len(statement)}.sqlite3")

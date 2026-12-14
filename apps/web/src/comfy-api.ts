@@ -1,5 +1,6 @@
 import { ApiFailure, errorText, type WorkspaceApi } from './api'
 import { checkedColabStatus, type ColabGpu } from './comfy-colab.ts'
+import type { DatasetDraw, DatasetRecipeSnapshot, RecipeReference } from './recipe'
 import type { Joint, Region, Scene } from './scene-geometry'
 
 export interface ComfyKey { id: string; name: string; algorithm: string; fingerprint: string; created_at: number }
@@ -102,9 +103,22 @@ export type RunStatus = 'running' | 'stopping' | 'completed' | 'stopped' | 'fail
 export type ItemStatus = 'submitting' | 'running' | 'succeeded' | 'failed' | 'outcome_unknown' | 'stopped'
 export type ComfyImageRole = 'final' | 'first_pass'
 export interface ComfyImage { id: string; ordinal: number; index: number; width: number; height: number; content_type: string; url: string; thumbnail_url: string; role?: ComfyImageRole }
+export interface ComfySceneVariant {
+  base_prompt?: string
+  negative?: string
+  quality?: string
+  figure_prompts?: string[]
+  canvas?: { w: number; h: number; line_width?: number | null }
+  draws?: DatasetDraw[]
+  recipe?: RecipeReference
+}
+
 export interface ComfyItem {
   ordinal: number; status: ItemStatus; seed: string | null; error_code: string | null; error_message: string | null
   images: ComfyImage[]; started_at: number | null; finished_at: number | null
+  override?: Record<string, unknown> | null
+  draws?: DatasetDraw[]
+  recipe?: RecipeReference | null
 }
 export interface ComfyRun {
   id: string; source_kind?: 'template' | 'scene'; server_id: string | null; server_name: string
@@ -114,9 +128,15 @@ export interface ComfyRun {
   status: RunStatus; queue_position: number | null; succeeded_count: number; failed_count: number; image_count: number
   phase: string | null; remote_queue_position: number | null; server_error: string | null
   error_code: string | null; error_message: string | null; cover_image_id: string | null
+  has_variants?: boolean
   created_at: number; updated_at: number; finished_at: number | null
 }
-export interface ComfyRunDetail extends ComfyRun { items: ComfyItem[]; scene?: Record<string, unknown> | null; notes?: string[] }
+export interface ComfyRunDetail extends ComfyRun {
+  items: ComfyItem[]
+  scene?: Record<string, unknown> | null
+  notes?: string[]
+  recipe_snapshots?: DatasetRecipeSnapshot[]
+}
 
 export interface ComfyCharacterPresetInput {
   name: string; lora_name: string | null; anima_lora_name?: string | null
@@ -166,6 +186,8 @@ export interface StylePreset extends StylePresetInput { id: string; created_at: 
 
 export class ComfyApi {
   constructor(private readonly api: WorkspaceApi) {}
+
+  get workspaceApi(): WorkspaceApi { return this.api }
 
   search(query: string, signal?: AbortSignal) { return this.api.search(query, signal) }
 
@@ -321,7 +343,10 @@ export class ComfyApi {
   deleteBaseUpload(id: string) { return this.api.comfy<void>(`/api/comfy/base-uploads/${id}`, { method: 'DELETE' }) }
   compileScene(scene: Scene) { return this.api.comfy<ComfySceneCompileResult>('/api/comfy/scenes/compile', json({ scene })) }
   poseImage(scene: Scene) { return this.api.comfyPoseImage(scene) }
-  createSceneRun(body: { id: string; server_id: string; name: string | null; scene: Scene }) {
+  createSceneRun(body: {
+    id: string; server_id: string; name: string | null; scene: Scene
+    variants?: ComfySceneVariant[]; recipe_snapshots?: DatasetRecipeSnapshot[]
+  }) {
     return this.api.comfy<ComfyRunDetail>('/api/comfy/scene-runs', json(body))
   }
   createSceneAuto(body: { id: string; server_id: string; name: string | null; scene: Scene }) {

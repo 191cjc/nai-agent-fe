@@ -1,5 +1,5 @@
 import type { GenerationRequest } from './api'
-import { appendPromptText, compilePromptComments } from './prompt-weights'
+import { appendPromptText, compilePromptComments } from './prompt-weights.ts'
 
 export const SHARED_SECTION_KEYS = ['scene', 'other'] as const
 export const CHARACTER_SECTION_KEYS = ['character', 'upper_clothing', 'lower_clothing', 'action', 'tags', 'special', 'other'] as const

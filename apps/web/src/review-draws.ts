@@ -25,14 +25,14 @@ export interface DrawGroupMatch { group: DrawGroup; keys: readonly string[] | nu
 
 export const drawIdentity = (scope: string, group: string, key: string) => JSON.stringify([scope, group, key])
 const groupIdentity = (scope: string, group: string, diagnostic: boolean) => JSON.stringify([scope, group, diagnostic])
-export const drawScope = (job: GenerationView) => job.parameters.experiment?.item?.recipe?.snapshot_id ?? LEGACY_SCOPE
+export const drawScope = (job: GenerationView) => (job.parameters.experiment?.item ?? job.parameters.experiment?.studio_item)?.recipe?.snapshot_id ?? LEGACY_SCOPE
 
 /** One option/value/outcome key per job, even when fill draws repeat a value. */
 export function drawChips(job: GenerationView): DrawChip[] {
   const chips = new Map<string, DrawChip>()
   const scope = drawScope(job)
   const add = (chip: DrawChip) => chips.set(drawIdentity(scope, chip.group, chip.key), chip)
-  for (const draw of job.parameters.experiment?.item?.draws ?? []) {
+  for (const draw of (job.parameters.experiment?.item ?? job.parameters.experiment?.studio_item)?.draws ?? []) {
     const groupLabel = GROUP_LABELS[draw.partition] ?? draw.label.split('：')[0]
     const optionText = draw.label.includes('：') ? draw.label.slice(draw.label.indexOf('：') + 1) : draw.label
     const key = draw.option === '-skip' || draw.option === '-removed' ? `${draw.option}:${draw.reason ?? ''}` : draw.option

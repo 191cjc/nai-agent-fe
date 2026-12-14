@@ -57,9 +57,59 @@ export interface RecipeOption {
   disabled?: boolean
   size?: 'portrait' | 'square' | 'landscape' | null
 }
+export type PartitionGroup = 'identity' | 'outfit' | 'pose' | 'scene' | 'other'
+
+export const PARTITION_GROUP_LABELS: Record<PartitionGroup, string> = {
+  identity: '人物外貌',
+  outfit: '服装配饰',
+  pose: '动作表情与镜头',
+  scene: '环境背景',
+  other: '其他',
+}
+
+export const DEFAULT_PARTITION_GROUPS: Record<string, PartitionGroup> = {
+  subject: 'identity',
+  fantasy: 'identity',
+  hairstyle: 'identity',
+  bangs: 'identity',
+  'hair-color': 'identity',
+  skin: 'identity',
+  'body-type': 'identity',
+  'eye-color': 'identity',
+  'forehead-mark': 'identity',
+  'outfit-family': 'outfit',
+  outfit: 'outfit',
+  'costume-headwear': 'outfit',
+  'costume-details': 'outfit',
+  'bunny-accessories': 'outfit',
+  bottom: 'outfit',
+  'footwear-status': 'outfit',
+  shoes: 'outfit',
+  legwear: 'outfit',
+  accessory: 'outfit',
+  'pose-group': 'pose',
+  framing: 'pose',
+  pose: 'pose',
+  direction: 'pose',
+  elevation: 'pose',
+  roll: 'pose',
+  expression: 'pose',
+  gaze: 'pose',
+  hands: 'pose',
+  scene: 'scene',
+  time: 'scene',
+  weather: 'scene',
+}
+
+export function partitionGroup(part: Pick<Partition, 'id' | 'group'>): PartitionGroup {
+  return part.group ?? DEFAULT_PARTITION_GROUPS[part.id] ?? 'other'
+}
+
 export interface Partition {
   id: string
   label?: string
+  group?: PartitionGroup | null
+  target_section?: string | null
   mode?: 'one' | 'fill'
   max_draws?: number
   quota?: boolean
@@ -116,6 +166,7 @@ export interface SampleItem {
   draws: DatasetDraw[]
   style_edits: StyleEdits
   negative_edits?: StyleEdits
+  segments?: Record<string, string[]>
 }
 export interface OptionStat { option: string; label: string; target: number; count: number }
 export interface PartitionStat {

@@ -1,7 +1,7 @@
 import { xhrUpload } from './upload-xhr'
 import { isRecipeSnapshotList } from './recipe-snapshots'
 import { isSnapshot, isSnapshotPage, validRequestSections, type PromptSections, type PromptSnapshot, type PromptSnapshotCreate, type PromptSnapshotPage } from './prompt-sections'
-import type { DatasetDraw, DatasetRecipeSnapshot, RecipeReference, Recipe, RecipeSummary, SampleResult, StoredRecipe, StyleEdits } from './recipe'
+import type { DatasetDraw, DatasetRecipeSnapshot, PartitionGroup, RecipeReference, Recipe, RecipeSummary, SampleResult, StoredRecipe, StyleEdits } from './recipe'
 import { workflowDraftPayload, type WorkflowAdvice, type WorkflowDetail, type WorkflowDraft, type WorkflowLaunch, type WorkflowOperation, type WorkflowPage, type WorkflowPreparation, type WorkflowPreparationResult, type WorkflowRevision, type WorkflowRevisionImport, type WorkflowRevisionTransform, type WorkflowSave, type WorkflowSummary, type WorkflowView, type SimilarWorkflow } from './character-workflow-types'
 export type { PromptSections, PromptSnapshot, PromptSnapshotCreate, PromptSnapshotEntry, PromptSnapshotSummary, PromptSnapshotPage } from './prompt-sections'
 
@@ -139,15 +139,29 @@ export interface CharacterRunPlan {
   avoid_traits?: string | null
 }
 
+export interface StudioRandomItem {
+  id: string
+  prompt: string
+  characters?: CharacterPrompt[]
+  prompt_sections?: PromptSections | null
+  width?: number
+  height?: number
+  draws?: readonly DatasetDraw[]
+  style_edits?: StyleEdits
+  negative_edits?: StyleEdits
+  recipe?: RecipeReference
+}
+
 export interface ExperimentContext {
   id: string
   ordinal: string
   total: string
-  /** Absent for style weight groups; dataset groups carry one item and no weights. */
-  kind?: 'dataset'
+  /** Absent for style weight groups; dataset/studio_random groups carry one item and no weights. */
+  kind?: 'dataset' | 'studio_random'
   item?: DatasetItem
+  studio_item?: StudioRandomItem
   weights: ExperimentWeight[]
-  /** Dataset only: an owner re-run of this ordinal (new random seed); names the replaced job. */
+  /** Dataset/studio-random: an owner re-run of this ordinal (new random seed); names the replaced job. */
   rerun_of?: string
 }
 
@@ -299,7 +313,7 @@ export interface ImagePurgeResult {
   failed_images: number
 }
 
-export type ExperimentKind = 'style' | 'dataset'
+export type ExperimentKind = 'style' | 'dataset' | 'studio_random'
 
 export interface ExperimentSummary {
   id: string
@@ -388,6 +402,7 @@ export interface ExperimentRunDefinition {
   parameters: GenerationRequest
   ranges: ExperimentRunRange[]
   items?: DatasetItem[]
+  studio_items?: StudioRandomItem[]
   styles?: string[] | null
   /** Request shape on create; the server answers with the frozen CharacterRunPlan. */
   character?: CharacterRunRequest | CharacterRunPlan | null
@@ -489,8 +504,8 @@ function checkedRun(value: ExperimentRunState): ExperimentRunState {
     && Array.isArray(parameters.character_prompts) && parameters.character_prompts.every(character => character && typeof character.prompt === 'string'
       && (character.x === undefined || Number.isFinite(character.x)) && (character.y === undefined || Number.isFinite(character.y)))
     && validRequestSections(parameters)
-    && (value.kind === undefined || value.kind === 'style' || value.kind === 'dataset' || value.kind === 'rerun')
-    && Array.isArray(value.ranges) && (value.kind === 'dataset' || value.kind === 'rerun' ? value.ranges.length === 0 : value.ranges.length > 0)
+    && (value.kind === undefined || value.kind === 'style' || value.kind === 'dataset' || value.kind === 'rerun' || value.kind === 'studio_random')
+    && Array.isArray(value.ranges) && (value.kind === 'dataset' || value.kind === 'rerun' || value.kind === 'studio_random' ? value.ranges.length === 0 : value.ranges.length > 0)
     && value.ranges.every(range => range && Number.isInteger(range.tag_index)
       && typeof range.min === 'string' && typeof range.max === 'string' && typeof range.step === 'string')
     && (value.kind !== 'rerun' || (typeof value.rerun_experiment_id === 'string' && Array.isArray(value.rerun_items)
@@ -498,6 +513,8 @@ function checkedRun(value: ExperimentRunState): ExperimentRunState {
     && (value.kind !== 'dataset' || (Array.isArray(value.items) && value.items.length > 0
       && value.items.every(item => item && typeof item.id === 'string' && typeof item.prompt === 'string'
         && (item.characters === undefined || (Array.isArray(item.characters) && item.characters.every(character => character && typeof character.prompt === 'string'))))))
+    && (value.kind !== 'studio_random' || (Array.isArray(value.studio_items) && value.studio_items.length > 0
+      && value.studio_items.every(item => item && typeof item.id === 'string' && typeof item.prompt === 'string')))
   if (!valid) throw new ApiFailure(0, 'invalid_response', '实验响应无效，请重新连接核对。')
   return value
 }
@@ -774,8 +791,9 @@ export class WorkspaceApi {
     return page
   }
 
-  experiments(offset = 0, limit = 20, signal?: AbortSignal): Promise<ExperimentPage> {
-    return this.request(`/api/style-experiments?offset=${offset}&limit=${limit}`, { signal })
+  experiments(offset = 0, limit = 20, signal?: AbortSignal, kind?: ExperimentKind): Promise<ExperimentPage> {
+    const query = kind ? `&kind=${encodeURIComponent(kind)}` : ''
+    return this.request(`/api/style-experiments?offset=${offset}&limit=${limit}${query}`, { signal })
   }
 
   async experiment(id: string, offset = 0, limit = 1, signal?: AbortSignal): Promise<ExperimentDetailPage> {
@@ -869,6 +887,19 @@ export class WorkspaceApi {
     }
     const run = checkedRun(await this.request<ExperimentRunState>('/api/dataset-runs', { method: 'POST', body: JSON.stringify(body), signal }))
     if (run.id !== definition.id || run.kind !== 'dataset') throw new ApiFailure(0, 'invalid_response', '实验编号不匹配，请重新连接核对。')
+    return run
+  }
+
+  async createStudioRandomRun(definition: ExperimentRunDefinition, signal?: AbortSignal): Promise<ExperimentRunState> {
+    const body = {
+      id: definition.id,
+      parameters: definition.parameters,
+      items: definition.studio_items,
+      ...(definition.recipe_snapshots?.length ? { recipe_snapshots: definition.recipe_snapshots } : {}),
+      ...(definition.name ? { name: definition.name } : {}),
+    }
+    const run = checkedRun(await this.request<ExperimentRunState>('/api/studio-random-runs', { method: 'POST', body: JSON.stringify(body), signal }))
+    if (run.id !== definition.id || run.kind !== 'studio_random') throw new ApiFailure(0, 'invalid_response', '实验编号不匹配，请重新连接核对。')
     return run
   }
 
@@ -1028,8 +1059,28 @@ export class WorkspaceApi {
     return this.request('/api/dataset-recipes/templates/basic', { signal })
   }
 
-  sampleRecipe(recipe: Recipe, n: number, seed: number, signal?: AbortSignal): Promise<SampleResult> {
-    return this.request('/api/dataset-recipes/sample', { method: 'POST', body: JSON.stringify({ recipe, n, seed }), signal })
+  characterDrawingRecipeTemplate(signal?: AbortSignal): Promise<Recipe> {
+    return this.request('/api/dataset-recipes/templates/character-drawing', { signal })
+  }
+
+  sampleRecipe(
+    recipe: Recipe,
+    n: number,
+    seed: number,
+    signalOrOptions?: AbortSignal | { include_segments?: boolean; omit_groups?: PartitionGroup[]; signal?: AbortSignal },
+  ): Promise<SampleResult> {
+    const isSignal = signalOrOptions instanceof AbortSignal
+    const signal = isSignal ? signalOrOptions : signalOrOptions?.signal
+    const opts = isSignal ? undefined : signalOrOptions
+    return this.request('/api/dataset-recipes/sample', {
+      method: 'POST',
+      body: JSON.stringify({
+        recipe, n, seed,
+        ...(opts?.include_segments ? { include_segments: true } : {}),
+        ...(opts?.omit_groups?.length ? { omit_groups: opts.omit_groups } : {}),
+      }),
+      signal,
+    })
   }
 
   search(query: string, signal?: AbortSignal): Promise<SearchResults> {

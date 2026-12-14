@@ -7,8 +7,14 @@ import {
   clone, deleteOption, deletePartition, describeCondition, describeEffects, emptyRecipe, findReferences, glossOption, glossTag,
   attributeIssues, bulkStyleTags, expandStylePattern, missingGlosses, moveOrCopy, newId, normalizeRecipeAttributes, normalizeStyleTags, optionAttributeTargets, optionLabel, optionRef, optionSlotIds, previewStyle, resolveOptionPreview, splitStyleTags, splitTags, stylePatternIssues, styleTagKey, targetOptions, validateStylePattern,
   type BulkTarget, type Condition, type Effects, type ListEffect, type Partition, type Recipe, type RecipeOption, type RecipeSummary,
-  type Rule, type SampleItem, type SampleResult, type DatasetRecipeSnapshot, type RecipeReference,
+  PARTITION_GROUP_LABELS, partitionGroup,
+  type PartitionGroup, type Rule, type SampleItem, type SampleResult, type DatasetRecipeSnapshot, type RecipeReference,
 } from './recipe'
+import {
+  WEIGHT_POLICY_LABELS, defaultComfyWeightPolicy, mapSampleForComfy,
+  type ComfyApplyOptions, type StudioApplyOptions, type StudioDraftInput, type WeightPolicy,
+} from './recipe-adapter'
+import { isAnimaCheckpoint, type SceneDraft } from './scene-geometry'
 import { MAX_DATASET_ITEMS } from './dataset-run'
 import {
   bundleFileName, conflictingPartitions, exportPartitions, parsePartitionSource, planPartitionImport,
@@ -65,17 +71,52 @@ export interface RecipeDraftResult {
   replace: boolean
 }
 
-/** Full-screen recipe editor; sampled items are handed back to the dataset draft list. */
-export function RecipeEditor({ api, open, onClose, style, negative, onGenerate }: {
+export interface RecipeBatchMeta {
+  name: string
+  recipeRef: RecipeReference
+  snapshot: DatasetRecipeSnapshot
+}
+
+export type RecipeConsumer =
+  | { kind: 'dataset'; style: string; negative: string; onGenerate: (result: RecipeDraftResult) => void }
+  | {
+      kind: 'novelai-studio'
+      draft: StudioDraftInput
+      busy?: boolean
+      onApplySingle: (item: SampleItem, recipe: Recipe, options: StudioApplyOptions) => void
+      onSubmitBatch: (items: SampleItem[], recipe: Recipe, options: StudioApplyOptions, meta: RecipeBatchMeta) => Promise<boolean>
+    }
+  | {
+      kind: 'comfy-scene'
+      draft: SceneDraft
+      serverReady: boolean
+      busy?: boolean
+      onApplySingle: (item: SampleItem, recipe: Recipe, options: ComfyApplyOptions) => void
+      onSubmitBatch: (items: SampleItem[], recipe: Recipe, options: ComfyApplyOptions, meta: RecipeBatchMeta) => Promise<boolean>
+    }
+  | { kind: 'manage' }
+
+export const MAX_DRAWING_BATCH_ITEMS = 200
+
+type TemplateSource = 'basic' | 'character' | 'blank'
+
+/** Unified prompt recipe editor: works as a modal for Dataset / NovelAI Studio / ComfyUI, or inline in Assets. */
+export function RecipeEditor({ api, open, onClose, style = '', negative = '', onGenerate, consumer, inline = false, initialRecipeId, onRecipesChanged }: {
   api: WorkspaceApi
   open: boolean
-  onClose: () => void
-  /** Current style (first of the pool) for resolved-style previews. */
-  style: string
-  /** Shared negative prompt before this item's edits. */
-  negative: string
-  onGenerate: (result: RecipeDraftResult) => void
+  onClose?: () => void
+  /** Legacy dataset props (kept for direct callers). */
+  style?: string
+  negative?: string
+  onGenerate?: (result: RecipeDraftResult) => void
+  consumer?: RecipeConsumer
+  inline?: boolean
+  initialRecipeId?: string
+  onRecipesChanged?: () => void
 }) {
+  const activeConsumer: RecipeConsumer = consumer ?? (onGenerate
+    ? { kind: 'dataset', style, negative, onGenerate }
+    : { kind: 'manage' })
   const dialog = useRef<HTMLDialogElement>(null)
   const history = useHistory(emptyRecipe())
   const { recipe } = history
@@ -99,44 +140,73 @@ export function RecipeEditor({ api, open, onClose, style, negative, onGenerate }
   }
   const dirty = JSON.stringify({ recipe, name }) !== saved
   const initialized = useRef(false)
+  const effectiveOpen = inline || open
 
   useEffect(() => {
+    if (inline) return
     const element = dialog.current
     if (!element) return
     if (open && !element.open) element.showModal()
     if (!open && element.open) element.close()
-  }, [open])
+  }, [open, inline])
 
   async function refreshList() {
     try { setList(await api.listRecipes()) } catch (failure) { setError(errorText(failure)) }
   }
 
-  async function startFromTemplate(blank: boolean) {
+  async function startFromTemplate(source: TemplateSource) {
     setError('')
     try {
-      const next = blank ? emptyRecipe() : await api.basicRecipeTemplate()
+      const next = source === 'blank'
+        ? emptyRecipe()
+        : source === 'character'
+          ? await api.characterDrawingRecipeTemplate()
+          : await api.basicRecipeTemplate()
       history.reset(normalizeRecipeAttributes(next))
       setCurrentId(crypto.randomUUID())
-      setName(blank ? '新配方' : '基础模板')
+      setName(source === 'blank' ? '新配方' : source === 'character' ? '角色随机作图模板' : '画风全随机模板')
       setLoadedAt(undefined)
       setSaved('')
-      setMessage(blank ? '已新建空白配方（未保存）。' : '已从基础模板新建（未保存）。')
+      setMessage(
+        source === 'blank'
+          ? '已新建空白配方（未保存）。'
+          : source === 'character'
+            ? '已从角色随机作图模板新建（跳过外貌特征，专注服装/动作/表情/场景，未保存）。'
+            : '已从画风全随机基础模板新建（未保存）。',
+      )
     } catch (failure) { setError(errorText(failure)) }
   }
 
   useEffect(() => {
-    if (!open || initialized.current) return
-    initialized.current = true
-    void (async () => {
-      try {
-        const recipes = await api.listRecipes()
-        setList(recipes)
-        if (recipes.length) await load(recipes[0].id)
-        else await startFromTemplate(false)
-      } catch (failure) { setError(errorText(failure)) }
-    })()
+    if (!effectiveOpen) return
+    if (!initialized.current) {
+      initialized.current = true
+      void (async () => {
+        try {
+          const recipes = await api.listRecipes()
+          setList(recipes)
+          if (initialRecipeId && recipes.some(item => item.id === initialRecipeId)) {
+            await load(initialRecipeId)
+          } else if (initialRecipeId === '__builtin_character__') {
+            await startFromTemplate('character')
+          } else if (initialRecipeId === '__builtin_basic__') {
+            await startFromTemplate('basic')
+          } else if (recipes.length) {
+            await load(recipes[0].id)
+          } else {
+            await startFromTemplate(activeConsumer.kind === 'comfy-scene' ? 'character' : 'basic')
+          }
+        } catch (failure) { setError(errorText(failure)) }
+      })()
+      return
+    }
+    if (initialRecipeId && !dirty) {
+      if (initialRecipeId === '__builtin_character__') void startFromTemplate('character')
+      else if (initialRecipeId === '__builtin_basic__') void startFromTemplate('basic')
+      else if (initialRecipeId !== currentId && list?.some(item => item.id === initialRecipeId)) void load(initialRecipeId)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
+  }, [effectiveOpen, initialRecipeId])
 
   async function load(id: string) {
     if (dirty && saved && !window.confirm('当前配方有未保存的修改，确定切换？')) return
@@ -171,6 +241,7 @@ export function RecipeEditor({ api, open, onClose, style, negative, onGenerate }
       history.reset(normalizeRecipeAttributes(stored.recipe))
       setMessage(asNew ? '已另存为新配方。' : '已保存。')
       await refreshList()
+      onRecipesChanged?.()
     } catch (failure) {
       setError(failure instanceof ApiFailure && failure.code === 'recipe_conflict'
         ? '配方已在其他页面修改，请先另存为新配方或重新载入。'
@@ -186,10 +257,12 @@ export function RecipeEditor({ api, open, onClose, style, negative, onGenerate }
       setLoadedAt(undefined)
       setSaved('')
       await refreshList()
+      onRecipesChanged?.()
     } catch (failure) { setError(errorText(failure)) }
   }
 
   function close() {
+    if (!onClose) return
     if (dirty && !window.confirm('有未保存的修改，确定关闭？（草稿保留在本页，直到刷新）')) return
     onClose()
   }
@@ -205,53 +278,72 @@ export function RecipeEditor({ api, open, onClose, style, negative, onGenerate }
     ['json', '导入导出', '备份或分享配方 JSON'],
   ]
 
-  return createPortal(<dialog ref={dialog} className="recipe-dialog" aria-labelledby="recipe-title" onCancel={event => { event.preventDefault(); close() }}>
-    <div className="recipe-shell">
-      <header className="recipe-header">
-        <h2 id="recipe-title"><Shuffle size={16} aria-hidden="true" /> 随机训练集配方</h2>
-        <label className="recipe-header-field"><span>配方</span>
-          <select value={loadedAt ? currentId : ''} onChange={event => { if (event.target.value) void load(event.target.value) }}>
-            {!loadedAt && <option value="">（未保存的草稿）</option>}
-            {list?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select></label>
-        <label className="recipe-header-field"><span>名称</span>
-          <input value={name} maxLength={100} onChange={event => setName(event.target.value)} /></label>
-        <span className={`recipe-save-state${dirty ? ' dirty' : ''}`}>{dirty ? '有未保存的修改' : '已保存'}</span>
-        <span className="recipe-header-actions">
-          <button className="icon-button" type="button" title="撤销" aria-label="撤销" disabled={!history.canUndo} onClick={history.undo}><Undo2 size={15} /></button>
-          <button className="icon-button" type="button" title="重做" aria-label="重做" disabled={!history.canRedo} onClick={history.redo}><Redo2 size={15} /></button>
-          <button className="secondary" type="button" disabled={busy} onClick={() => void save()}><Save size={14} aria-hidden="true" /> 保存</button>
-          <details className="recipe-menu">
-            <summary className="icon-button" title="更多" aria-label="更多操作"><MoreHorizontal size={16} /></summary>
-            <div className="recipe-menu-list" onClick={event => (event.currentTarget.parentElement as HTMLDetailsElement).open = false}>
-              <button type="button" disabled={busy} onClick={() => void save(true)}><Copy size={13} aria-hidden="true" /> 另存为新配方</button>
-              <button type="button" onClick={() => void startFromTemplate(false)}><Plus size={13} aria-hidden="true" /> 从基础模板新建</button>
-              <button type="button" onClick={() => void startFromTemplate(true)}><Plus size={13} aria-hidden="true" /> 新建空白配方</button>
-              <button type="button" className="danger-text" disabled={!loadedAt} onClick={() => void remove()}><Trash2 size={13} aria-hidden="true" /> 删除这个配方</button>
-            </div>
-          </details>
-          <button className="icon-button" type="button" title="关闭" aria-label="关闭" onClick={close}><X size={16} /></button>
-        </span>
-      </header>
-      {(error || message) && <p className={error ? 'alert recipe-message' : 'subtle recipe-message'} role={error ? 'alert' : 'status'}>{error || message}</p>}
-      <nav className="recipe-tabs" role="tablist">
-        {tabs.map(([id, label, hint]) => <button key={id} type="button" role="tab" title={hint} aria-selected={tab === id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>)}
-        <span className="recipe-tab-hint">{tabs.find(([id]) => id === tab)?.[2]}</span>
-      </nav>
-      <div className="recipe-body">
-        <div className="recipe-main">
-          {tab === 'partitions' && <PartitionsTab key={currentId} history={history} focus={focusControl} />}
-          {tab === 'order' && <OrderTab history={history} />}
-          {tab === 'rules' && <RulesTab history={history} />}
-          {tab === 'slots' && <SlotsTab history={history} />}
-          {tab === 'regions' && <RegionsTab history={history} />}
-          {tab === 'glossary' && <GlossaryTab history={history} api={api} />}
-          {tab === 'json' && <JsonTab history={history} name={name} setName={setName} />}
-        </div>
-        <SamplePanel api={api} open={open} recipe={effective} focus={focusControl} style={style} negative={negative} recipeRef={{ id: currentId, name: name.trim() || '未命名配方' }}
-          saved={Boolean(loadedAt) && !dirty} onGenerate={result => { onGenerate(result); onClose() }} />
+  const headingByKind: Record<RecipeConsumer['kind'], string> = {
+    dataset: '随机配方 · 画风训练集',
+    'novelai-studio': '随机配方 · NovelAI 出图',
+    'comfy-scene': '随机配方 · ComfyUI 场景',
+    manage: '随机提示词配方库',
+  }
+
+  const shell = <div className="recipe-shell">
+    <header className="recipe-header">
+      <h2 id="recipe-title"><Shuffle size={16} aria-hidden="true" /> {headingByKind[activeConsumer.kind]}</h2>
+      <label className="recipe-header-field"><span>配方</span>
+        <select value={loadedAt ? currentId : ''} onChange={event => { if (event.target.value) void load(event.target.value) }}>
+          {!loadedAt && <option value="">（未保存的草稿）</option>}
+          {list?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select></label>
+      <label className="recipe-header-field"><span>名称</span>
+        <input value={name} maxLength={100} onChange={event => setName(event.target.value)} /></label>
+      <span className={`recipe-save-state${dirty ? ' dirty' : ''}`}>{dirty ? '有未保存的修改' : '已保存'}</span>
+      <span className="recipe-header-actions">
+        <button className="icon-button" type="button" title="撤销" aria-label="撤销" disabled={!history.canUndo} onClick={history.undo}><Undo2 size={15} /></button>
+        <button className="icon-button" type="button" title="重做" aria-label="重做" disabled={!history.canRedo} onClick={history.redo}><Redo2 size={15} /></button>
+        <button className="secondary" type="button" disabled={busy} onClick={() => void save()}><Save size={14} aria-hidden="true" /> 保存</button>
+        <details className="recipe-menu">
+          <summary className="icon-button" title="更多" aria-label="更多操作"><MoreHorizontal size={16} /></summary>
+          <div className="recipe-menu-list" onClick={event => (event.currentTarget.parentElement as HTMLDetailsElement).open = false}>
+            <button type="button" disabled={busy} onClick={() => void save(true)}><Copy size={13} aria-hidden="true" /> 另存为新配方</button>
+            <button type="button" onClick={() => void startFromTemplate('character')}><Plus size={13} aria-hidden="true" /> 从角色作图模板新建</button>
+            <button type="button" onClick={() => void startFromTemplate('basic')}><Plus size={13} aria-hidden="true" /> 从画风全随机模板新建</button>
+            <button type="button" onClick={() => void startFromTemplate('blank')}><Plus size={13} aria-hidden="true" /> 新建空白配方</button>
+            <button type="button" className="danger-text" disabled={!loadedAt} onClick={() => void remove()}><Trash2 size={13} aria-hidden="true" /> 删除这个配方</button>
+          </div>
+        </details>
+        {!inline && onClose && <button className="icon-button" type="button" title="关闭" aria-label="关闭" onClick={close}><X size={16} /></button>}
+      </span>
+    </header>
+    {(error || message) && <p className={error ? 'alert recipe-message' : 'subtle recipe-message'} role={error ? 'alert' : 'status'}>{error || message}</p>}
+    <nav className="recipe-tabs" role="tablist">
+      {tabs.map(([id, label, hint]) => <button key={id} type="button" role="tab" title={hint} aria-selected={tab === id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>)}
+      <span className="recipe-tab-hint">{tabs.find(([id]) => id === tab)?.[2]}</span>
+    </nav>
+    <div className="recipe-body">
+      <div className="recipe-main">
+        {tab === 'partitions' && <PartitionsTab key={currentId} history={history} focus={focusControl} />}
+        {tab === 'order' && <OrderTab history={history} />}
+        {tab === 'rules' && <RulesTab history={history} />}
+        {tab === 'slots' && <SlotsTab history={history} />}
+        {tab === 'regions' && <RegionsTab history={history} />}
+        {tab === 'glossary' && <GlossaryTab history={history} api={api} />}
+        {tab === 'json' && <JsonTab history={history} name={name} setName={setName} />}
       </div>
+      <SamplePanel
+        api={api}
+        open={effectiveOpen}
+        recipe={effective}
+        focus={focusControl}
+        consumer={activeConsumer}
+        recipeRef={{ id: currentId, name: name.trim() || '未命名配方' }}
+        saved={Boolean(loadedAt) && !dirty}
+        onDone={() => onClose?.()}
+      />
     </div>
+  </div>
+
+  if (inline) return <div className="recipe-inline-page">{shell}</div>
+  return createPortal(<dialog ref={dialog} className="recipe-dialog" aria-labelledby="recipe-title" onCancel={event => { event.preventDefault(); close() }}>
+    {shell}
   </dialog>, document.body)
 }
 
@@ -412,6 +504,14 @@ function PartitionSettings({ history, part, onRemove }: { history: History; part
     </div>
     <p className="recipe-summary">{summary.join(' · ')}{references.length ? ` · 被 ${references.length} 处引用` : ''}</p>
     {open && <div className="recipe-form">
+      <Row label="语义分组" hint="正常作图勾选「保留角色外貌」时，会自动跳过「人物外貌」分组，并按分组将标签分配到对应栏目。">
+        <select value={part.group ?? ''} onChange={event => update(p => { p.group = (event.target.value || undefined) as PartitionGroup | undefined })}>
+          <option value="">自动（当前：{PARTITION_GROUP_LABELS[partitionGroup({ id: part.id, group: null })]}）</option>
+          {(Object.entries(PARTITION_GROUP_LABELS) as [PartitionGroup, string][]).map(([id, label]) => (
+            <option key={id} value={id}>{label}</option>
+          ))}
+        </select>
+      </Row>
       <Row label="抽取方式" hint="大多数分区每条只抽 1 个；手部动作、饰品这类可以抽多个。">
         <select value={part.mode ?? 'one'} onChange={event => update(p => { p.mode = event.target.value as 'one' | 'fill'; p.max_draws = p.mode === 'one' ? 1 : Math.max(2, p.max_draws ?? 2); if (p.mode === 'fill') p.quota = false })}>
           <option value="one">每条抽 1 个</option><option value="fill">重复抽多个</option></select>
@@ -1420,29 +1520,99 @@ function PartitionTransfer({ history, name }: { history: History; name: string }
 
 // ------------------------------------------------------------------ sampling
 
-function SamplePanel({ api, open, recipe, focus, style, negative, recipeRef, saved, onGenerate }: {
+function SamplePanel({ api, open, recipe, focus, consumer, recipeRef, saved, onDone }: {
   /** Already has the temporary focus applied: this is exactly what gets sampled. */
-  api: WorkspaceApi; open: boolean; recipe: Recipe; focus: FocusControl; style: string; negative: string; recipeRef: { id: string; name: string }; saved: boolean; onGenerate: (result: RecipeDraftResult) => void
+  api: WorkspaceApi
+  open: boolean
+  recipe: Recipe
+  focus: FocusControl
+  consumer: RecipeConsumer
+  recipeRef: { id: string; name: string }
+  saved: boolean
+  onDone: () => void
 }) {
-  const [n, setN] = useState('100')
+  const isDataset = consumer.kind === 'dataset'
+  const isStudio = consumer.kind === 'novelai-studio'
+  const isComfy = consumer.kind === 'comfy-scene'
+  const isManage = consumer.kind === 'manage'
+  const maxItems = isDataset ? MAX_DATASET_ITEMS : MAX_DRAWING_BATCH_ITEMS
+
+  const defaultKeepIdentity = useMemo(() => {
+    if (consumer.kind === 'comfy-scene') {
+      return consumer.draft.figures.some(f => Boolean(f.character_preset || f.prompt.trim()))
+    }
+    if (consumer.kind === 'novelai-studio') {
+      return consumer.draft.character_prompts.some(c => Boolean(c.sections.character.text.trim()))
+    }
+    return false
+  }, [consumer])
+
+  const [n, setN] = useState(() => (isDataset ? '100' : '10'))
   const [seed, setSeed] = useState(() => String(Math.floor(Math.random() * 4294967295)))
+  const [batchName, setBatchName] = useState('')
+  const [keepIdentity, setKeepIdentity] = useState(defaultKeepIdentity)
+  const [structuredSections, setStructuredSections] = useState(true)
+  const [applyStyleEdits, setApplyStyleEdits] = useState(true)
+  const [applyNegativeEdits, setApplyNegativeEdits] = useState(true)
+  const [autoShape, setAutoShape] = useState(true)
+  const [includeStyleAdd, setIncludeStyleAdd] = useState(true)
+  const [weightPolicy, setWeightPolicy] = useState<WeightPolicy>(() =>
+    consumer.kind === 'comfy-scene' ? defaultComfyWeightPolicy(consumer.draft.sampler.checkpoint) : 'strip',
+  )
+  const [targetFigure, setTargetFigure] = useState(0)
   const [sampled, setSampled] = useState<{ key: string; result: SampleResult } | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null)
   const cached = useRef<{ key: string; result: SampleResult } | null>(null)
   const pending = useRef<{ key: string; controller: AbortController } | null>(null)
   const adding = useRef(false)
   const mounted = useRef(false)
+  const comfyCheckpoint = consumer.kind === 'comfy-scene' ? consumer.draft.sampler.checkpoint : ''
+
+  useEffect(() => {
+    if (comfyCheckpoint) {
+      setWeightPolicy(defaultComfyWeightPolicy(comfyCheckpoint))
+    }
+  }, [comfyCheckpoint])
+
   const count = Number(n)
   const seedValue = Number(seed)
   const seedValid = seed.trim() !== '' && Number.isInteger(seedValue) && seedValue >= 0 && seedValue <= 4294967295
-  const valid = Number.isInteger(count) && count >= 1 && count <= MAX_DATASET_ITEMS && seedValid
-  const key = JSON.stringify({ recipe, count, seed: seedValue, recipeRef, open })
+  const valid = Number.isInteger(count) && count >= 1 && count <= maxItems && seedValid
+  const omitGroups: PartitionGroup[] = (!isDataset && keepIdentity) ? ['identity'] : []
+  const includeSegments = !isDataset
+  const key = JSON.stringify({ recipe, count, seed: seedValue, recipeRef, open, omitGroups, includeSegments })
   const latestKey = useRef(key)
   latestKey.current = key
   const result = sampled?.key === key ? sampled.result : null
-  const busy = busyKey === key
+  const busy = busyKey === key || submitting || Boolean((isStudio || isComfy) && consumer.busy)
   const error = failure?.key === key ? failure.message : ''
+
+  const style = isDataset ? consumer.style : isStudio ? consumer.draft.style_prompt : ''
+  const negative = isDataset ? consumer.negative : isStudio ? consumer.draft.negative_prompt : isComfy ? consumer.draft.negative : ''
+  const comfyCanvasLocked = isComfy && (
+    Boolean(consumer.draft.base)
+    || (!isAnimaCheckpoint(consumer.draft.sampler.checkpoint) && consumer.draft.figures.length > 0)
+  )
+  const comfyAutoBaseMode = isComfy && Boolean(consumer.draft.novelai && !consumer.draft.base)
+
+  const studioOptions: StudioApplyOptions = {
+    keepIdentity,
+    structuredSections,
+    applyStyleEdits,
+    applyNegativeEdits,
+    autoShape,
+    targetCharacterIndex: targetFigure,
+  }
+  const comfyOptions: ComfyApplyOptions = {
+    keepIdentity,
+    weightPolicy,
+    includeStyleAdd,
+    applyNegativeEdits,
+    autoShape: autoShape && !comfyCanvasLocked,
+    targetFigureIndex: targetFigure,
+  }
 
   useEffect(() => {
     mounted.current = true
@@ -1458,21 +1628,29 @@ function SamplePanel({ api, open, recipe, focus, style, negative, recipeRef, sav
     if (cached.current?.key === key) cached.current = null
   }, [key])
 
-  async function run(): Promise<SampleResult | null> {
-    if (!mounted.current || !open || !valid || pending.current?.key === key) return null
-    if (cached.current?.key === key) return cached.current.result
+  async function run(overrideCount?: number, overrideSeed?: number): Promise<SampleResult | null> {
+    const reqCount = overrideCount ?? count
+    const reqSeed = overrideSeed ?? seedValue
+    if (!mounted.current || !open || (!overrideCount && !valid)) return null
+    const useCache = overrideCount === undefined && overrideSeed === undefined
+    if (useCache && cached.current?.key === key) return cached.current.result
+    if (useCache && pending.current?.key === key) return null
     pending.current?.controller.abort()
     const request = { key, controller: new AbortController() }
     pending.current = request
     setFailure(null)
     setBusyKey(key)
     try {
-      // Quotas depend on the complete batch size. Preview the same batch that
-      // will be appended, then keep it so generating never silently resamples.
-      const next = await api.sampleRecipe(recipe, count, seedValue, request.controller.signal)
+      const next = await api.sampleRecipe(recipe, reqCount, reqSeed, {
+        include_segments: includeSegments,
+        omit_groups: omitGroups.length ? omitGroups : undefined,
+        signal: request.controller.signal,
+      })
       if (!mounted.current || pending.current !== request || latestKey.current !== key) return null
-      cached.current = { key, result: next }
-      setSampled(cached.current)
+      if (useCache) {
+        cached.current = { key, result: next }
+        setSampled(cached.current)
+      }
       return next
     } catch (failure) {
       if (mounted.current && pending.current === request && latestKey.current === key && !request.controller.signal.aborted) {
@@ -1487,38 +1665,149 @@ function SamplePanel({ api, open, recipe, focus, style, negative, recipeRef, sav
     }
   }
 
-  async function generate(replace: boolean) {
-    if (adding.current) return
+  async function generateDataset(replace: boolean) {
+    if (!isDataset || adding.current) return
     adding.current = true
     try {
       const next = await run()
       if (next && mounted.current && latestKey.current === key) {
         const snapshot: DatasetRecipeSnapshot = { id: crypto.randomUUID(), recipe_id: recipeRef.id, name: recipeRef.name, recipe: clone(recipe) }
-        onGenerate({ items: next.items, recipe: { ...recipeRef, snapshot_id: snapshot.id }, snapshot, replace })
+        consumer.onGenerate({ items: next.items, recipe: { ...recipeRef, snapshot_id: snapshot.id }, snapshot, replace })
+        onDone()
       }
     } catch (failure) {
       if (mounted.current && latestKey.current === key) setFailure({ key, message: errorText(failure) })
     } finally { adding.current = false }
   }
 
+  async function applySingle() {
+    if ((!isStudio && !isComfy) || adding.current) return
+    adding.current = true
+    try {
+      const next = result?.items.length ? result : await run(1, Math.floor(Math.random() * 4294967295))
+      const item = next?.items[0]
+      if (!item || !mounted.current) {
+        if (mounted.current) setFailure({ key, message: '没有抽到可用条目，请检查配方或放宽筛选条件。' })
+        return
+      }
+      if (isStudio) consumer.onApplySingle(item, recipe, studioOptions)
+      else if (isComfy) consumer.onApplySingle(item, recipe, comfyOptions)
+      onDone()
+    } catch (failure) {
+      if (mounted.current) setFailure({ key, message: errorText(failure) })
+    } finally { adding.current = false }
+  }
+
+  async function submitBatch() {
+    if ((!isStudio && !isComfy) || adding.current || !valid) return
+    if (isStudio && !window.confirm(`确认将这批 ${count} 条随机提示词加入 NovelAI 后台作图队列？（共 ${count} 组付费生成，结果归入「图库 → NovelAI 记录」）`)) return
+    adding.current = true
+    setSubmitting(true)
+    try {
+      const next = await run()
+      if (!next || !next.items.length || !mounted.current || latestKey.current !== key) {
+        if (mounted.current && next && !next.items.length) setFailure({ key, message: '没有抽到可用条目。' })
+        return
+      }
+      const snapshot: DatasetRecipeSnapshot = { id: crypto.randomUUID(), recipe_id: recipeRef.id, name: recipeRef.name, recipe: clone(recipe) }
+      const meta: RecipeBatchMeta = {
+        name: batchName.trim() || `${recipeRef.name} · ${next.items.length}张`,
+        recipeRef: { ...recipeRef, snapshot_id: snapshot.id },
+        snapshot,
+      }
+      const ok = isStudio
+        ? await consumer.onSubmitBatch(next.items, recipe, studioOptions, meta)
+        : await consumer.onSubmitBatch(next.items, recipe, comfyOptions, meta)
+      if (ok && mounted.current) onDone()
+    } catch (failure) {
+      if (mounted.current && latestKey.current === key) setFailure({ key, message: errorText(failure) })
+    } finally {
+      adding.current = false
+      if (mounted.current) setSubmitting(false)
+    }
+  }
+
   return <aside className="recipe-sample" aria-label="预览与生成">
-    <h3><Dices size={15} aria-hidden="true" /> 预览与生成</h3>
+    <h3><Dices size={15} aria-hidden="true" /> {isManage ? '离线抽样预览' : '预览与生成'}</h3>
     <div className="recipe-sample-form">
-      <label><span>生成条数</span><input type="number" min={1} max={MAX_DATASET_ITEMS} value={n} onChange={event => setN(event.target.value)} /></label>
+      <label><span>{isDataset ? '生成条数' : '抽样 / 批量张数'}（1–{maxItems}）</span>
+        <input type="number" min={1} max={maxItems} value={n} onChange={event => setN(event.target.value)} /></label>
+      {(isStudio || isComfy) && <label><span>批次名称（批量提交时可选）</span>
+        <input type="text" maxLength={80} value={batchName} placeholder={`${recipeRef.name} · ${valid ? count : 10}张`}
+          onChange={event => setBatchName(event.target.value)} /></label>}
     </div>
+
+    {!isDataset && <div className="recipe-target-options">
+      <label className="recipe-check"><input type="checkbox" checked={keepIdentity} onChange={event => setKeepIdentity(event.target.checked)} />
+        <span>保留当前角色外貌（跳过外貌类分区）</span></label>
+      {isStudio && <>
+        <label className="recipe-check"><input type="checkbox" checked={structuredSections} onChange={event => setStructuredSections(event.target.checked)} />
+          <span>按语义填入结构化分段</span></label>
+        <label className="recipe-check"><input type="checkbox" checked={applyStyleEdits} onChange={event => setApplyStyleEdits(event.target.checked)} />
+          <span>允许配方微调画风词</span></label>
+        <label className="recipe-check"><input type="checkbox" checked={applyNegativeEdits} onChange={event => setApplyNegativeEdits(event.target.checked)} />
+          <span>允许配方微调负面词</span></label>
+        <label className="recipe-check"><input type="checkbox" checked={autoShape} onChange={event => setAutoShape(event.target.checked)} />
+          <span>跟随配方自动切换横/竖/方比例</span></label>
+        {structuredSections && consumer.draft.character_prompts.length > 1 && <label><span>应用到角色</span>
+          <select value={targetFigure} onChange={event => setTargetFigure(Number(event.target.value))}>
+            {consumer.draft.character_prompts.map((_, i) => <option key={i} value={i}>人物 {i + 1}</option>)}
+          </select></label>}
+      </>}
+      {isComfy && <>
+        <label><span>权重方言转换</span>
+          <select value={weightPolicy} onChange={event => setWeightPolicy(event.target.value as WeightPolicy)}>
+            {(Object.entries(WEIGHT_POLICY_LABELS) as [WeightPolicy, string][]).map(([id, label]) => (
+              <option key={id} value={id}>{label}</option>
+            ))}
+          </select></label>
+        <label className="recipe-check"><input type="checkbox" checked={includeStyleAdd} onChange={event => setIncludeStyleAdd(event.target.checked)} />
+          <span>配方画风追加词并入正向提示词</span></label>
+        <label className="recipe-check"><input type="checkbox" checked={applyNegativeEdits} onChange={event => setApplyNegativeEdits(event.target.checked)} />
+          <span>允许配方微调负向词</span></label>
+        <label className="recipe-check"><input type="checkbox" checked={autoShape && !comfyCanvasLocked} disabled={comfyCanvasLocked}
+          onChange={event => setAutoShape(event.target.checked)} />
+          <span>跟随配方切换横/竖/方画布{comfyCanvasLocked ? '（底图/骨架模式锁定尺寸）' : ''}</span></label>
+        {consumer.draft.figures.length > 1 && <label><span>应用到人物</span>
+          <select value={targetFigure} onChange={event => setTargetFigure(Number(event.target.value))}>
+            {consumer.draft.figures.map((_, i) => <option key={i} value={i}>人物 {i + 1}</option>)}
+          </select></label>}
+      </>}
+    </div>}
+
     <details className="recipe-advanced">
       <summary>高级参数</summary>
-      <label><span>抽取种子（只决定抽到哪些训练词，不影响图片；每张图的种子由服务器另行随机）</span><span className="recipe-seed"><input type="number" min={0} max={4294967295} value={seed} onChange={event => setSeed(event.target.value)} />
+      <label><span>抽取种子（只决定抽到哪些提示词，不影响图片随机种子）</span><span className="recipe-seed"><input type="number" min={0} max={4294967295} value={seed} onChange={event => setSeed(event.target.value)} />
         <button className="icon-button" type="button" title="换一个种子" aria-label="换一个抽取种子" onClick={() => setSeed(String(Math.floor(Math.random() * 4294967295)))}><Dices size={14} /></button></span></label>
-      <p className="recipe-help">同一配方、种子和条数，每次抽到的训练词都一样；填回原来的种子可以复现同一批。</p>
+      <p className="recipe-help">同一配方、种子和条数，每次抽到的提示词都一样；填回原来的种子可以复现同一批。</p>
     </details>
     {!seedValid && <p className="alert" role="alert">高级参数中的抽取种子需要是 0–4294967295 的整数。</p>}
-    <p className="recipe-help">预览按完整条数抽取，展示前 20 条；加入列表使用这批相同的结果。预览不会调用 NovelAI，不花 Anlas。</p>
+    <p className="recipe-help">预览完全在离线抽样，不会调用 NovelAI 或 ComfyUI。</p>
+
     <div className="recipe-sample-actions">
       <button className="secondary" type="button" disabled={busy || !valid} onClick={() => void run()}>先预览 {Math.min(count || 20, 20)} 条</button>
-      <button className="primary" type="button" disabled={busy || !valid} onClick={() => void generate(false)}>生成 {valid ? count : ''} 条，加到列表</button>
-      <button className="text-action" type="button" disabled={busy || !valid} onClick={() => { if (window.confirm('清空训练集列表，换成这次生成的条目？')) void generate(true) }}>生成并替换整个列表</button>
+      {isDataset && <>
+        <button className="primary" type="button" disabled={busy || !valid} onClick={() => void generateDataset(false)}>生成 {valid ? count : ''} 条，加到列表</button>
+        <button className="text-action" type="button" disabled={busy || !valid} onClick={() => { if (window.confirm('清空训练集列表，换成这次生成的条目？')) void generateDataset(true) }}>生成并替换整个列表</button>
+      </>}
+      {isStudio && <>
+        <button className="secondary" type="button" disabled={busy} onClick={() => void applySingle()}>抽 1 条填入出图区</button>
+        <button className="primary" type="button" disabled={busy || !valid} onClick={() => void submitBatch()}>
+          {submitting ? '正在提交队列…' : `批量随机出图（${valid ? count : ''} 组）`}
+        </button>
+      </>}
+      {isComfy && <>
+        <button className="secondary" type="button" disabled={busy} onClick={() => void applySingle()}>抽 1 条填入场景</button>
+        <button className="primary" type="button" disabled={busy || !valid || !consumer.serverReady || comfyAutoBaseMode}
+          title={!consumer.serverReady ? '请先连接 Colab GPU 服务器' : comfyAutoBaseMode ? '请先切回 ComfyUI 直出模式' : undefined}
+          onClick={() => void submitBatch()}>
+          {submitting ? '正在提交队列…' : `批量随机作图（${valid ? count : ''} 张）`}
+        </button>
+      </>}
     </div>
+    {isComfy && !consumer.serverReady && <p className="recipe-help warn">尚未连接 GPU 服务器：可先点「抽 1 条填入场景」或离线预览，连接 GPU 后即可批量提交。</p>}
+    {isComfy && comfyAutoBaseMode && <p className="recipe-help warn">当前为 NovelAI 自动底图模式：支持「抽 1 条填入场景」；多变体批量作图请切回 ComfyUI 直出模式。</p>}
+
     {Object.keys(focus.focus).length > 0 && <div className="recipe-notice recipe-focus-notice">
       <p><strong>临时筛选生效中</strong>（只影响这次预览和生成，不改配方）</p>
       {Object.entries(focus.focus).map(([id, entry]) => <p key={id}>
@@ -1529,11 +1818,17 @@ function SamplePanel({ api, open, recipe, focus, style, negative, recipeRef, sav
     </div>}
     {!saved && <p className="recipe-help warn">配方还没保存。没关系，也能预览和生成；保存后以后更好对照。</p>}
     {error && <p className="alert" role="alert">{error}</p>}
-    {result ? <SampleView recipe={recipe} result={result} style={style} negative={negative} /> : <p className="recipe-empty">点「先预览」看看会生成什么。</p>}
+    {result
+      ? <SampleView recipe={recipe} result={result} style={style} negative={negative}
+          comfyPreview={isComfy ? { draft: consumer.draft, options: comfyOptions } : undefined} />
+      : <p className="recipe-empty">点「先预览」看看会生成什么。</p>}
   </aside>
 }
 
-function SampleView({ recipe, result, style, negative }: { recipe: Recipe; result: SampleResult; style: string; negative: string }) {
+function SampleView({ recipe, result, style, negative, comfyPreview }: {
+  recipe: Recipe; result: SampleResult; style: string; negative: string
+  comfyPreview?: { draft: SceneDraft; options: ComfyApplyOptions }
+}) {
   const { stats } = result
   const [view, setView] = useState<'items' | 'stats'>('items')
   const slotValue = (slotId: string, valueId: string) => recipe.slots?.find(s => s.id === slotId)?.values.find(v => v.id === valueId)?.label || valueId
@@ -1548,16 +1843,30 @@ function SampleView({ recipe, result, style, negative }: { recipe: Recipe; resul
       {stats.warnings.map(text => <p key={text}>{text}</p>)}
     </div>}
     {view === 'items' && <>
-      <p className="recipe-help">已生成 {stats.produced} / {stats.requested} 条，下面展示前 {Math.min(20, result.items.length)} 条；加入列表会加入全部 {result.items.length} 条。</p>
+      <p className="recipe-help">已生成 {stats.produced} / {stats.requested} 条，下面展示前 {Math.min(20, result.items.length)} 条。</p>
       <ol className="recipe-preview-items">{result.items.slice(0, 20).map((item, index) => {
       const notes = item.draws.filter(draw => draw.partition === '-rule' || draw.option === '-removed' || draw.option === '-skip' || draw.partition === '-meta')
       const edits = item.style_edits
       const negativeEdits = item.negative_edits
+      const mappedComfy = comfyPreview ? mapSampleForComfy(item, recipe, {
+        basePrompt: comfyPreview.draft.base_prompt,
+        negative: comfyPreview.draft.negative,
+        quality: comfyPreview.draft.quality,
+        width: comfyPreview.draft.canvas.w,
+        height: comfyPreview.draft.canvas.h,
+        hasFigures: comfyPreview.draft.figures.length > 0,
+      }, comfyPreview.options) : null
+
       return <li key={item.id}>
         <span className="recipe-preview-index">{index + 1}</span>
         <div>
-          <p className="recipe-preview-prompt">{item.prompt}</p>
-          {(edits.add.length > 0 || edits.remove.length > 0) && <p className="recipe-style-edit">画风 {edits.add.map(tag => <b key={`a${tag}`} className="add">+ {tag}</b>)}{edits.remove.map(tag => <b key={`r${tag}`} className="remove">− {tag}</b>)}
+          {mappedComfy ? <>
+            {mappedComfy.identityPrompt && <p className="recipe-preview-prompt"><strong>外貌：</strong>{mappedComfy.identityPrompt}</p>}
+            {mappedComfy.actionPrompt && <p className="recipe-preview-prompt"><strong>动作/服饰：</strong>{mappedComfy.actionPrompt}</p>}
+            {mappedComfy.basePrompt && <p className="recipe-preview-prompt"><strong>场景：</strong>{mappedComfy.basePrompt}</p>}
+            {mappedComfy.canvas && <p className="recipe-muted">画布：{mappedComfy.canvas.w}×{mappedComfy.canvas.h}</p>}
+          </> : <p className="recipe-preview-prompt">{item.prompt}</p>}
+          {!mappedComfy && (edits.add.length > 0 || edits.remove.length > 0) && <p className="recipe-style-edit">画风 {edits.add.map(tag => <b key={`a${tag}`} className="add">+ {tag}</b>)}{edits.remove.map(tag => <b key={`r${tag}`} className="remove">− {tag}</b>)}
             {style.trim() && <span className="recipe-muted" title={previewStyle(style, edits)}>实际发送的画风：{previewStyle(style, edits) || '（空）'}</span>}</p>}
           {negativeEdits && (negativeEdits.add.length > 0 || negativeEdits.remove.length > 0) && <p className="recipe-style-edit recipe-negative-edit">负面词 {negativeEdits.add.map(tag => <b key={`a${tag}`} className="add">+ {tag}</b>)}{negativeEdits.remove.map(tag => <b key={`r${tag}`} className="remove">− {tag}</b>)}
             <span className="recipe-muted" title={previewStyle(negative, negativeEdits)}>本条负面词预览：{previewStyle(negative, negativeEdits) || '（空）'}</span></p>}
@@ -1590,6 +1899,10 @@ function SampleView({ recipe, result, style, negative }: { recipe: Recipe; resul
       {!!Object.keys(stats.negative_added ?? {}).length && <p className="recipe-muted">负面词追加：{Object.entries(stats.negative_added ?? {}).map(([tag, c]) => `${tag} ${c}`).join('、')}</p>}
     </div>}
   </div>
+}
+
+export function RecipeManagerPage({ api }: { api: WorkspaceApi }) {
+  return <RecipeEditor api={api} open inline consumer={{ kind: 'manage' }} />
 }
 
 export function RecipeHint({ children }: { children: ReactNode }) {

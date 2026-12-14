@@ -5,10 +5,13 @@ import {
   type GenerationRequest,
   type GenerationView,
   type HistoryItem,
+  type StudioRandomItem,
   type TagCandidate,
   type UserInfo,
   WorkspaceApi,
 } from './api'
+import type { DatasetRecipeSnapshot } from './recipe'
+import type { StudioDraftPatch } from './recipe-adapter'
 import {
   createStyleExperimentPlan,
   type StyleExperimentPlan,
@@ -247,6 +250,7 @@ interface GenerationOperation {
 
 export class GenerationStore {
   draft = emptyDraft()
+  lastRecipeUndoDraft: GenerationDraft | null = null
   assistantDraftRevision = 0
   positiveTagTarget: PositiveTagTarget = 'shared:scene'
   job: GenerationView | null = null
@@ -565,6 +569,87 @@ export class GenerationStore {
     this.clearActiveResult()
     this.operationVersion += 1
     await this.runs.startDataset(parameters, items, { styles: options.styles, character, name: options.name, gptConcurrency, recipeSnapshots })
+  }
+
+  /** Apply a single random recipe roll into the Studio draft (one-step undoable). */
+  applyRandomDraft(patch: StudioDraftPatch): void {
+    this.lastRecipeUndoDraft = {
+      ...this.draft,
+      shared_sections: copySharedSections(this.draft.shared_sections),
+      character_prompts: this.draft.character_prompts.map(person => ({
+        ...person,
+        sections: copyCharacterSections(person.sections),
+      })),
+    }
+    this.draft = {
+      ...this.draft,
+      shared_sections: copySharedSections(patch.shared_sections),
+      character_prompts: patch.character_prompts.map(person => ({
+        ...person,
+        sections: copyCharacterSections(person.sections),
+      })),
+      style_prompt: patch.style_prompt,
+      negative_prompt: patch.negative_prompt,
+      width: patch.width,
+      height: patch.height,
+    }
+    this.draftVersion += 1
+    this.assistantDraftRevision += 1
+    this.error = ''
+  }
+
+  undoRandomDraft(): boolean {
+    if (!this.lastRecipeUndoDraft) return false
+    this.draft = this.lastRecipeUndoDraft
+    this.lastRecipeUndoDraft = null
+    this.draftVersion += 1
+    this.assistantDraftRevision += 1
+    this.error = ''
+    return true
+  }
+
+  /** Submit a queued batch of random Studio prompts (distinct from training sets). */
+  async startStudioRandomRun(
+    items: StudioRandomItem[],
+    options: { name?: string; recipeSnapshots?: DatasetRecipeSnapshot[] } = {},
+  ): Promise<boolean> {
+    if (this.operationLocked || this.busy || this.activeId || this.submitUncertain) return false
+    this.error = ''
+    let parameters: GenerationRequest
+    try {
+      const first = items[0]
+      if (!first) throw new Error('至少需要 1 条随机提示词。')
+      parameters = requestFromDraft({
+        ...this.draft,
+        shared_sections: first.prompt_sections ? copySharedSections(first.prompt_sections.shared) : emptySharedSections(first.prompt),
+        character_prompts: first.prompt_sections
+          ? first.prompt_sections.characters.map((person, index) => ({
+              id: `batch-char-${index}`,
+              sections: copyCharacterSections(person.sections),
+              x: person.x,
+              y: person.y,
+              enabled: person.enabled !== false,
+            }))
+          : (first.characters ?? []).map((person, index) => ({
+              id: `batch-char-${index}`,
+              sections: { ...emptyCharacterSections(), character: { text: person.prompt, enabled: true } },
+              x: person.x ?? CHARACTER_POSITION_CENTER,
+              y: person.y ?? CHARACTER_POSITION_CENTER,
+              enabled: true,
+            })),
+        seed: '',
+      })
+    } catch (error) {
+      this.error = error instanceof Error ? error.message : '随机批量作图参数无效。'
+      return false
+    }
+    this.clearActiveResult()
+    this.operationVersion += 1
+    await this.runs.startStudioRandom(parameters, items, {
+      name: options.name,
+      recipeSnapshots: options.recipeSnapshots,
+    })
+    return !this.runs.createError && !this.runs.pendingId && !this.error
   }
 
   /** Ordinary generation only; server experiments never use this POST path. */

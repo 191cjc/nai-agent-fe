@@ -14,7 +14,7 @@ import { imageMirrored, imagePurged } from './result-images'
 
 /** Name shown in confirmations; unnamed sets fall back to kind and creation time. */
 function experimentLabel(experiment: ExperimentSummary): string {
-  const kind = experiment.kind !== 'dataset' ? '画风实验' : experiment.dataset_type === 'character' ? '角色训练集' : '画风训练集'
+  const kind = experiment.kind === 'studio_random' ? '随机作图批跑' : experiment.kind !== 'dataset' ? '画风实验' : experiment.dataset_type === 'character' ? '角色训练集' : '画风训练集'
   return experiment.name ? `「${experiment.name}」` : `未命名${kind}（${new Date(experiment.created_at * 1000).toLocaleString()}）`
 }
 
@@ -417,7 +417,8 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
   }, [selection])
   if (!selection) return null
   const inCollection = selection.kind === 'collection'
-  const datasetSelection = (selection.kind === 'experiment' || inCollection) && saved.summary?.kind === 'dataset'
+  const isStudioBatch = selection.kind === 'experiment' && saved.summary?.kind === 'studio_random'
+  const datasetSelection = (selection.kind === 'experiment' || inCollection) && (saved.summary?.kind === 'dataset' || saved.summary?.kind === 'studio_random')
   const grid = datasetSelection && saved.grid
   const job = saved.job
   const image = saved.image
@@ -427,7 +428,7 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
   // Inside a collection every group names the training set it belongs to.
   const sourceSet = inCollection && context ? saved.collectionMembers.find(member => member.id === context.id) : undefined
   const sourcePrefix = inCollection && context ? `「${sourceSet?.name || '未命名训练集'}」` : ''
-  const isDataset = datasetSelection || context?.kind === 'dataset'
+  const isDataset = datasetSelection || context?.kind === 'dataset' || context?.kind === 'studio_random'
   const restorableDiscarded = job?.discarded_images?.filter(index => !imagePurged(job, index)).length ?? 0
   const pendingPurges = new Set(job?.purge_pending_images ?? [])
   const purgedCount = new Set(job?.purged_images?.filter(index => !pendingPurges.has(index)) ?? []).size
@@ -452,7 +453,7 @@ export const SavedResultViewer = observer(({ saved, api, onClose, onUseSeed, can
   }
 
   const toolbar = (inGrid: boolean, inDialog = false) => <div className="canvas-toolbar">
-      <div className="canvas-title"><FlaskConical size={16} aria-hidden="true" /><h2 id={inDialog ? 'saved-detail-title' : 'saved-result-title'}>{inDialog ? '训练集图片详情' : inCollection ? `合集${saved.summary?.name ? `「${saved.summary.name}」` : ''}` : isExperiment ? isDataset ? '已保存的训练集' : '已保存的画风对比' : '已保存的图片'}</h2>
+      <div className="canvas-title"><FlaskConical size={16} aria-hidden="true" /><h2 id={inDialog ? 'saved-detail-title' : 'saved-result-title'}>{inDialog ? (isStudioBatch ? '随机作图详情' : '训练集图片详情') : inCollection ? `合集${saved.summary?.name ? `「${saved.summary.name}」` : ''}` : isStudioBatch ? (saved.summary?.name || '随机作图批跑') : isExperiment ? isDataset ? '已保存的训练集' : '已保存的画风对比' : '已保存的图片'}</h2>
         {!inGrid && job && <span className={`status status-${job.status}`}>{jobStatus(job.status)}</span>}
       </div>
       <div className="saved-viewer-toolbar-actions">

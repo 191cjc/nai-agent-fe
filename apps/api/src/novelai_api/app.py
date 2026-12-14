@@ -7,7 +7,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Response
@@ -60,7 +60,7 @@ from .dataset_collections import (
     CollectionUpdate,
     InvalidMembers,
 )
-from .dataset_plan import DatasetRunCreate
+from .dataset_plan import DatasetRunCreate, StudioRandomRunCreate
 from .dataset_recipes import (
     RecipeConflict,
     RecipeSave,
@@ -101,7 +101,7 @@ from .prompt_snapshots import (
     PromptSnapshotStore,
 )
 from .recipe_engine import DatasetRecipe, SampleResult, SampleStyleError, sample
-from .recipe_templates import basic_template
+from .recipe_templates import basic_template, character_drawing_template
 from .reference_images import (
     MAX_REFERENCE_BYTES,
     ReferenceFailure,
@@ -645,6 +645,14 @@ def create_app(
         del user
         return basic_template()
 
+    @app.get("/api/dataset-recipes/templates/character-drawing", response_model=DatasetRecipe,
+             responses=recipe_errors(401, 422, 503))
+    def character_drawing_recipe_template(
+        user: Annotated[UserInfo, Depends(require_user)],
+    ) -> DatasetRecipe:
+        del user
+        return character_drawing_template()
+
     @app.post("/api/dataset-recipes/sample", response_model=SampleResult,
               responses=recipe_errors(401, 403, 422, 503))
     def sample_dataset_recipe(
@@ -653,7 +661,11 @@ def create_app(
         # Pure and offline: previews never reach a provider and are not stored.
         del user
         try:
-            return sample(payload.recipe, payload.n, payload.seed)
+            return sample(
+                payload.recipe, payload.n, payload.seed,
+                include_segments=payload.include_segments,
+                omit_groups=set(payload.omit_groups) or None,
+            )
         except SampleStyleError as exception:
             return error(422, "recipe_invalid", str(exception)[:500])
 
@@ -770,8 +782,9 @@ def create_app(
         user: Annotated[UserInfo, Depends(require_user)],
         limit: int = Query(default=20, ge=1, le=100),
         offset: int = Query(default=0, ge=0, le=9_007_199_254_740_991),
+        kind: Annotated[Literal["style", "dataset", "studio_random"] | None, Query()] = None,
     ) -> ExperimentPage:
-        return manager.store.experiments(user.id, limit=limit, offset=offset)
+        return manager.store.experiments(user.id, limit=limit, offset=offset, kind=kind)
 
     def own_run(user: UserInfo, run_id: str) -> RunState:
         run = experiments.store.get(user.id, run_id)
@@ -835,6 +848,24 @@ def create_app(
             return experiments.store.create(user.id, payload, references=resolved)
         except ReferenceMissing:
             return error(422, "reference_not_found", "Reference image not found")
+        except RunConflict as exception:
+            return error(409, exception.code, "Experiment run conflicts with existing work")
+
+    @app.post(
+        "/api/studio-random-runs",
+        status_code=202,
+        response_model=RunState,
+        responses={
+            401: {"model": ApiError}, 403: {"model": ApiError}, 409: {"model": ApiError},
+            422: {"model": ApiError}, 503: {"model": ApiError},
+        },
+    )
+    def create_studio_random_run(
+        payload: StudioRandomRunCreate, user: Annotated[UserInfo, Depends(require_user)],
+    ) -> RunState | JSONResponse:
+        # Queued random-recipe batch for normal NovelAI drawing; shares the durable queue.
+        try:
+            return experiments.store.create(user.id, payload)
         except RunConflict as exception:
             return error(409, exception.code, "Experiment run conflicts with existing work")
 

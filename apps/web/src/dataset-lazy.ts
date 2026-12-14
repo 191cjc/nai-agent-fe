@@ -13,3 +13,6 @@ export const ComfyGalleryView = lazy(() => import('./ComfyWorkspace').then(modul
 export const ComfyLorasView = lazy(() => import('./ComfyWorkspace').then(module => ({ default: module.ComfyLorasView })))
 export const ComfyCharactersView = lazy(() => import('./ComfyWorkspace').then(module => ({ default: module.ComfyCharactersView })))
 export const ComfyTrainingArchiveView = lazy(() => import('./ComfyWorkspace').then(module => ({ default: module.ComfyTrainingArchiveView })))
+
+export const RecipeManagerPage = lazy(() => import('./RecipeEditor').then(module => ({ default: module.RecipeManagerPage })))
+export const LazyRecipeEditor = lazy(() => import('./RecipeEditor').then(module => ({ default: module.RecipeEditor })))

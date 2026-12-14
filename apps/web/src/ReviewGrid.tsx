@@ -50,7 +50,7 @@ interface Tile {
 }
 
 function categoryOf(job: GenerationView): string {
-  const item = job.parameters.experiment?.item
+  const item = job.parameters.experiment?.item ?? job.parameters.experiment?.studio_item
   if (item?.draws?.length) return 'recipe'
   return (item?.id ?? '').replace(/-\d+$/, '') || 'custom'
 }

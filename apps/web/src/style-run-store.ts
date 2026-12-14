@@ -1,7 +1,7 @@
 import { makeAutoObservable, runInAction } from 'mobx'
 import { clone, type DatasetRecipeSnapshot } from './recipe'
 import { copyPromptMetadata } from './prompt-sections'
-import { ApiFailure, errorText, type Capabilities, type CharacterRunRequest, type DatasetItem, type ExperimentRunDefinition, type ExperimentRunRange, type ExperimentRunState, type GenerationRequest, WorkspaceApi } from './api'
+import { ApiFailure, errorText, type Capabilities, type CharacterRunRequest, type DatasetItem, type ExperimentRunDefinition, type ExperimentRunRange, type ExperimentRunState, type GenerationRequest, type StudioRandomItem, WorkspaceApi } from './api'
 import { laneConcurrencyMax, type ExternalImageMode } from './image-providers'
 
 /** Runs that left the queue this session, shown until dismissed. */
@@ -56,8 +56,10 @@ export class StyleRunStore {
     return !this.initialized || this.creating || this.pendingId !== null
   }
 
-  get kind(): 'style' | 'dataset' {
-    return this.definition?.kind === 'dataset' ? 'dataset' : 'style'
+  get kind(): 'style' | 'dataset' | 'studio_random' {
+    if (this.definition?.kind === 'dataset') return 'dataset'
+    if (this.definition?.kind === 'studio_random') return 'studio_random'
+    return 'style'
   }
 
   /** The definition being submitted, so its form can show what was frozen. */
@@ -190,6 +192,23 @@ export class StyleRunStore {
     })
   }
 
+  /** Queued random-recipe batch for normal NovelAI drawing (distinct from training sets). */
+  async startStudioRandom(
+    parameters: GenerationRequest,
+    items: StudioRandomItem[],
+    extra: { name?: string; recipeSnapshots?: DatasetRecipeSnapshot[] } = {},
+  ): Promise<void> {
+    if (this.locked || !this.observing) return
+    const id = this.newRunId()
+    if (!id) return
+    await this.create({
+      id, kind: 'studio_random', parameters: StyleRunStore.frozenParameters(parameters), ranges: [],
+      studio_items: clone(items),
+      ...(extra.recipeSnapshots?.length ? { recipe_snapshots: clone(extra.recipeSnapshots) } : {}),
+      ...(extra.name?.trim() ? { name: extra.name.trim() } : {}),
+    })
+  }
+
   private async create(definition: ExperimentRunDefinition): Promise<void> {
     const id = definition.id
     const { epoch, version, controller } = this.beginRequest()
@@ -204,7 +223,9 @@ export class StyleRunStore {
     try {
       const run = definition.kind === 'dataset'
         ? await this.api.createDatasetRun(definition, controller.signal)
-        : await this.api.createExperimentRun(definition, controller.signal)
+        : definition.kind === 'studio_random'
+          ? await this.api.createStudioRandomRun(definition, controller.signal)
+          : await this.api.createExperimentRun(definition, controller.signal)
       if (!this.isCurrent(epoch, version)) return
       runInAction(() => {
         this.pendingId = null

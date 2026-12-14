@@ -411,13 +411,14 @@ def test_schema23_migration_keeps_template_runs_and_backs_up(
     import sqlite3
 
     with sqlite3.connect(database.path) as connection:
-        for table in ("review_tag_filters", "image_caption_tags", "dataset_review_items",
-                      "dataset_review_requests",
+        for table in ("comfy_run_item_plans", "review_tag_filters", "image_caption_tags",
+                      "dataset_review_items", "dataset_review_requests",
                       "comfy_training_sets", "comfy_base_uploads",
                       "style_presets", "comfy_trainings", "comfy_character_presets",
                       "comfy_character_seeds", "comfy_pose_presets", "comfy_scene_drafts"):
             connection.execute(f"DROP TABLE {table}")
-        for column in ("source_kind", "scene_json", "compiled_json", "pose_png_sha256"):
+        for column in ("recipe_snapshots_json", "source_kind", "scene_json",
+                       "compiled_json", "pose_png_sha256"):
             connection.execute(f"ALTER TABLE comfy_runs DROP COLUMN {column}")
         connection.execute("ALTER TABLE comfy_images DROP COLUMN role")
         connection.execute("ALTER TABLE character_workflow_launches DROP COLUMN gemini_run_id")
@@ -437,7 +438,7 @@ def test_schema23_migration_keeps_template_runs_and_backs_up(
     database.migrate()
     assert database.check_ready()
     with sqlite3.connect(database.path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 32
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 33
         assert connection.execute(
             "SELECT source_kind, scene_json, compiled_json, pose_png_sha256, template_id, "
             "revision FROM comfy_runs").fetchall() == [("template", None, None, None, "t", 2)]

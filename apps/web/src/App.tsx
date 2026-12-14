@@ -15,7 +15,10 @@ import { StyleExperimentConfig, StyleExperimentProgress } from './StyleExperimen
 import {
   CharacterWorkflow, ComfyCharactersView, ComfyGalleryView, ComfyLorasView,
   ComfyScenePage, ComfyTrainingArchiveView, DatasetReviewRequests, DatasetRunConfig,
+  LazyRecipeEditor, RecipeManagerPage,
 } from './dataset-lazy'
+import { RecipeQuickRoll } from './RecipeQuickRoll'
+import { applySampleToStudioDraft, buildStudioRandomItem } from './recipe-adapter'
 import { GenerationParameters } from './GenerationParameters'
 import { SavedExperimentList, SavedResultViewer } from './SavedResults'
 import { AccountBalance } from './AccountBalance'
@@ -130,6 +133,8 @@ function NumericField({ label, name, value, onChange, min, max, step = 1, placeh
 const Editor = observer(({ store, active }: { store: AppStore; active: boolean }) => {
   const [panel, setPanel] = useState<PromptPanel>('positive')
   const [experimentOpen, setExperimentOpen] = useState(false)
+  const [recipeModal, setRecipeModal] = useState<{ open: boolean; initialId?: string }>({ open: false })
+  const [recipeRefresh, setRecipeRefresh] = useState(0)
   const [assistant, setAssistant] = useState<AssistantOpening | null>(null)
   const assistantSequence = useRef(0)
   const generation = store.generation
@@ -161,7 +166,29 @@ const Editor = observer(({ store, active }: { store: AppStore; active: boolean }
     event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
   }
 
+  const studioLocked = generation.operationLocked || generation.busy || generation.activeId !== null || generation.submitUncertain
   return <div className="editor">
+    <RecipeQuickRoll
+      api={store.api}
+      target="novelai"
+      defaultKeepIdentity={draft.character_prompts.some(c => Boolean(c.sections.character.text.trim()))}
+      canUndo={generation.lastRecipeUndoDraft !== null}
+      disabled={studioLocked}
+      refreshToken={recipeRefresh}
+      onRollResult={(item, recipe, opts) => {
+        const patch = applySampleToStudioDraft(item, recipe, draft, {
+          keepIdentity: opts.keepIdentity,
+          structuredSections: true,
+          applyStyleEdits: true,
+          applyNegativeEdits: true,
+          autoShape: opts.autoShape,
+          targetCharacterIndex: 0,
+        })
+        generation.applyRandomDraft(patch)
+      }}
+      onUndo={() => { generation.undoRandomDraft() }}
+      onOpenEditor={selectedId => setRecipeModal({ open: true, initialId: selectedId })}
+    />
     <div className="prompt-composer">
       <div className="prompt-tabs" role="tablist" aria-label="提示词类型" aria-orientation="vertical" onKeyDown={onPromptTabKeyDown}>
         {PROMPT_TABS.map(([name, label]) => <button key={name} id={`prompt-tab-${name}`} type="button" role="tab"
@@ -200,6 +227,27 @@ const Editor = observer(({ store, active }: { store: AppStore; active: boolean }
     </div>
     <p className="prompt-hint prompt-weight-compatibility">数字权重适用于 V4 及更新模型。</p>
     {assistantValid && assistant && <SectionAssistantPopover key={assistant.id} api={store.api} generation={generation} opening={assistant} onClose={() => setAssistant(null)} />}
+    {recipeModal.open && <Suspense fallback={null}>
+      <LazyRecipeEditor
+        api={store.api}
+        open={recipeModal.open}
+        initialRecipeId={recipeModal.initialId}
+        onClose={() => setRecipeModal(prev => ({ ...prev, open: false }))}
+        onRecipesChanged={() => setRecipeRefresh(v => v + 1)}
+        consumer={{
+          kind: 'novelai-studio',
+          draft,
+          busy: studioLocked,
+          onApplySingle: (item, recipe, opts) => {
+            generation.applyRandomDraft(applySampleToStudioDraft(item, recipe, draft, opts))
+          },
+          onSubmitBatch: async (items, recipe, opts, meta) => {
+            const studioItems = items.map(item => buildStudioRandomItem(item, recipe, draft, opts, meta.recipeRef))
+            return generation.startStudioRandomRun(studioItems, { name: meta.name, recipeSnapshots: [meta.snapshot] })
+          },
+        }}
+      />
+    </Suspense>}
   </div>
 })
 
@@ -782,6 +830,7 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
           <Suspense fallback={<PageLoading label="正在加载资产库…" />}>
             {nav.assetsTab === 'loras' && <ComfyLorasView store={store.comfy} />}
             {nav.assetsTab === 'characters' && <ComfyCharactersView store={store.comfy} />}
+            {nav.assetsTab === 'recipes' && <RecipeManagerPage api={store.api} />}
             {nav.assetsTab === 'training-archive' && <ComfyTrainingArchiveView store={store.comfy} />}
           </Suspense>
         </div>

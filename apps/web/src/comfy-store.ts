@@ -1,3 +1,4 @@
+import { mergeComfyRunVariantScene } from './recipe-adapter'
 import { makeAutoObservable, runInAction } from 'mobx'
 import type { GenerationView, WorkspaceApi } from './api'
 import {
@@ -543,13 +544,14 @@ export class ComfyStore {
   }
 
   /** Load a scene run's frozen scene back into the builder. */
-  openSceneRun(run: ComfyRunDetail): void {
+  openSceneRun(run: ComfyRunDetail, override?: Record<string, unknown> | null): void {
     if (!run.scene) { this.error = '这条记录没有保存场景。'; return }
+    const targetScene = override ? mergeComfyRunVariantScene(run.scene, override) : run.scene
     // Tab first: a draft load it starts then sees the opened scene as a local edit.
     this.setTab('scene')
-    this.scene.openScene(run.scene)
+    this.scene.openScene(targetScene)
     if (run.server_id && this.readyServers.some(server => server.id === run.server_id)) this.pickServer(run.server_id)
-    this.notice = '已在编辑器中打开该场景（可撤销）。'
+    this.notice = override ? '已将该张随机变体载入编辑器（可撤销）。' : '已在编辑器中打开该场景（可撤销）。'
   }
 
   /** 精修: open a gallery image in the builder as the base of an inpaint refine. */
