@@ -1,0 +1,5 @@
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/baseline.md","reason":"CLI history and terminal behavior, fixed bridge and unpublished controller."}
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/contract-map.md","reason":"Read the acquisition, diagnostics and provisioning contracts in full."}
+{"file":".trellis/spec/backend/api-contract.md","reason":"Authentication, origin checks and browser response boundaries."}
+{"file":".trellis/spec/frontend/workspace-contract.md","reason":"Session cleanup and stale UI response handling."}
+{"file":".trellis/spec/backend/deployment-contract.md","reason":"Prepare host changes in the repository only."}

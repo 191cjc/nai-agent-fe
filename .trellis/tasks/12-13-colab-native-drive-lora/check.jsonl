@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Offline tests, frozen dependencies and API snapshot checks."}
+{"file":".trellis/spec/backend/deployment-contract.md","reason":"Verify operational boundaries without release or restart."}
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/baseline.md","reason":"Check the integrated result against the static baseline and isolation constraints."}
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/contract-map.md","reason":"Cross-check current and superseded contract sections."}

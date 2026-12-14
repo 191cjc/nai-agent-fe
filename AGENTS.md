@@ -97,6 +97,83 @@ these directories under the operator's home directory (`~` or `/home/ubuntu`).
 Set `TMPDIR` to the disposable directory when tests need disk space; never
 weaken storage-reserve checks to fit a small tmpfs.
 
+# LoRA dataset uploads go to Google Drive (operator rule, 2026-12-12)
+
+- **Upload and training are separate operations.** For “上传训练集”, “先上传，不训练”
+  or “准备训练”, use the website backend and Google Drive. Preparation alone
+  does not authorize a transfer. When upload is requested, stop after verifying
+  the Drive copy. Never submit, queue, schedule or start training implicitly.
+- **No GPU is needed for staging.** Do not rent, claim, probe, SSH into, use or
+  release a GPU, even if a session or bridge is already available. GPU rental
+  and training each require explicit operator authorization. The drawing SSH
+  rule below specifies how to connect when authorized, not permission to do so.
+- Use the backend's existing `novelai` service account, rclone remote and proxy
+  to upload directly to `gdrive:nai-colab/datasets/`. Keep characters separate;
+  follow the existing `shards_<key><MMDD>/` layout with `<key>.tar` and
+  `<key>.sha256`. `loras/` is for weights and `train*/` for training runs.
+  Do not stage in Colab `/content`, use the training API as an uploader, or
+  fall back to a GPU if Drive is unavailable. Stop and report the blocker.
+- Follow the privacy rules above. Use the dedicated exporter for the requested
+  sources only. Respect review edits and exclusions, verify image/caption pairs
+  and checksums locally, then compare Drive file names, sizes and hashes. Never
+  overwrite existing shards or expose credentials, private content or public
+  links. Report paths, counts and verification status; distinguish incomplete
+  transfers from verified uploads.
+
+# Character and style LoRA weight retention (operator rule, 2026-12-13)
+
+- Intermediate weights are temporary loss protection, not library releases.
+  Keep only the latest verified recovery copy per run. Verify its replacement
+  before retiring the previous copy. Never remove files a running trainer or
+  its final verification still needs. Weights alone do not guarantee exact resume.
+- Keep the final LoRA in the website's local library and in Google Drive.
+  Require successful training and matching sizes and SHA-256 on both copies
+  before cleaning up that run's temporary weights. On failure, interruption or
+  uncertain verification, preserve the last good recovery copy. Never prune
+  unrelated runs, shared library objects or explicitly retained versions.
+
+# Character LoRA identity and drawing presets
+
+- Before training, verify each character's display name, intended trigger and
+  source mapping. Never derive a trigger from a timestamp, run ID or shard key.
+  If the authorized sources omit the name or trigger, ask before training.
+- Character training images and captions may be checked under the exceptions
+  above. A caption can omit the shared appearance traits by design. Use the
+  workflow's preset action to carry over the original name and traits without
+  inspecting database records. Check the actual training trigger separately;
+  renaming a file or display label does not change the trigger used in training.
+
+# Colab character LoRA training (startup verified 2026-12-13)
+
+- Only after explicit GPU and training authorization, use the approved Colab
+  runtime and its SSH bridge (`nai2`: pinned port `2302`). For this workflow
+  keep rclone on the website backend. Use an SSH-only bridge without GPU-side
+  rclone, its configuration or LoRA prefetch. This does not change upload rules.
+- Reuse a working native Drive mount across jobs on the same runtime. For a
+  new runtime, run `colab drivemount -s <session> /content/drive` through the
+  backend's existing Colab CLI. Google may require the account owner's browser
+  consent. Wait for confirmation before continuing; never log consent URLs or
+  credentials. Backend rclone access does not authorize the runtime mount.
+- Check `mountpoint -q /content/drive` and the expected files under
+  `/content/drive/MyDrive/nai-colab/`. Neither CLI exit zero nor credential
+  propagation proves a mount. If consent succeeded but the mount is absent,
+  retry mounting once on the same runtime before asking for consent again.
+- Copy and verify the selected tools, character shards and models locally on
+  the GPU before training. Run characters serially on one GPU. Confirm a live
+  trainer and GPU activity before reporting startup. Verify saved weights in
+  Drive before reporting completion. On disconnect, reconcile the assignment
+  and job state before retrying; never duplicate a job or silently rent again.
+
+# Production GPU connection (operator rule, 2026-12-12)
+
+Use SSH bridge port `2302` for every production drawing GPU session.
+Connect from the website backend with `ssh -p 2302 root@127.0.0.1`.
+For an authorized handoff from training to drawing, retain the bridge login
+and include the website's public key via the normal bridge export. Verify the
+pinned host and an actual login with the website connector and its own key.
+A listening port or a successful training login is insufficient. Report
+ComfyUI readiness separately; never bypass host verification.
+
 # GPU for ComfyUI tests (operator rule, 2026-12-05)
 
 Run ComfyUI image tests on a GPU **better than a T4** (e.g. L4, A100, G4 on

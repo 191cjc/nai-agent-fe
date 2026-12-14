@@ -1,0 +1,4 @@
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/baseline.md","reason":"Current external verifier, website finalization and hash deduplication behavior."}
+{"file":".trellis/spec/backend/lora-training-contract.md","reason":"External training isolation and per-run evidence requirements."}
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/contract-map.md","reason":"Read website monitoring, model library, character preset and explicit import sections."}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Private metadata and synthetic disposable storage only."}

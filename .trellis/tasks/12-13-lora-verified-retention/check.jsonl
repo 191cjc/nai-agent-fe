@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Synthetic testing and disk reserve requirements."}
+{"file":".trellis/spec/backend/lora-training-contract.md","reason":"Check independent completion, immutable sources and safe failure handling."}
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/contract-map.md","reason":"Preserve shared library metadata and existing explicit imports."}
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/baseline.md","reason":"No intervention in the external run, no MD5-only final verification."}

@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Check provisioning tests, full offline API suite, Ruff, lock and OpenAPI."}
+{"file":".trellis/spec/backend/remote-comfyui-contract.md","reason":"Review SSH trust, cached files, verified transfer and startup semantics."}
+{"file":".trellis/spec/backend/deployment-contract.md","reason":"Distinguish source validation, actual service release and live GPU checks."}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Review metadata-only checks, private state and disposable fixtures."}

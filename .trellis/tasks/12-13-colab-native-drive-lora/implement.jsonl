@@ -1,0 +1,3 @@
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/baseline.md","reason":"Static differences between release, worktree and host; active trainer isolation."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Carry target identity and content-addressed publication across services."}
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/contract-map.md","reason":"Direct reading map for drawing and training sections beyond the automatic context limit."}

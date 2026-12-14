@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/lora-training-contract.md","reason":"Verify manifest integrity, privacy, no queue or trainer and no overwritten datasets."}
+{"file":".trellis/spec/backend/dataset-review-request-contract.md","reason":"Check accepted caption edits and image review behavior."}
+{"file":".trellis/spec/backend/dataset-review-contract.md","reason":"Verify excluded image slots and retained-pair counts before Drive upload."}
+{"file":".trellis/tasks/12-12-latest-character-sets-upload/research/preflight.md","reason":"Compare both retained sets and target against the preflight evidence."}

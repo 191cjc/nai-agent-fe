@@ -1,0 +1,5 @@
+{"file":".trellis/spec/backend/lora-training-contract.md","reason":"Private exporter boundaries, immutable snapshots and verified transfers only; no controller."}
+{"file":".trellis/spec/backend/dataset-review-request-contract.md","reason":"Apply accepted per-image edits after group captions and preserve mirror decisions."}
+{"file":".trellis/spec/backend/dataset-review-contract.md","reason":"Exclude discarded and purged image slots without renumbering source images."}
+{"file":".trellis/spec/backend/character-workflow-contract.md","reason":"Identify the two role launches and retain both branches of each without mixing workflows."}
+{"file":".trellis/tasks/12-12-latest-character-sets-upload/research/preflight.md","reason":"Reviewed launch grouping, metadata counts and read-only destination evidence."}

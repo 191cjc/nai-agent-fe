@@ -1,0 +1,5 @@
+{"file":".trellis/spec/backend/index.md","reason":"Backend boundaries and required checks."}
+{"file":".trellis/spec/backend/remote-comfyui-contract.md","reason":"Pinned host, provisioning order, Anima selection and LoRA integrity."}
+{"file":".trellis/spec/backend/deployment-contract.md","reason":"Use only the reviewed revision and preserve idle, backup and recovery gates."}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Constrain production database access to permitted metadata."}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Private scratch, synthetic data, frozen dependencies and regression tests."}

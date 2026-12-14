@@ -1,0 +1,2 @@
+{"file":".trellis/spec/backend/remote-comfyui-contract.md","reason":"Scene layout, legacy compatibility and initialization contracts"}
+{"file":".trellis/spec/frontend/workspace-contract.md","reason":"Frontend state and request boundaries"}

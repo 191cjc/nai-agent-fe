@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 7
-- **Last Active**: 2026-11-15
+- **Total Sessions**: 8
+- **Last Active**: 2026-12-13
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~245 | Active |
+| `journal-1.md` | ~267 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 8 | 2026-12-13 | Anima studio prompt controls and web-only release | `f2e0d11` | `main` |
 | 7 | 2026-11-15 | Start Heilong Bailong and Bojiaqiu LoRA training | - | `feat/character-lora-workflow` |
 | 6 | 2026-11-14 | Clarify NovelAI character dataset poses | `bb6da79` | `feat/character-lora-workflow` |
 | 5 | 2026-11-13 | Add shared default NovelAI negative prompt | `b8eedfc` | `feat/character-lora-workflow` |

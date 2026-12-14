@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Synthetic tests and reviewed OpenAPI snapshot."}
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/contract-map.md","reason":"Check acquisition conflicts and compatibility with the pinned bridge."}
+{"file":".trellis/spec/frontend/workspace-contract.md","reason":"Check stale sessions and protected-state cleanup."}
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/baseline.md","reason":"Ensure consent never reaches CLI history or service diagnostics."}

@@ -1,0 +1,2 @@
+{"file":".trellis/spec/backend/remote-comfyui-contract.md","reason":"Validate drawing and training creation without changing history"}
+{"file":".trellis/spec/frontend/workspace-contract.md","reason":"Check frontend preservation, session and API handling"}

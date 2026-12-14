@@ -243,3 +243,25 @@ Provisioned i-2:50371; verified original two roles complete and launched guarded
 ### Next Steps
 
 - Observe Bojiaqiu status, then verify-completion after actual success; preserve all accepted state and keep task in progress.
+
+
+## Session 8: Anima studio prompt controls and web-only release
+<!-- trellis-session: v=2 fp=4a42ed648fb25849 -->
+
+**Date**: 2026-12-13
+**Task**: Anima studio prompt controls and web-only release
+**Branch**: `main`
+
+### Summary
+
+Added per-tag weights, Chinese/English lookup and movable positions in Anima scenes. Retained historical compatibility. Passed 161 synthetic web tests, lint, build and mocked desktop/mobile checks. Released 20261213T120620Z-f2e0d11768cb using --web-only; verified public assets, API readiness and unchanged API and Nginx processes. No GPU, bridge or training operations.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `f2e0d11` | feat(web): streamline Anima scenes with prompt weights and tag lookup |
+
+### Status
+
+[OK] **Completed**

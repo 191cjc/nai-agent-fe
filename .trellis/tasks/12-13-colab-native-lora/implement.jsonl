@@ -1,0 +1,3 @@
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/baseline.md","reason":"Existing selection, lock, fallback and swallowed-error sites."}
+{"file":".trellis/tasks/12-13-colab-native-drive-lora/research/contract-map.md","reason":"Read the complete Anima, transfer and error contracts before changing the Colab branch."}
+{"file":".trellis/spec/backend/api-contract.md","reason":"Fail the request or queued run with a safe, meaningful error."}
