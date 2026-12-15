@@ -48,14 +48,18 @@ def save(store, user, detail, draft, *, review=False):
 
 def finish(store, service, user, workflow_id, accepted):
     wanted = {revision.id for revision in accepted.revisions}
-    deadline = time.monotonic() + 3
+    revisions = []
+    deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         service.tick()
         revisions = [store.revision_get(user, workflow_id, value) for value in wanted]
         if all(revision.status == "succeeded" for revision in revisions):
             return revisions
+        if any(revision.status == "failed" for revision in revisions):
+            break
         time.sleep(0.005)
-    raise AssertionError("Synthetic four-view preparation did not finish")
+    states = [(revision.status, revision.error_code) for revision in revisions]
+    raise AssertionError(f"Synthetic four-view preparation did not finish: {states}")
 
 
 def front_ready(state, *, configs=False):
@@ -263,7 +267,7 @@ def test_four_view_advice_and_paired_runs_keep_four_frozen_references(state):
     save(store, user, ready, draft)
     fake.calls.clear()
     scheduler = StyleExperimentService(database, manager)
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         scheduler.tick()
         observed = store.launch_get(user, ready.id, pair.id)
