@@ -158,7 +158,7 @@ whitespace/context validation and fresh env-free locked web build. Cover
 stable targets/latest text/append-replace/length failure/incomplete settings,
 hidden/reuse/import/session/request races, timer/abort cleanup, focus/keyboard,
 drawer/tab/viewport behavior and unchanged generation/run/history flows.
-No frontend/helper/browser automated tests or paid provider probes. A web-only
+Offline `npm test` (`node --test`) unit tests are allowed; no browser E2E tests or paid provider probes. A web-only
 release verifies committed/build sources, exact public assets/health and old
 hash retention with unchanged live API pointer/PID. Interaction and actual AI/
 search content remain operator acceptance.

@@ -168,8 +168,8 @@ SQLite migration or provider argument is needed.
   repeated migration/readiness and backups include snapshot records. OpenAPI
   exact additive snapshot has no construction/provider/file side effects.
 - Full offline backend frozen sync/pytest/Ruff/lock; web ESLint/TypeScript,
-  affected-source review and fresh env-free build. No frontend/helper/browser
-  automated tests or paid probes. Real interaction remains operator acceptance.
+  affected-source review and fresh env-free build. Offline `npm test` (`node --test`) unit tests are allowed; no browser E2E
+  tests or paid probes. Real interaction remains operator acceptance.
 
 ## Wrong vs Correct
 

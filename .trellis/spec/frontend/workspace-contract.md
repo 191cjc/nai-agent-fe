@@ -328,9 +328,10 @@ explicit atomic append/replace import with visible character target mapping.
 
 ## Tests Required
 
-- The operator requested no frontend automated or browser testing for this
-  task. Review the source and API contract manually; do not claim unrun
-  runtime, browser, lint, type-check, or build verification.
+- Offline frontend unit tests (`npm test`, `node --test`) are allowed (no
+  browser E2E runner is configured). Review the source and API contract
+  manually; do not claim unrun runtime, browser, test, lint, type-check, or
+  build verification.
 - Existing lint/type-check and environment-free production builds are valid
   static checks. Review left-panel disclosure/focus, terminal notification
   deduplication, resumed/expired-image results, pending pagination (success and

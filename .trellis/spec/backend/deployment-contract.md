@@ -420,9 +420,9 @@ production service startup or real provider availability.
 
 - Static checks may validate the unit, Nginx syntax, shell examples and a
   `/novelai/` web build. Validate both npm lockfiles' URL schemes and integrity
-  fields, and the `uv` lock's package URLs, before installing. The operator
-  requested no frontend automated or browser tests; no deployment check may
-  call a paid provider.
+  fields, and the `uv` lock's package URLs, before installing. Offline frontend unit
+  tests (`npm test`, `node --test`) are allowed; do not run browser-based
+  automated deployment checks or call a paid provider.
 - Before production release, the operator must install the actual release,
   verify systemd startup/readiness and Nginx HTTPS routing, check login and
   owner-scoped history, and rehearse backup/restore in a disposable directory

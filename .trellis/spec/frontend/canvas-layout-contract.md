@@ -146,9 +146,8 @@ fresh env-free locked build. Review new/partial/multiple results, download/index
 drawer overlay/unchanged canvas bounds, disclosure/focus/form semantics,
 history reuse/resume, saved cache races,
 character disclosure/add/delete, preserved selections and hidden assistant cleanup,
-all active/uncertain/failed/logout states and narrow/short scrolling. Respect
-the operator restriction against frontend/helper/browser automated tests or
-paid probes. Visual/desktop/mobile interaction remains operator acceptance.
+all active/uncertain/failed/logout states and narrow/short scrolling. Offline `npm test` (`node --test`) unit tests are allowed; no browser E2E
+tests or paid probes. Visual/desktop/mobile interaction remains operator acceptance.
 
 ## Wrong vs Correct
 

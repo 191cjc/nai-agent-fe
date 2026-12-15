@@ -19,6 +19,7 @@ This directory contains guidelines for frontend development. Fill in each file w
 | [Hook Guidelines](./hook-guidelines.md) | Custom hooks, data fetching patterns | In use |
 | [State Management](./state-management.md) | Local state, global state, server state | In use |
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | In use |
+| [Testing, Privacy & GPU Experiment Guidelines](../guides/testing-and-experiment-guidelines.md) | Data privacy matrix, L1–L4 testing methods, and GPU/gallery SOP | In use |
 | [Type Safety](./type-safety.md) | Type patterns, validation | In use |
 | [Web Workspace Contract](./workspace-contract.md) | Same-origin paths, auth state and retained-result viewing | In use |
 | [Saved Character LoRA Workflow](../backend/character-workflow-contract.md) | Saved three-stage dialog, explicit revision/advice application and selected-provider dataset launches | In use |

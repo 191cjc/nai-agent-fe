@@ -133,7 +133,7 @@ cleanup, failed unlink/manifest update with explicit retry, restore races, cache
 and concurrent thumbnail serving, and no paid calls. Review/update deterministic
 OpenAPI and the TypeScript consumer deliberately.
 
-No frontend/helper/browser automated tests or live private-image probes. Use
+Offline `npm test` (`node --test`) unit tests are allowed; no browser E2E tests or live private-image probes. Use
 independent source review, ESLint/TypeScript, and an env-free staged production
 build. Operator interaction remains the final runtime acceptance.
 

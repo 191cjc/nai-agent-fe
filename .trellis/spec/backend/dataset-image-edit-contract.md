@@ -95,14 +95,14 @@ missing/purged targets, purge-write serialization, list/detail cover parity,
 schema19 upgrade/retry/restart/online backup, cascade, and no extra provider calls.
 Review deterministic Python3.14 OpenAPI and the TypeScript consumer together.
 
-Existing workspace/review contracts prohibit frontend/helper/browser automated
-tests. Independently source-review progressive review patch replay, matching
+Offline `npm test` (`node --test`) unit tests are allowed (no browser E2E
+tests; see `frontend/quality-guidelines.md`). Independently source-review progressive review patch replay, matching
 retained results, covers/cache reuse, the original-size Canvas transform,
 sanitization, all export entry points, Save orientation cancellation, and
 selection/session/purge races. Run ESLint/TypeScript and a fresh env-free staged
 production build. Operator interaction remains the runtime acceptance step.
 All disposable verification directories belong privately under `/var/tmp` and
-must be removed. Never inspect real private records, images, captions, or ZIPs.
+must be removed. Real-data inspection outside tests follows the tiered privacy policy in `AGENTS.md`.
 
 ## Wrong vs Correct
 

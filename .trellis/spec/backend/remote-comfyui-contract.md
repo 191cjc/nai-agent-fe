@@ -856,12 +856,22 @@ in-flight SFTP partial.
 
 ## Test and training bridge isolation (2026-12-15)
 
-- **Port reservation:** `127.0.0.1:2302` is reserved exclusively for production
-  online drawing (`nai2`). All non-production GPU tasks (ComfyUI image tests,
-  experiments and external LoRA training) MUST bind their SSH-only local bridge
-  to a free port in **`127.0.0.1:2400`–`2410`** (forwarding to remote
-  `127.0.0.1:2223` with the pinned host key, no GPU-side rclone, no LoRA
-  prefetch). Never bind `2302` while running a test or training job.
+- **Independent lifecycle (default):** Separate tests/experiments manage their
+  own GPU rental, session name, `2400`–`2410` bridge port, and release
+  independently; never interfere with or stop another active test/training session.
+- **Port reservation & bridge isolation:** `127.0.0.1:2302` is reserved
+  exclusively for production online drawing (`nai2`). All non-production GPU
+  tasks MUST reserve a free port in **`127.0.0.1:2400`–`2410`** (using
+  `./scripts/gpu-test/port_lease.py`) and run a standalone SSH-only bridge
+  wrapper under a private `novelai`-owned `0700` directory in `/var/tmp`
+  (forwarding to remote `127.0.0.1:2223` with the pinned host key, no GPU-side
+  rclone, no LoRA prefetch). Never bind `2302` during a test/training job, and
+  never modify the SHA-256-pinned scripts in `/var/lib/novelai/colab-bridge/`.
+  When releasing, run `colab.sh stop -s <session>` (**never `stop --all`**),
+  confirm twice consecutively with `colab.sh sessions` plus `colab.sh usage`,
+  and call `port_lease.py release --session <session>`. See
+  [Testing, Privacy & GPU Experiment Guidelines](../guides/testing-and-experiment-guidelines.md)
+  for the full 6-stage GPU and test gallery SOP.
 - **Pre-grab release policy check:** Before grabbing/renting a GPU or running a
   GPU task, the assistant must explicitly ask the operator whether to release
   the GPU after completion or retain it. Never assume either behavior silently.

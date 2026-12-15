@@ -20,74 +20,90 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 <!-- TRELLIS:END -->
 
-# Database and training-set privacy (operator rule)
+# Data privacy and access policy (operator rule, updated 2026-12-15)
 
-Real database contents and generated training-set contents are the operator's
-private data. AI assistants must **never read, open, view, decode, print,
-summarise or upload their concrete content or images**. This applies to local,
-production and remote storage, including copies, backups and exports.
+Access is governed by **content sensitivity** rather than a blanket ban on SQLite.
+These rules apply across **local, production, remote GPU, and Google Drive
+storage**, including all copies, backups, staging directories, and exports. For the
+full table/column matrix (verified against `migrations/0001–0033`) and log
+redaction checklist, see `.trellis/spec/guides/testing-and-experiment-guidelines.md`.
 
-- Protected database content includes stored prompts, captions, prompt
-  snapshots, run definitions, recipe values, generation settings, provider
-  request payloads and authentication data. Do not inspect actual record
-  values or raw SQLite, WAL/SHM, backup or dump contents.
-- Protected training-set content includes generated images (PNG/JPEG and
-  thumbnails), reference images, caption `.txt` files, exported dataset zips
-  and their contents, including files in `generation-images/`,
-  `reference-images/` and training/export staging directories.
-- Do not access this content indirectly through scripts, tools, delegated
-  agents, browser previews, API responses or logs. Do not dump tables, sample
-  real records, extract archives, preview images, perform OCR or decode image
-  data to understand the data format.
-- Allowed: file names, counts, sizes, checksums, timestamps, schema/table/column
-  names, status fields and other non-content metadata only. Any inspection
-  must exclude private text, payloads and image bytes.
-- **Understand formats through code**: read SQL migrations, models, type
-  definitions, serializers, export code and specs instead of real records or
-  generated datasets.
-- Debug and verify with synthetic fixtures, disposable test databases populated
-  only with synthetic data, or the mock-based test suite, never with real sets
-  or database records. If a task truly needs content inspection, stop and ask
-  the operator to check it themselves.
-- Source code, built-in prompt libraries in the repo, specs and synthetic test
-  fixtures are not private training-set content.
-- Automated scoring (operator authorization, 2026-11-18): a dedicated scoring
-  program may read generated candidate images on the GPU host to filter
-  training candidates, using models such as a head/person detector, the WD14
-  tagger, CCIP character similarity and an anime aesthetic scorer. It may
-  return only file names, numeric scores, head counts and probabilities of an
-  explicit, fixed list of tags. Assistants must not view the images or request
-  full tag dumps, captions or any other image-derived description.
-- Character training sets (operator authorization, 2026-11-19): assistants
-  may view the images and caption files of **character** LoRA training sets
-  (including the earliest sets used to train the Aoqi character LoRAs and
-  their source manifests) to work out character features and prompts.
-  Still forbidden: **style** LoRA training sets (e.g. the aoqistyle set) and
-  final generated output images (test galleries, ComfyUI outputs,
-  `generation-images/` content not listed in a character training-set
-  manifest). Database records remain off-limits.
-- Automated caption supplementation (operator authorization, 2026-11-20): a
-  dedicated program on the GPU host may run an open-source tagger (e.g. WD14)
-  on style training images and append missing tags to the training captions,
-  excluding a fixed list of style/rendering tags. Assistants may see only
-  aggregate counts (e.g. average tags added), never per-image tags, captions or
-  images.
-- Reference images (operator authorization, 2026-11-23): assistants may view
-  the images in the owner reference-image library (`reference-images/`, i.e.
-  uploaded references and results set as references) to diagnose character
-  features and prompts.
-- Character training sets and workflow views (operator authorization,
-  2026-11-23, extends the 2026-11-19 rule): assistants may view
-  - all **character** training-set content in the project: images and caption
-    files produced by character dataset runs (character LoRA workflow launches
-    and character dataset runs, GPT and NovelAI branches), their exports and
-    staging copies, whether or not they are listed in a manifest;
-  - the view images of character LoRA workflows (front, side, back and
-    left/right view revisions, confirmed or not).
-  Still forbidden: **style** training sets (e.g. the aoqistyle set) and their
-  captions, non-character generated outputs (test galleries, ComfyUI scene
-  outputs, style experiments), and database records (traits, design notes,
-  prompts and other stored text).
+- **RED — Strictly forbidden** (never read, open, view, decode, print, summarize,
+  upload, fetch, or access indirectly via scripts, subagents, browsers, OCR, or
+  unfiltered logs):
+  - **Style/general prompts and training words:** stored prompts, snapshots, recipe
+    values, style presets, upstream `provider_request_json`, ComfyUI run/scene/
+    template/plan prompt JSONs, `comfy_pose_presets.base_prompt` and
+    `figures_json[*].action`; style training-set caption `.txt` files and per-image
+    tags; `review_tag_filters.patterns_json` and
+    `dataset_review_requests.tag_filter_json`; non-character or unverified
+    `caption_overrides` and `image_caption_tags`; style or unverified
+    `dataset_review_requests` / `dataset_review_items` contents (only `id`,
+    `status`, `action`, and `COUNT(*)` may be queried); model metadata headers
+    (e.g. `.safetensors` headers).
+  - **Style training images & style-LoRA outputs:** style LoRA training sets (e.g.
+    `aoqistyle`, `kind='style'`) and thumbnails; all images generated with a style
+    LoRA (test gallery `/srv/novelai-test/`, ComfyUI outputs `comfy-images/` and
+    remote outputs, matching `generation-images/`, plus thumbnails); any generated
+    image whose origin cannot be confirmed non-style-LoRA; exported ZIP/TAR
+    archives of protected sets; `comfy-base-uploads/` (uploaded repaint base images
+    and thumbnails). **Never open the test gallery in a browser.**
+  - **Image links:** `provider_image_links.links_json` (upstream signed download
+    links) and any direct, signed, or preview URL pointing to style training images
+    or style-LoRA-generated images. *(Sharing the gallery entry URL
+    `https://www.firesoul.cn/novelai/test/#files/<exp>` with the operator for
+    self-review is allowed; never open or fetch it.)*
+  - **Credentials, consent URLs & raw sensitive logs:** `.env` / `.env.local`,
+    `/etc/novelai`, `access_tokens`, `browser_sessions`, API keys, OAuth secrets,
+    SSH private keys, rclone configs, Google Drive `colab drivemount` consent URLs,
+    unfiltered logs/tracebacks containing forbidden content, and browser-local
+    comic lettering text.
+- **YELLOW — Controlled access:**
+  - **⚠️ Yellow warning (ask before viewing):** (1) Ordinary generated images
+    **confirmed not** to use a style LoRA (including direct NovelAI
+    `generation-images/` and non-style-LoRA `comfy-images/`); (2) pure 3D
+    mannequin renders and masks (e.g. `pose_4px.png`, `mask_*.png`,
+    `vrm_v3_preview`, `comfy-pose-renders/`). Never view directly: emit a `⚠️`
+    warning with exact files/paths and reason, and wait for explicit per-request
+    operator approval.
+  - **Restricted automated GPU pipelines:** (1) Candidate scoring (2026-11-18) may
+    read candidate images and return only file names, numeric scores, head counts,
+    and probabilities of an explicit fixed tag list (no full tag dumps, captions,
+    or image descriptions); (2) style caption supplementation (2026-11-20) may run
+    an open-source tagger on style images excluding a fixed style/rendering list
+    and return only aggregate counts (no per-image tags, captions, or images).
+- **GREEN — Directly allowed:**
+  - **Character training sets & character words** (2026-11-19 / 2026-11-23): images
+    and caption `.txt` files of all character LoRA training sets (GPT, NovelAI, and
+    Gemini branches, exports, staging copies, early Aoqi sets, and source
+    manifests); `comfy_character_presets` (all columns, including `positive`/
+    `negative`); `caption_overrides`, `image_caption_tags`, and
+    `dataset_review_requests` (excluding `tag_filter_json`) /
+    `dataset_review_items` **when confirmed to belong to a character training set**.
+  - **Character LoRA workflow data:** all 5 `character_workflow*` tables (full
+    contents including JSON fields) and workflow view revision images (front/side/
+    back/left/right, confirmed or not).
+  - **Reference-image library** (2026-11-23): `reference-images/` (uploaded
+    references and results set as references).
+  - **Names, metadata & code:** dataset/collection/experiment/model/template/preset
+    /workflow names, triggers; file names, counts, sizes, dimensions, SHA-256,
+    timestamps, status, error codes, elapsed time, processes, permissions,
+    schema/table/column names, row counts; source code, built-in prompt libraries,
+    specs, SQL migrations, and synthetic fixtures.
+  - **GREEN with redaction:** `comfy_profiles.definition_json`,
+    `comfy_provision_jobs.log_text`, and `users` — redact any embedded URL
+    credentials/tokens, sensitive `label` values, or secret host fragments before
+    printing.
+- **Unverified origin defaults to RED.** If you cannot prove an image or row is
+  outside RED scope, treat it as RED.
+- **SQLite read-only guardrails:** Never run `SELECT *` or `sqlite3 .dump`, and
+  never read or scan raw `.db`, `-wal`, `-shm`, or backup files. Check
+  `migrations/*.sql` first, open read-only (`mode=ro` or `PRAGMA query_only = ON`),
+  and `SELECT` only explicitly allowed columns. Never write production SQLite
+  without explicit authorization.
+- **Automated tests stay synthetic:** `pytest`, `node --test`, and `deploy/tests`
+  must always use synthetic fixtures and disposable SQLite/temp directories — never
+  production SQLite or real media.
 
 # Temporary verification directories (operator rule)
 
@@ -139,16 +155,71 @@ weaken storage-reserve checks to fit a small tmpfs.
   If the authorized sources omit the name or trigger, ask before training.
 - Character training images and captions may be checked under the exceptions
   above. A caption can omit the shared appearance traits by design. Use the
-  workflow's preset action to carry over the original name and traits without
-  inspecting database records. Check the actual training trigger separately;
+  workflow's preset action to carry over the original name and traits instead of
+  manually copying from the database (follow the privacy policy above for any
+  read-only SQLite lookup). Check the actual training trigger separately;
   renaming a file or display label does not change the trigger used in training.
 
-# Colab character LoRA training (startup verified 2026-12-13)
+# GPU tests, experiments and non-production tasks (operator rule, 2026-12-15)
 
-- Only after explicit GPU and training authorization, use the approved Colab
-  runtime and its SSH bridge (`nai2`: pinned port `2302`). For this workflow
-  keep rclone on the website backend. Use an SSH-only bridge without GPU-side
-  rclone, its configuration or LoRA prefetch. This does not change upload rules.
+- **Independent GPU lifecycle per test (default).** Separate tests and
+  experiments are independent of one another. Unless the operator explicitly
+  specifies otherwise, each test manages its own GPU rental, session name,
+  temporary bridge port (`127.0.0.1:2400`–`2410`), and post-task release
+  independently — do not reuse, wait on, share, modify or release another
+  running test/training session's GPU (e.g. if `nai2` is busy, allocate a
+  separate session such as `nai3` on another free port in `2400`–`2410` and
+  only release that own session when done).
+- **Ask release policy BEFORE grabbing or running.** Before grabbing/renting a
+  GPU or executing any GPU task (ComfyUI image tests, experiments, or LoRA
+  training), explicitly ask the operator **whether to release the GPU after the
+  task finishes** (and confirm GPU tier and task scope). Never grab, keep or
+  release a GPU silently.
+- **Bridge port isolation (`2400`–`2410`).** Reserve an available loopback port
+  in **`127.0.0.1:2400`–`2410`** via `./scripts/gpu-test/port_lease.py` (never
+  `2302`), and run a standalone SSH-only bridge wrapper in a private
+  `novelai`-owned `0700` dir under `/var/tmp` with pinned host-key verification
+  and without GPU-side rclone, its configuration or LoRA prefetch. Never modify
+  the SHA-256-pinned scripts in `/var/lib/novelai/colab-bridge/` (`bridge.sh`,
+  `remote-setup.sh`, `mount-drive.py`), and do not touch port `2302` or disturb
+  an active production drawing bridge.
+- **GPU tier for ComfyUI tests.** Run ComfyUI image tests on a GPU **better
+  than a T4** (e.g. L4, A100, H100, G4 on Google Colab, or a 4090-class rented
+  host). A T4 is too slow for the project's repaint scenes (about 15 minutes
+  per image for a two-figure upload repaint with 1.5x AI upscale and face
+  detailing). If no better GPU is available, tell the operator and ask before
+  falling back to a T4; do not silently start one. Match GPU tier to the task
+  without stretching unmeasured estimates (L4 23 GB suits converged ~1.0 MP
+  low-VRAM batch runs only; use A100/H100 for divergent exploration, larger
+  canvases, or heavy graphs; run a 1-image smoke test for unmeasured configs).
+- **Testing & gallery SOP.** For code checks use `./scripts/check.sh`. For GPU
+  experiments, incremental verified sync, and `/srv/novelai-test/files/<exp>/`
+  gallery publishing (`ubuntu:www-data`, `2750` dirs, `0640` files, `www-data`
+  read check), follow `.trellis/spec/guides/testing-and-experiment-guidelines.md`.
+- **Post-task handling and optional handoff to `2302`.**
+  - If the operator chose **release after completion**: once outputs/weights
+    are verified on the server, tear down the `2400`–`2410` bridge, run
+    `colab.sh stop -s <session>` (**never `colab.sh stop --all`**), verify
+    twice consecutively with `colab.sh sessions` plus `colab.sh usage`, and run
+    `./scripts/gpu-test/port_lease.py release --session <session>`.
+  - If the operator chose **keep for later use**: leave the runtime on its
+    `2400`–`2410` bridge. Switch the bridge onto production port **`2302`**
+    **only** when the operator explicitly asks to make that GPU available for
+    online website drawing (following the Production GPU connection rule below).
+
+# Colab character LoRA training (startup verified 2026-12-13; updated 2026-12-15)
+
+- Only after explicit GPU authorization, training authorization, and explicit
+  operator confirmation of **whether to release the GPU after completion**,
+  acquire the approved Colab runtime and expose its SSH-only bridge on a free
+  local port in **`127.0.0.1:2400`–`2410`** (NOT `2302`; keep `2302` reserved
+  for online drawing until an explicit post-training handoff). If `nai2` is
+  idle and the operator may later hand the GPU off to online drawing, allocate
+  under session `nai2` while still binding the local bridge to `2400`–`2410`;
+  if `nai2` is already in use for production drawing, use a separate test/train
+  session name and never disturb `2302`. Keep rclone on the website backend;
+  use an SSH-only bridge without GPU-side rclone, its configuration or LoRA
+  prefetch. This does not change upload rules.
 - Reuse a working native Drive mount across jobs on the same runtime. For a
   new runtime, run `colab drivemount -s <session> /content/drive` through the
   backend's existing Colab CLI. Google may require the account owner's browser
@@ -164,20 +235,21 @@ weaken storage-reserve checks to fit a small tmpfs.
   Drive before reporting completion. On disconnect, reconcile the assignment
   and job state before retrying; never duplicate a job or silently rent again.
 
-# Production GPU connection (operator rule, 2026-12-12)
+# Production GPU connection (operator rule, updated 2026-12-15)
 
-Use SSH bridge port `2302` for every production drawing GPU session.
-Connect from the website backend with `ssh -p 2302 root@127.0.0.1`.
-For an authorized handoff from training to drawing, retain the bridge login
-and include the website's public key via the normal bridge export. Verify the
-pinned host and an actual login with the website connector and its own key.
-A listening port or a successful training login is insufficient. Report
-ComfyUI readiness separately; never bypass host verification.
-
-# GPU for ComfyUI tests (operator rule, 2026-12-05)
-
-Run ComfyUI image tests on a GPU **better than a T4** (e.g. L4, A100, G4 on
-Google Colab, or a 4090-class rented host). A T4 is too slow for the project's
-repaint scenes (about 15 minutes per image for a two-figure upload repaint
-with 1.5x AI upscale and face detailing). If no better GPU is available, tell
-the operator and ask before falling back to a T4; do not silently start one.
+Local SSH bridge port **`2302`** (`ssh -p 2302 root@127.0.0.1`, session `nai2`)
+is reserved exclusively for production online drawing. Non-production tests,
+experiments and training runs must stay on `127.0.0.1:2400`–`2410`.
+Only when the operator explicitly requests handing off a retained test/training
+GPU to online website drawing:
+1. Confirm the prior job has finished, artifacts are verified, GPU compute is
+   idle, and port `2302` is unoccupied.
+2. Rebind the SSH-only bridge of that same existing runtime from `2400`–`2410`
+   to `127.0.0.1:2302` (tearing down the temporary `2400`–`2410` forward
+   without stopping or recreating the Colab runtime), retaining the bridge
+   login, pinned `host_ed25519` host key, and website public keys via the
+   normal bridge export (still without GPU-side rclone or LoRA prefetch).
+3. Verify the pinned host fingerprint and an actual login with the website
+   connector and its own key on `127.0.0.1:2302`. A listening port or a
+   successful training/test login is insufficient. Report ComfyUI readiness
+   separately; never bypass host verification.

@@ -8,8 +8,13 @@ builders that apply those edits. An offline program (WD14 tagger, CCIP, aestheti
 scorer, head detector on the GPU host) proposes changes; nothing changes a training
 set until the owner accepts an item on the 「训练集修改请求」 page.
 
-Request contents (titles, tags, reasons, scores) are training-set metadata: assistants
-never read real requests or the database; develop and verify with synthetic data only.
+Privacy follows the tiered policy in `AGENTS.md` (updated 2026-12-15): requests/items
+confirmed to belong to a **character** training set may be inspected (excluding
+`dataset_review_requests.tag_filter_json`, which is always RED along with
+`review_tag_filters.patterns_json`). For **style** training sets or unverified-origin
+requests, request contents (`title`, `thresholds_json`, `score_keys_json`, `tags_json`,
+`applied_tags_json`, `reason`, `scores_json`) remain RED — only `id`, `status`,
+`action`, and `COUNT(*)` may be queried. Develop and verify with synthetic data only.
 
 ## Signatures
 

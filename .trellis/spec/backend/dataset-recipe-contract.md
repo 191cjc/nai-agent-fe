@@ -192,8 +192,9 @@ the 4,000/4,001 item boundary separate because they establish different contract
   recipe rows in one transaction and prints `{"deleted_recipes": N}`. It never loads
   recipe values, removes runs/jobs/images, or runs as a migration/startup hook. Existing
   runs keep frozen items; a fresh editor without saved recipes opens the new template.
-- Verification uses invented recipes and disposable databases only. Never inspect
-  real prompts, captions, dataset images or database payloads to validate a reset.
+- Verification uses invented recipes and disposable databases only. Real-data
+  inspection outside tests follows `AGENTS.md` (saved `dataset_recipes.recipe_json`
+  and style/general prompts, captions, images, and links remain RED).
 
 ## Partition import/export (web only, 2026-11-13)
 
@@ -272,7 +273,8 @@ the 4,000/4,001 item boundary separate because they establish different contract
 - Validate with synthetic attribute/style-tag save/sample/queue fixtures, costume and
   pose constraints, plus web lint/type-check and an environment-free production
   build. Review browser attribute/style editing and selection behavior from
-  source; do not add frontend/helper/browser automated tests or inspect real data.
+  source (offline `npm test` unit tests are allowed; no browser E2E tests, and
+  tests never inspect real data — see `AGENTS.md`).
 
 ## Per-item negative prompt edits (2026-11-13)
 
@@ -414,8 +416,8 @@ Sampler tests prove a valid >128-record trace survives sample-to-item round-trip
 Default-recipe resource assertions use the shared `MAX_DRAW_RECORDS` ceiling;
 they must not reintroduce the retired 128-record truncation as an expected bound.
 Web uses ESLint/TypeScript, independent source review of coverage/versions/partial
-states/mount limits, and a fresh private `/var/tmp` env-free locked build. Do not
-add or run frontend/helper/browser automated tests or real-data previews.
+states/mount limits, and a fresh private `/var/tmp` env-free locked build. Offline `npm test` (`node --test`) unit tests are allowed; do not run browser
+E2E tests or real-data previews.
 
 ### Wrong vs Correct
 

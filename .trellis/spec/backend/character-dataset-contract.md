@@ -305,8 +305,9 @@ This replaces the shared character library and default style pool above.
   retain API during web fallback. No DB migration. Wait for idle jobs/runs before
   any production restart under the operator's no-interruption requirement.
 - Verification uses synthetic images, disposable SQLite and fake advice streams.
-  No real reference/dataset probes or paid calls; frontend validation is source
-  review, lint/TypeScript and a fresh env-free build, with no frontend tests.
+  No real reference/dataset probes or paid calls; frontend validation is offline
+  `npm test` (`node --test`), source review, lint/TypeScript and a fresh
+  env-free build (no browser E2E tests).
 
 
 ## Danbooru-compatible style pools & crispness wrapper (2026-12-10)

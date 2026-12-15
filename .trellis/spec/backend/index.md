@@ -49,6 +49,7 @@ templates and do not establish project conventions.
 ## Pre-Development Checklist
 
 - Read [Quality Guidelines](./quality-guidelines.md) for backend verification.
+- Read [Testing, Privacy & GPU Experiment Guidelines](../guides/testing-and-experiment-guidelines.md) for the SQLite privacy matrix, unified `./scripts/check.sh` gate, and GPU/gallery SOP.
 - Read the API, provider, database, advice or deployment contract listed above
   when the change touches that boundary.
 - Read `.trellis/spec/guides/index.md` and the active task's PRD/design/plan.

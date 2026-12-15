@@ -109,8 +109,8 @@ owner isolation/deletion, reserved capacity under concurrency/cancel/shutdown,
 pre-admission refusal, exact grouping/metadata bounds, duplicate prevention,
 huge ordinal sort/pagination and unchanged flat/native provider arguments.
 Full frozen offline pytest/Ruff/lock and deterministic reviewed OpenAPI apply.
-Frontend uses static/source review and env-free build; no browser/helper tests
-or paid generation/advice. Real operator interaction stays a separate gate.
+Frontend uses offline `npm test` (`node --test`), static/source review, and an
+env-free build; no browser E2E tests or paid generation/advice. Real operator interaction stays a separate gate.
 
 ## Wrong vs Correct
 
@@ -189,7 +189,7 @@ Bad: serving a sidecar after its original is deleted or exposing it via Nginx.
 Tests: synthetic `test_thumbnails.py`, retention and purge regressions must cover
 restart/no-source-read, owner isolation, byte/entry eviction, reserve admission,
 symlinks/corrupt cache, write/rename failure with no temp leak, same-key coalescing,
-purge races and derivative retry after original absence. Never inspect real media.
+purge races and derivative retry after original absence. Real-media inspection outside tests follows the tiered privacy policy in `AGENTS.md`.
 
 Wrong: decode the original before a cache lookup, or return early from purge when
 the PNG is absent. Correct: lazy source loading and idempotent derivative cleanup.

@@ -11,7 +11,9 @@ npm run build       # tsc --noEmit && vite build (use NAI_WEB_BASE_PATH=/novelai
 
 From the repository root, `./scripts/check.sh fast` runs `npm test` and
 `npm run typecheck` alongside backend/deploy checks; `./scripts/check.sh full`
-runs `npm run lint`.
+runs `npm run lint`. See [Testing, Privacy & GPU Experiment Guidelines](../guides/testing-and-experiment-guidelines.md)
+for the cross-layer L1–L4 testing and privacy rules (offline `npm test` unit tests apply across `apps/web`; browser E2E checks
+remain unconfigured).
 
 ## Testing Expectations
 

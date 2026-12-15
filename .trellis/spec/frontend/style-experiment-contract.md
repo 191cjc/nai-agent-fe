@@ -131,8 +131,8 @@ absent/false preserves the legacy contracts below.
 
 ## Verification Required
 
-Respect operator restriction: no frontend/helper automated tests or browser
-work. Use ESLint/TypeScript, full source review and a fresh explicit env-free
+Offline `npm test` (`node --test`) unit tests are allowed; no browser E2E
+automation. Use ESLint/TypeScript, full source review and a fresh explicit env-free
 build. Review entry/failed entry, creation ambiguity, active conflict, first
 failure/seed, Stop races, disconnected polls, current/terminal comparison,
 logout success/failure, stale session responses, draft/coordinate edits and

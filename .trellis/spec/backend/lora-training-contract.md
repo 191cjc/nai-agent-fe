@@ -89,9 +89,11 @@ style/Longzhu operation in `/home/ubuntu/lora-kit/aoqi_training_1109_v3/`.
 ## Contracts
 
 - Operator authorization permits dedicated exporter/trainer programs to consume
-  and transfer private data. Assistants inspect names, counts, sizes, timestamps,
-  status and hashes only. Never inspect images, captions, database prompt text,
-  private logs or model metadata headers. Redirect program diagnostics privately.
+  and transfer private data. Follow the tiered privacy policy in `AGENTS.md`:
+  never inspect style/general prompts, style captions/images, image links,
+  private unfiltered logs, or model metadata headers; non-prompt SQLite metadata,
+  character training sets, and character workflows follow the allowlist rules in
+  `AGENTS.md`. Redirect program diagnostics privately.
 - `plan.json` fixes source runs, job order and training identity; `prepared.json`
   pins its SHA-256 and every manifest. Export honors owner-scoped caption
   overrides, discards and pending/completed purges, without changing source data.
@@ -199,7 +201,9 @@ final-only backup for the tail separately from the predecessor's backup count.
   explicitly authorized A100. It is not part of Drive uploads. Never acquire a
   GPU or start training implicitly. Keep the `nai2` bridge's LoRA prefetch off.
 - **Signature:** `python3 -B launch.py --setup-only` on the backend uses the
-  pinned bridge on port 2302 and sends only `setup.sh`. Use a fresh private
+  pinned bridge on port 2302 *(historical 2026-12-13 diagnostic; current
+  non-production runs must bind `127.0.0.1:2400`–`2410` per `AGENTS.md`)* and
+  sends only `setup.sh`. Use a fresh private
   operation directory, separate from any previous dispatch. Omit the trainer,
   acquisition and data preparation scripts from the diagnostic package.
 - **Contract:** Run environment setup, `c1402`, `c1307`, then models serially.

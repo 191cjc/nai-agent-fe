@@ -84,8 +84,8 @@ Fake-only backend regressions verify strict values/allowlist/structured preceden
 RPC/session/auth/status/timeout/compression/size/no-retry, service TTL/concurrency/
 failure/cancellation and route auth/no-store/OpenAPI without side effects.
 Preserve full existing paid-generation tests. Run full frozen offline pytest,
-Ruff and lock checks. Web verification uses lint/TypeScript and source lifecycle/
-responsive review; no frontend/helper automated tests or browser automation.
+Ruff and lock checks. Web verification uses `npm test` (`node --test`), lint/TypeScript, and source
+lifecycle/responsive review; no browser E2E automation.
 Publish API-first with schema4-compatible backup/idle/config/image gates; any
 live balance probe is read-only and must never generate an image/advice turn.
 

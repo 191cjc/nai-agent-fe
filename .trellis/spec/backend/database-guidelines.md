@@ -28,7 +28,7 @@ generated image bytes to it.
   directories or change the process-wide umask.
 - Admin migrations run before API readiness. DB schema lives in the ordered SQL
   files under `migrations/`, from `0001_auth.sql` through
-  `0029_review_tag_filters.sql`, with `PRAGMA user_version` and transactional scripts.
+  `0033_comfy_run_variants.sql`, with `PRAGMA user_version` and transactional scripts.
   Store job parameters, effective
   seed, timestamps and outcome, including optional experiment metadata in
   settings_json. Durable compact run/cursor/seed/Stop state uses the schema3 run table; see
@@ -215,3 +215,7 @@ discovery or testing. Once schema17 has committed, keep its compatible API.
 ## Durable 3D Pose Sidecar JSON
 
 `comfy-character-bodies/` (`presets.py`) and `comfy-pose3d-presets/` (`pose3d_presets.py`) store durable owner-scoped 3D mannequin metadata beside SQLite to avoid unnecessary schema bumps. Because `novelai-admin backup` snapshots only SQLite (excluding image bytes and sidecars), run `novelai-admin backup-sidecars <dest.tar.gz>` (exclusive `0600` archive, skipping symlinks and ephemeral `comfy-pose-renders/`) alongside SQLite backups.
+
+## Assistant Read-Only Inspection (2026-12-15)
+
+Production SQLite is not off-limits as a whole for read-only inspection: follow the tiered privacy matrix in `AGENTS.md` and [Testing, Privacy & GPU Experiment Guidelines](../guides/testing-and-experiment-guidelines.md). Always check `migrations/*.sql` first, open read-only (`mode=ro` or `PRAGMA query_only = ON`), and `SELECT` only explicitly allowed columns. Never run `SELECT *`, `sqlite3 .dump`, or scan raw `.db`/`-wal`/`-shm`/backup files, and never write production SQLite without explicit operator authorization. Automated tests still use disposable synthetic SQLite only. Ephemeral `comfy-pose-renders/` mannequin images fall under the YELLOW ask-before-viewing tier.

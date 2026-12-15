@@ -315,8 +315,11 @@ review/export views keep ownership of result actions.
 
 ## 6. Tests Required
 
-Use disposable synthetic SQLite/files, fake image/advice providers and existing
-offline HTTP boundaries. Never inspect real database/media/export content.
+Automated tests must use disposable synthetic SQLite/files, fake image/advice
+providers and existing offline HTTP boundaries (never connect tests to production
+data). For ad-hoc inspection outside tests, real character-workflow tables and
+view revision images are allowed per `AGENTS.md` (updated 2026-12-15); style
+prompts, style images, image links, and credentials remain forbidden.
 
 - Synthetic schema16-to17 migration preserves revision rowids, all columns,
   indexes, foreign keys, queued work, dependency/history links and legacy
@@ -356,8 +359,9 @@ offline HTTP boundaries. Never inspect real database/media/export content.
   unselected rows must survive save/reentry.
 - Legacy JSON omission, ordinary request rejection, manual-only entry filter,
   existing standalone datasets/review/export and deterministic OpenAPI regress.
-- Frontend verification is source review, ESLint/TypeScript and an environment-
-  free staged build. No frontend/browser/helper automated tests or paid probes.
+- Frontend verification is offline `npm test` (`node --test`), source review,
+  ESLint/TypeScript and an environment-free staged build. No browser E2E tests
+  or paid probes.
 
 ## 7. Wrong vs Correct
 

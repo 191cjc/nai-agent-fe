@@ -122,8 +122,8 @@ no API, server scheduler or provider changes.
 ### Verification Required
 
 Use ESLint/TypeScript, independent full affected-source review and fresh
-explicit env-free build. No frontend/helper/browser automated tests or paid/
-live/private-image probes. Review multipage/multi-image/growing runs, valid hits,
+explicit env-free build. Offline `npm test` (`node --test`) unit tests are allowed; no browser E2E
+tests or paid/live/private-image probes. Review multipage/multi-image/growing runs, valid hits,
 count+byte exhaustion, pinned/oversized URLs, image/page failures, cancel/restart,
 navigation races and all protected session cleanup paths. Publish static web
 only with unchanged API release/PID and retained old assets. Runtime interaction
@@ -158,7 +158,7 @@ remains operator acceptance.
 
 ## Verification Required
 
-Respect the operator restriction: no frontend/helper automated tests or browser
+Offline `npm test` (`node --test`) unit tests are allowed; no browser E2E
 automation. Run ESLint/TypeScript, independent source review and a fresh explicit
 env-free locked build. Review same/multi-group revisit, LRU/count/byte bounds,
 active URL safety, expiry, oversize/failure, overlapping navigation/close/session
@@ -278,6 +278,6 @@ acceptance; do not issue paid requests for cache verification.
 | Full close/replacement/logout/401/dispose | Unmount grid, revoke owned URLs and reject late handlers |
 
 Review these source paths with ESLint/TypeScript and a fresh env-free locked
-production build. Continue the operator restriction on frontend/helper/browser
-automated tests and real private dataset probes; interactive UI acceptance
+production build. Offline `npm test` (`node --test`) unit tests are allowed; keep no browser E2E
+tests and no real private dataset probes in tests; interactive UI acceptance
 belongs to the operator.
