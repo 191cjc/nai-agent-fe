@@ -572,6 +572,7 @@ class ComfyScenePose3D(BaseModel):
     start: float = Field(0.0, ge=0.0, le=1.0)
     end: float = Field(1.0, ge=0.0, le=1.0)
     render_id: uuid.UUID | None = None
+    source_run_id: uuid.UUID | None = None
     state: ComfyScenePose3DState | None = None
 
     @model_validator(mode="after")
@@ -649,6 +650,7 @@ class CharacterPreset:
     anima_strength: float = 1.0
     anima_negative_lora: str | None = None
     anima_negative_strength: float = -1.0
+    pose3d_body: ComfyScenePose3DBody | dict[str, Any] | None = None
 
     def lora_for(self, anima: bool) -> tuple[str | None, float]:
         if anima:

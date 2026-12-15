@@ -236,6 +236,7 @@ export const Pose3DEditor = observer(({ scene }: { scene: SceneStore }) => {
   const [boneGroup, setBoneGroup] = useState<BoneDef['group']>('leftArm')
   const [showMarkers, setShowMarkers] = useState(true)
   const [showGrid, setShowGrid] = useState(true)
+  const [useRunPoseFallback, setUseRunPoseFallback] = useState(false)
   const selectionRef = useRef<Selection>(null)
   selectionRef.current = selection
   const showMarkersRef = useRef(showMarkers)
@@ -250,6 +251,9 @@ export const Pose3DEditor = observer(({ scene }: { scene: SceneStore }) => {
   const pose3d = scene.draft.pose3d ?? defaultPose3D(true)
   const state: ScenePose3DState = pose3d.state ?? defaultPose3DState()
   const isUpload = state.source === 'upload'
+  const uploadPreviewUrl = (!useRunPoseFallback && pose3d.render_id)
+    ? webPath(`/api/comfy/pose-renders/${pose3d.render_id}/image`)
+    : (pose3d.source_run_id ? webPath(`/api/comfy/runs/${pose3d.source_run_id}/pose-image`) : null)
   const showOutline = pose3d.model === ANIMA_3DPOSE_OUTLINE
 
   // Keep a ref to latest model outline flag for offscreen render
@@ -663,6 +667,8 @@ export const Pose3DEditor = observer(({ scene }: { scene: SceneStore }) => {
     }
   }, [selection, loading])
 
+  useEffect(() => { setUseRunPoseFallback(false) }, [pose3d.render_id, pose3d.source_run_id])
+
   // Sync helper visibility toggles
   useEffect(() => {
     const engine = engineRef.current
@@ -755,9 +761,10 @@ export const Pose3DEditor = observer(({ scene }: { scene: SceneStore }) => {
 
       <div className="pose3d-stage-shell">
         <div className="pose3d-stage" style={{ aspectRatio: `${w} / ${h}` }}>
-          {isUpload && pose3d.render_id ? (
+          {isUpload && uploadPreviewUrl ? (
             <div className="pose3d-upload-preview">
-              <img src={webPath(`/api/comfy/pose-renders/${pose3d.render_id}/image`)} alt="外部 3D 姿势图" />
+              <img src={uploadPreviewUrl} alt="外部 3D 姿势图"
+                onError={() => { if (!useRunPoseFallback && pose3d.source_run_id) setUseRunPoseFallback(true) }} />
               <div className="pose3d-upload-banner">
                 <span>使用外部上传的 3D 姿势图（{w}×{h}）</span>
                 <button type="button" className="secondary" onClick={() => pngInputRef.current?.click()}>重新上传</button>

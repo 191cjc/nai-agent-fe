@@ -803,6 +803,16 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
         return detail.model_copy(update={key: live.get(key) for key in
                                          ("phase", "remote_queue_position", "server_error")})
 
+    @app.get("/api/comfy/runs/{run_id}/pose-image", response_class=Response,
+             responses={200: {"content": {"image/png": {}}}, **read_errors})
+    def comfy_run_pose_image(run_id: UUID, user: Annotated[object, Depends(require_user)]):
+        data = runs.read_run_pose(user.id, str(run_id))
+        if data is None:
+            raise ComfyFailure(404, "comfy_pose_render_not_found", "Pose image not found")
+        return Response(data, media_type="image/png",
+                        headers={"X-Content-Type-Options": "nosniff",
+                                 "Cache-Control": "no-store"})
+
     @app.post("/api/comfy/runs/{run_id}/stop", response_model=ComfyRunDetail,
               responses=write_errors)
     async def comfy_run_stop(run_id: UUID, user: Annotated[object, Depends(require_user)]):

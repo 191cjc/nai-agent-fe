@@ -46,6 +46,7 @@ export interface ScenePose3D {
   start: number
   end: number
   render_id: string | null
+  source_run_id?: string | null
   state: ScenePose3DState | null
 }
 
@@ -260,6 +261,7 @@ export function normalizePose3D(raw: unknown): ScenePose3D | null {
   const end = r5(num(r.end, 1, start, 1))
   const model: Pose3DModel = r.model === ANIMA_3DPOSE_0PX ? ANIMA_3DPOSE_0PX : ANIMA_3DPOSE_OUTLINE
   const renderId = typeof r.render_id === 'string' && /^[0-9a-f-]{32,36}$/i.test(r.render_id) ? r.render_id : null
+  const sourceRunId = typeof r.source_run_id === 'string' && /^[0-9a-f-]{32,36}$/i.test(r.source_run_id) ? r.source_run_id : null
   return {
     enabled: Boolean(r.enabled),
     model,
@@ -267,6 +269,7 @@ export function normalizePose3D(raw: unknown): ScenePose3D | null {
     start,
     end,
     render_id: renderId,
+    ...(sourceRunId ? { source_run_id: sourceRunId } : {}),
     state: r.state === null ? null : normalizePose3DState(r.state),
   }
 }
@@ -391,3 +394,20 @@ export function pose3DRenderSignature(pose3d: ScenePose3D, w: number, h: number)
 
 export const radToDeg = (r: number) => Math.round((r * 180) / Math.PI)
 export const degToRad = (d: number) => r5((d * Math.PI) / 180)
+
+export function bodyPresetLabel(body: ScenePose3DBody | null | undefined): string {
+  if (!body) return '未指定'
+  if (body.preset === 'custom') return '自定义体型'
+  return BODY_PRESETS[body.preset]?.label ?? '标准二次元'
+}
+
+export function samePose3DBody(a: ScenePose3DBody | null | undefined, b: ScenePose3DBody | null | undefined): boolean {
+  if (!a || !b) return !a && !b
+  return a.preset === b.preset
+    && Math.abs(a.scale - b.scale) < 1e-4
+    && Math.abs(a.head_scale - b.head_scale) < 1e-4
+    && Math.abs(a.bust - b.bust) < 1e-4
+    && Math.abs(a.waist - b.waist) < 1e-4
+    && Math.abs(a.hip - b.hip) < 1e-4
+    && a.color.toLowerCase() === b.color.toLowerCase()
+}

@@ -12,7 +12,7 @@ import {
 import { repaintSource, type RepaintSource } from './repaint-base.ts'
 import {
   defaultPose3D, defaultPose3DState, mirrorPose3DState, parseImportedPoseJson, pose3DRenderSignature,
-  type ComfyPose3DPreset, type ComfyPose3DPresetInput, type ScenePose3D, type ScenePose3DState,
+  type ComfyPose3DPreset, type ComfyPose3DPresetInput, type ScenePose3D, type ScenePose3DBody, type ScenePose3DState,
 } from './pose3d.ts'
 import { decodeMask, encodeMask, maskGrid, strokeCells } from './mask-paint.ts'
 import type { GenerationView } from './api'
@@ -260,7 +260,7 @@ export class SceneStore {
         ? '3D 姿势控制目前仅支持单人直出，请只保留 1 个人物或关闭 3D 姿势。'
         : 'Anima 多人场景需要先上传底图或开启「NovelAI 自动底图」（无底图模式仅支持单人直出）。')
     }
-    if (this.pose3dActive && this.draft.pose3d?.state?.source === 'upload' && !this.draft.pose3d.render_id) {
+    if (this.pose3dActive && this.draft.pose3d?.state?.source === 'upload' && !this.draft.pose3d.render_id && !this.draft.pose3d.source_run_id) {
       problems.push('请先上传一张 3D 姿势图，或切回 3D 素体编辑器。')
     }
     if (!this.draft.base && this.draft.novelai && (this.draft.figures.length < 1 || this.draft.figures.length > 6)) {
@@ -665,7 +665,10 @@ export class SceneStore {
   /** Assign a character (or none). `replacePrompt` decides whether an edited prompt is rewritten. */
   assignCharacter(id: string, presetId: string | null, replacePrompt: boolean): void {
     const preset = this.character(presetId)
-    this.updateFigure(id, figure => {
+    this.update(draft => {
+      const index = draft.figures.findIndex(item => item.id === id)
+      const figure = index >= 0 ? draft.figures[index] : undefined
+      if (!figure) return
       const auto = this.isPromptAuto(figure)
       figure.character_preset = presetId
       figure.lora_name = null
@@ -673,6 +676,9 @@ export class SceneStore {
       figure.negative_lora = null
       figure.negative_strength = null
       if (auto || replacePrompt) figure.prompt = featurePrompt(preset)
+      if (index === 0 && draft.figures.length === 1 && preset?.pose3d_body && draft.pose3d?.state) {
+        draft.pose3d.state.body = { ...preset.pose3d_body }
+      }
     })
   }
 
@@ -726,9 +732,10 @@ export class SceneStore {
   async cleanCharacterActions(): Promise<number> {
     let changed = 0
     for (const preset of this.charactersWithActions) {
-      const { name, lora_name, anima_lora_name, trigger, strength, anima_strength, negative, anima_negative_lora, anima_negative_strength } = preset
+      const { name, lora_name, anima_lora_name, trigger, strength, anima_strength, negative, anima_negative_lora, anima_negative_strength, pose3d_body } = preset
       const saved = await this.saveCharacter({ name, lora_name, anima_lora_name, trigger, strength, anima_strength, negative,
-        anima_negative_lora, anima_negative_strength, positive: splitActionTags(preset.positive).features }, preset.id)
+        anima_negative_lora, anima_negative_strength, ...(pose3d_body !== undefined ? { pose3d_body } : {}),
+        positive: splitActionTags(preset.positive).features }, preset.id)
       if (!saved) break
       changed += 1
     }
@@ -921,9 +928,16 @@ export class SceneStore {
     if (single && !confirmKeep(index)) return false
     const next = base || novelai || single ? withoutBase(this.draft) : JSON.parse(JSON.stringify(this.draft)) as SceneDraft
     if (single) next.figures = [next.figures[index]]
-    next.pose3d = next.pose3d
-      ? { ...next.pose3d, enabled: true, state: next.pose3d.state ?? defaultPose3DState() }
-      : defaultPose3D(true)
+    const firstPreset = this.character(next.figures[0]?.character_preset ?? null)
+    if (next.pose3d) {
+      next.pose3d = { ...next.pose3d, enabled: true, state: next.pose3d.state ?? defaultPose3DState() }
+    } else {
+      const fresh = defaultPose3D(true)
+      if (firstPreset?.pose3d_body && fresh.state) {
+        fresh.state.body = { ...firstPreset.pose3d_body }
+      }
+      next.pose3d = fresh
+    }
     this.checkpoint()
     this.replace(next)
     if (!this.poses3d.length) void this.loadPose3DPresets()
@@ -982,6 +996,7 @@ export class SceneStore {
       this.updatePose3D(pose3d => {
         const cur = pose3d.state ?? defaultPose3DState()
         pose3d.render_id = uploaded.id
+        pose3d.source_run_id = null
         pose3d.state = { ...cur, source: 'upload' }
       })
     }
@@ -1032,7 +1047,10 @@ export class SceneStore {
       state: JSON.parse(JSON.stringify(this.draft.pose3d.state)) as ScenePose3DState,
     }
     const created = await this.guarded(() => create.call(this.options.client, input), `已保存 3D 姿势「${trimmed}」。`)
-    if (created) runInAction(() => { this.poses3d = [...this.poses3d, created] })
+    if (created) runInAction(() => {
+      this.poses3d = [...this.poses3d, created]
+      if (this.draft.pose3d?.state) this.draft.pose3d.state.preset_key = created.id
+    })
     return created
   }
 
@@ -1040,13 +1058,31 @@ export class SceneStore {
     const remove = this.options.client.deletePose3dPreset
     if (!remove) return
     const ok = await this.guarded(async () => { await remove.call(this.options.client, id); return true }, '已删除 3D 姿势预设。')
-    if (ok) runInAction(() => { this.poses3d = this.poses3d.filter(item => item.id !== id) })
+    if (ok) runInAction(() => {
+      this.poses3d = this.poses3d.filter(item => item.id !== id)
+      if (this.draft.pose3d?.state?.preset_key === id) this.draft.pose3d.state.preset_key = null
+    })
+  }
+
+  async savePose3DBodyToCharacter(presetId: string, body: ScenePose3DBody | null): Promise<ComfyCharacterPreset | undefined> {
+    const preset = this.character(presetId)
+    if (!preset) return undefined
+    const { name, lora_name, anima_lora_name, anima_negative_lora, trigger, strength, anima_strength, anima_negative_strength, positive, negative } = preset
+    const saved = await this.guarded(() => this.options.client.updateCharacterPreset(presetId, {
+      name, lora_name, anima_lora_name, anima_negative_lora, trigger, strength, anima_strength,
+      anima_negative_strength, positive, negative, pose3d_body: body ? { ...body } : null,
+    }), body ? `已将当前体型设为「${name}」默认 3D 体型。` : `已清除「${name}」的默认 3D 体型。`)
+    if (saved) runInAction(() => {
+      const idx = this.characters.findIndex(item => item.id === saved.id)
+      if (idx >= 0) this.characters[idx] = saved
+    })
+    return saved
   }
 
   private async ensurePose3DRender(scene: Scene): Promise<Scene> {
     if (!scene.pose3d?.enabled) return scene
     if (scene.pose3d.state?.source === 'upload') {
-      if (!scene.pose3d.render_id) throw new Error('请先上传 3D 姿势图，或切回 3D 编辑器。')
+      if (!scene.pose3d.render_id && !scene.pose3d.source_run_id) throw new Error('请先上传 3D 姿势图，或切回 3D 编辑器。')
       return scene
     }
     const sig = pose3DRenderSignature(scene.pose3d, scene.canvas.w, scene.canvas.h)

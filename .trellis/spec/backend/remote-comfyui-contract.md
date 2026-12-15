@@ -67,7 +67,7 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   `builtin_poses3d.json`, owner-saved presets under `<state>/comfy-pose3d-presets/<user_id>.json`).
   `ComfyScene.pose3d` wires `AnimaLLLiteApply_sdscripts` (`anima_3dpose_outline_7000.safetensors` /
   `anima_3dpose_6200.safetensors`) before first-pass `KSampler` only (not upscale pass),
-  freezing the render into the run's `.pose.png` with SHA-256 verification.
+  freezing the render into the run's `.pose.png` with SHA-256 verification. Reopened external-upload 3D pose scenes carry `pose3d.source_run_id` and fall back to the owner's frozen `.pose.png` (also previewable via `GET /api/comfy/runs/{run_id}/pose-image`) when the temporary `render_id` was pruned. Character presets accept optional `pose3d_body`, stored privately in `<state>/comfy-character-bodies/<sha256(user_id)>.json` (`0700`/`0600`, preserved when omitted from `PUT`, removed on delete).
 - All API models carry a `Comfy` prefix. A plain `RunCreate` collided with the
   style-experiment schema and silently renamed it in OpenAPI.
 

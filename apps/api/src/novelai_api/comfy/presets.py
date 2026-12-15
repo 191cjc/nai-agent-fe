@@ -7,12 +7,17 @@ tested poses ship read-only from ``builtin_poses.json``; owners save their own.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
+import stat
+import threading
 import time
 import uuid
 from functools import cache
 from importlib.resources import files
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -23,6 +28,7 @@ from .scene import (
     MAX_FIGURES,
     MAX_TEXT,
     CharacterPreset,
+    ComfyScenePose3DBody,
     ComfySceneRegion,
     Joint,
     _clean_text,
@@ -34,6 +40,8 @@ from .servers import ComfyFailure
 _NAME = re.compile(r"^[^\x00-\x1f\x7f]{1,80}$")
 MAX_PRESETS = 500
 BUILTIN_NAMESPACE = uuid.UUID("0b5e8a52-3f0c-4f53-9f39-7a4c1d0e2b61")
+CHARACTER_BODY_DIRECTORY = "comfy-character-bodies"
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 def _name(value: str) -> str:
@@ -56,6 +64,7 @@ class ComfyCharacterPresetCreate(BaseModel):
     anima_negative_strength: float = Field(-1.0, ge=-4, le=4)
     positive: str = Field("", max_length=MAX_TEXT)
     negative: str = Field("", max_length=MAX_TEXT)
+    pose3d_body: ComfyScenePose3DBody | None = None
 
     @field_validator("name")
     @classmethod
@@ -118,12 +127,81 @@ SEED_CHARACTERS = (
 )
 
 
+def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
+    data = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    temporary = path.with_name(f".tmp-{uuid.uuid4()}")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
+    try:
+        os.write(descriptor, data)
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    try:
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 class CharacterPresetStore:
     def __init__(self, database: Database):
         self._database = database
+        self._body_root = database.path.expanduser().resolve().parent / CHARACTER_BODY_DIRECTORY
+        self._body_lock = threading.Lock()
+
+    def _body_path(self, user_id: str, *, create: bool) -> Path:
+        digest = hashlib.sha256(user_id.encode("utf-8")).hexdigest()
+        if create:
+            self._body_root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._body_root.mkdir(mode=0o700, exist_ok=True)
+        return self._body_root / f"{digest}.json"
+
+    def _read_bodies(self, user_id: str) -> dict[str, ComfyScenePose3DBody]:
+        path = self._body_path(user_id, create=False)
+        try:
+            descriptor = os.open(path, os.O_RDONLY | _NOFOLLOW)
+        except OSError:
+            return {}
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return {}
+            raw = os.read(descriptor, 1024 * 1024)
+        finally:
+            os.close(descriptor)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        out: dict[str, ComfyScenePose3DBody] = {}
+        for key, value in data.items():
+            if not isinstance(key, str):
+                continue
+            try:
+                out[key] = ComfyScenePose3DBody.model_validate(value)
+            except ValueError:
+                continue
+        return out
+
+    def _set_body(self, user_id: str, preset_id: str,
+                  body: ComfyScenePose3DBody | None) -> None:
+        with self._body_lock:
+            bodies = self._read_bodies(user_id)
+            if body is None:
+                if preset_id not in bodies:
+                    return
+                bodies.pop(preset_id, None)
+            else:
+                bodies[preset_id] = body
+            path = self._body_path(user_id, create=True)
+            _write_private_json(
+                path,
+                {key: val.model_dump(mode="json") for key, val in bodies.items()},
+            )
 
     @staticmethod
-    def _view(row) -> ComfyCharacterPresetView:
+    def _view(row, body: ComfyScenePose3DBody | None = None) -> ComfyCharacterPresetView:
         return ComfyCharacterPresetView(
             id=row["id"], name=row["name"], lora_name=row["lora_name"],
             anima_lora_name=row["anima_lora_name"],
@@ -131,6 +209,7 @@ class CharacterPresetStore:
             strength=row["strength"], anima_strength=row["anima_strength"],
             anima_negative_strength=row["anima_negative_strength"],
             positive=row["positive"], negative=row["negative"],
+            pose3d_body=body,
             created_at=row["created_at"], updated_at=row["updated_at"],
         )
 
@@ -173,11 +252,16 @@ class CharacterPresetStore:
                 "SELECT * FROM comfy_character_presets WHERE user_id = ? "
                 "ORDER BY created_at, rowid", (user_id,),
             ).fetchall()
-        return [self._view(row) for row in rows]
+        with self._body_lock:
+            bodies = self._read_bodies(user_id)
+        return [self._view(row, bodies.get(row["id"])) for row in rows]
 
     def get(self, user_id: str, preset_id: str) -> ComfyCharacterPresetView:
         with self._database.connect() as connection:
-            return self._view(self._row(connection, user_id, preset_id))
+            row = self._row(connection, user_id, preset_id)
+        with self._body_lock:
+            body = self._read_bodies(user_id).get(preset_id)
+        return self._view(row, body)
 
     def resolve(self, user_id: str, preset_ids: set[str]) -> dict[str, CharacterPreset]:
         """Compile-time snapshots of the referenced presets; unknown ids are a 422."""
@@ -249,7 +333,10 @@ class CharacterPresetStore:
                  payload.anima_strength, payload.anima_negative_strength, payload.positive,
                  payload.negative, now, now),
             )
-            return self._view(self._row(connection, user_id, preset_id))
+            row = self._row(connection, user_id, preset_id)
+        if payload.pose3d_body is not None:
+            self._set_body(user_id, preset_id, payload.pose3d_body)
+        return self._view(row, payload.pose3d_body)
 
     def update(self, user_id: str, preset_id: str,
                payload: ComfyCharacterPresetCreate) -> ComfyCharacterPresetView:
@@ -266,13 +353,21 @@ class CharacterPresetStore:
                  payload.anima_strength, payload.anima_negative_strength, payload.positive,
                  payload.negative, int(time.time()), preset_id, user_id),
             )
-            return self._view(self._row(connection, user_id, preset_id))
+            row = self._row(connection, user_id, preset_id)
+        if "pose3d_body" in payload.model_fields_set:
+            self._set_body(user_id, preset_id, payload.pose3d_body)
+            body = payload.pose3d_body
+        else:
+            with self._body_lock:
+                body = self._read_bodies(user_id).get(preset_id)
+        return self._view(row, body)
 
     def delete(self, user_id: str, preset_id: str) -> None:
         with self._database.connect(write=True) as connection:
             self._row(connection, user_id, preset_id)
             connection.execute("DELETE FROM comfy_character_presets WHERE id = ? AND user_id = ?",
                                (preset_id, user_id))
+        self._set_body(user_id, preset_id, None)
 
 
 # Pose presets ---------------------------------------------------------------------------

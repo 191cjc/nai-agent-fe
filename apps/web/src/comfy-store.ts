@@ -546,7 +546,12 @@ export class ComfyStore {
   /** Load a scene run's frozen scene back into the builder. */
   openSceneRun(run: ComfyRunDetail, override?: Record<string, unknown> | null): void {
     if (!run.scene) { this.error = '这条记录没有保存场景。'; return }
-    const targetScene = override ? mergeComfyRunVariantScene(run.scene, override) : run.scene
+    const baseTarget = override ? mergeComfyRunVariantScene(run.scene, override) : run.scene
+    const targetScene = (() => {
+      const p3 = (baseTarget as { pose3d?: { state?: { source?: string }; source_run_id?: string | null } }).pose3d
+      if (p3?.state?.source !== 'upload') return baseTarget
+      return { ...baseTarget, pose3d: { ...p3, source_run_id: run.id } }
+    })()
     // Tab first: a draft load it starts then sees the opened scene as a local edit.
     this.setTab('scene')
     this.scene.openScene(targetScene)

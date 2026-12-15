@@ -1493,6 +1493,16 @@
             "title": "Negative",
             "type": "string"
           },
+          "pose3d_body": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComfyScenePose3DBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "positive": {
             "default": "",
             "maxLength": 20000,
@@ -1606,6 +1616,16 @@
             "maxLength": 20000,
             "title": "Negative",
             "type": "string"
+          },
+          "pose3d_body": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComfyScenePose3DBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "positive": {
             "default": "",
@@ -4669,6 +4689,18 @@
               }
             ],
             "title": "Render Id"
+          },
+          "source_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Id"
           },
           "start": {
             "default": 0.0,
@@ -19803,6 +19835,88 @@
           }
         },
         "summary": "Comfy Run Get"
+      }
+    },
+    "/api/comfy/runs/{run_id}/pose-image": {
+      "get": {
+        "operationId": "comfy_run_pose_image_api_comfy_runs__run_id__pose_image_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-nai_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Nai Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {}
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Comfy Run Pose Image"
       }
     },
     "/api/comfy/runs/{run_id}/stop": {

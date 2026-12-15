@@ -25,7 +25,7 @@ import { LazyRecipeEditor } from './dataset-lazy'
 import { applySampleToComfyDraft, buildComfySceneVariant, defaultComfyWeightPolicy, type RolledGroupTags } from './recipe-adapter'
 import type { PartitionGroup } from './recipe'
 import {
-  ANIMA_3DPOSE_0PX, ANIMA_3DPOSE_OUTLINE, BODY_PRESETS, defaultPose3D, defaultPose3DState,
+  ANIMA_3DPOSE_0PX, ANIMA_3DPOSE_OUTLINE, BODY_PRESETS, defaultPose3D, defaultPose3DState, samePose3DBody,
   type Pose3DBodyPreset, type Pose3DModel,
 } from './pose3d'
 
@@ -489,15 +489,17 @@ const Pose3DSettingsPanel = observer(({ scene }: { scene: SceneStore }) => {
   const state = pose3d.state ?? defaultPose3DState()
   const [presetName, setPresetName] = useState('')
   const [resizeOnPreset, setResizeOnPreset] = useState(true)
-  const [selectedPresetId, setSelectedPresetId] = useState('')
 
   useEffect(() => {
     if (!scene.poses3d.length) void scene.loadPose3DPresets()
   }, [scene])
 
-  const activePreset = scene.poses3d.find(item => item.id === selectedPresetId)
-    ?? scene.poses3d.find(item => item.key && item.key === state.preset_key)
-    ?? null
+  const activePreset = scene.poses3d.find(
+    item => (item.key && item.key === state.preset_key) || item.id === state.preset_key,
+  ) ?? null
+  const primaryFigure = scene.draft.figures.length === 1 ? scene.draft.figures[0] : null
+  const boundCharacter = primaryFigure ? scene.character(primaryFigure.character_preset) ?? null : null
+  const bodyMatchesCharacter = Boolean(boundCharacter?.pose3d_body && samePose3DBody(boundCharacter.pose3d_body, state.body))
 
   const applyBodyPreset = (key: Exclude<Pose3DBodyPreset, 'custom'>) => {
     scene.updatePose3DState(s => { s.body = { ...BODY_PRESETS[key].body } })
@@ -516,7 +518,6 @@ const Pose3DSettingsPanel = observer(({ scene }: { scene: SceneStore }) => {
         <select aria-label="选择 3D 姿势预设" value={activePreset?.id ?? ''}
           onChange={e => {
             const id = e.target.value
-            setSelectedPresetId(id)
             const picked = scene.poses3d.find(item => item.id === id)
             if (picked) scene.applyPose3DPreset(picked, { resizeCanvas: resizeOnPreset, applyAction: false })
           }}>
@@ -530,7 +531,7 @@ const Pose3DSettingsPanel = observer(({ scene }: { scene: SceneStore }) => {
         </select>
         {activePreset && !activePreset.builtin && (
           <button type="button" className="text-action danger" title="删除此自定义 3D 姿势"
-            onClick={() => { if (window.confirm(`删除 3D 姿势「${activePreset.name}」？`)) { setSelectedPresetId(''); void scene.deletePose3DPreset(activePreset.id) } }}>
+            onClick={() => { if (window.confirm(`删除 3D 姿势「${activePreset.name}」？`)) { void scene.deletePose3DPreset(activePreset.id) } }}>
             <Trash2 size={14} aria-hidden="true" />
           </button>
         )}
@@ -541,13 +542,21 @@ const Pose3DSettingsPanel = observer(({ scene }: { scene: SceneStore }) => {
         <button type="button" className="secondary" disabled={scene.acting || !presetName.trim()}
           onClick={async () => {
             const saved = await scene.savePose3DPreset(presetName)
-            if (saved) { setPresetName(''); setSelectedPresetId(saved.id) }
+            if (saved) setPresetName('')
           }}>保存</button>
       </div>
     </div>
 
     <div className="scene-stack">
-      <span className="scene-mini-label">素体体型</span>
+      <div className="scene-sec-head">
+        <span className="scene-mini-label">素体体型</span>
+        {boundCharacter && (bodyMatchesCharacter
+          ? <small className="scene-fig-tag ok">已同步「{boundCharacter.name}」默认</small>
+          : <button type="button" className="text-action" disabled={scene.acting}
+              onClick={() => void scene.savePose3DBodyToCharacter(boundCharacter.id, state.body)}>
+              存为「{boundCharacter.name}」默认
+            </button>)}
+      </div>
       <div className="scene-seg" role="group" aria-label="素体体型预设">
         {(['petite', 'standard', 'tall'] as const).map(key => (
           <button key={key} type="button" className={state.body.preset === key ? 'active' : ''}

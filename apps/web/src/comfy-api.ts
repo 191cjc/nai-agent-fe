@@ -2,7 +2,7 @@ import { ApiFailure, errorText, type WorkspaceApi } from './api'
 import { checkedColabStatus, type ColabGpu } from './comfy-colab.ts'
 import type { DatasetDraw, DatasetRecipeSnapshot, RecipeReference } from './recipe'
 import type { Joint, Region, Scene } from './scene-geometry'
-import type { ComfyPose3DPreset, ComfyPose3DPresetInput, ComfyPoseRender } from './pose3d.ts'
+import type { ComfyPose3DPreset, ComfyPose3DPresetInput, ComfyPoseRender, ScenePose3DBody } from './pose3d.ts'
 export type { ComfyPose3DPreset, ComfyPose3DPresetInput, ComfyPoseRender } from './pose3d.ts'
 
 export interface ComfyKey { id: string; name: string; algorithm: string; fingerprint: string; created_at: number }
@@ -145,6 +145,7 @@ export interface ComfyCharacterPresetInput {
   anima_negative_lora?: string | null; trigger: string
   strength: number; anima_strength?: number; anima_negative_strength?: number
   positive: string; negative: string
+  pose3d_body?: ScenePose3DBody | null
 }
 export interface ComfyCharacterPreset extends ComfyCharacterPresetInput {
   id: string; anima_lora_name: string | null; anima_strength: number

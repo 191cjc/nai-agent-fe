@@ -1033,3 +1033,55 @@ test('pose3d mode renders on submit, caches unchanged poses, and disables cleanl
   assert.equal(store.draft.pose3d?.enabled, false)
   assert.ok(store.draft.pose3d?.state)
 })
+
+test('character preset pose3d_body auto-applies on enter and switch, saves back, and supports source_run_id reuse', async () => {
+  const petite = { preset: 'petite' as const, scale: 0.92, head_scale: 1.04, bust: -0.008, waist: 0.96, hip: 0.98, color: '#5fa2d6' }
+  const tall = { preset: 'tall' as const, scale: 1.03, head_scale: 0.94, bust: 0.044, waist: 0.9, hip: 1.06, color: '#d6a85f' }
+  const fake = fakeClient()
+  const { store } = makeStore({ client: fake.client })
+  store.characters = [
+    {
+      id: 'c-petite', name: '无序', lora_name: null, anima_lora_name: null, anima_negative_lora: null,
+      trigger: 'wuxv', strength: 0.7, anima_strength: 1, anima_negative_strength: -1,
+      positive: 'blue hair', negative: '', pose3d_body: petite, created_at: 1, updated_at: 1,
+    },
+    {
+      id: 'c-tall', name: '不休', lora_name: null, anima_lora_name: null, anima_negative_lora: null,
+      trigger: 'buxiu', strength: 0.7, anima_strength: 1, anima_negative_strength: -1,
+      positive: 'blonde hair', negative: '', pose3d_body: tall, created_at: 2, updated_at: 2,
+    },
+  ]
+  const figId = store.draft.figures[0].id
+  store.assignCharacter(figId, 'c-petite', true)
+
+  // First-time entering 3D pose seeds the assigned character's default body
+  store.usePose3DMode(() => true)
+  assert.equal(store.draft.pose3d?.state?.body.preset, 'petite')
+
+  // Switching character updates 3D body automatically and is undoable
+  store.assignCharacter(figId, 'c-tall', true)
+  assert.equal(store.draft.pose3d?.state?.body.preset, 'tall')
+  assert.equal(store.draft.pose3d?.state?.body.bust, 0.044)
+  store.undo()
+  assert.equal(store.draft.pose3d?.state?.body.preset, 'petite')
+
+  // Saving current body back to character preset updates store.characters
+  const saved = await store.savePose3DBodyToCharacter('c-petite', tall)
+  assert.equal(saved?.pose3d_body?.preset, 'tall')
+  assert.equal(store.character('c-petite')?.pose3d_body?.preset, 'tall')
+
+  // Reopened external upload with source_run_id and no render_id is valid to submit
+  store.openScene({
+    ...store.scene,
+    pose3d: {
+      enabled: true,
+      model: 'anima_3dpose_outline_7000.safetensors',
+      strength: 1, start: 0, end: 1,
+      render_id: null,
+      source_run_id: '00000000-0000-4000-8000-000000000099',
+      state: { source: 'upload', bones: {} },
+    },
+  })
+  assert.deepEqual(store.problems, [])
+  assert.equal(store.draft.pose3d?.source_run_id, '00000000-0000-4000-8000-000000000099')
+})

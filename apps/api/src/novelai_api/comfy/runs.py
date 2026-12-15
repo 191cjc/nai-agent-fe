@@ -875,23 +875,32 @@ class RunService:
         png = output.getvalue()
         return png, hashlib.sha256(png).hexdigest()
 
+    def read_run_pose(self, user_id: str, run_id: str) -> bytes | None:
+        """Return the owner's frozen ``.pose.png`` for a historical scene run, if present."""
+        self.store.get(user_id, run_id)
+        return self.images.read(run_id, POSE_FILE)
+
     def _pose3d_image(self, user_id: str, scene: ComfyScene, *,
                       allow_missing: bool = False) -> tuple[bytes, str] | None:
         """Resolve and verify the owner's 3D pose render PNG matches the canvas."""
         if scene.pose3d is None or not scene.pose3d.enabled:
             return None
-        if scene.pose3d.render_id is None:
-            if allow_missing:
-                return b"", "0" * 64
-            raise ComfyFailure(422, "comfy_scene_pose3d_unavailable",
-                               "3D 姿势渲染图未就绪，请重试")
-        data = (
-            self._pose_renders.read(user_id, str(scene.pose3d.render_id))
-            if self._pose_renders else None
-        )
+        data: bytes | None = None
+        if scene.pose3d.render_id is not None and self._pose_renders is not None:
+            data = self._pose_renders.read(user_id, str(scene.pose3d.render_id))
+        if data is None and scene.pose3d.source_run_id is not None:
+            try:
+                data = self.read_run_pose(user_id, str(scene.pose3d.source_run_id))
+            except ComfyFailure:
+                data = None
         if data is None:
+            if scene.pose3d.render_id is None and scene.pose3d.source_run_id is None:
+                if allow_missing:
+                    return b"", "0" * 64
+                raise ComfyFailure(422, "comfy_scene_pose3d_unavailable",
+                                   "3D 姿势渲染图未就绪，请重试")
             raise ComfyFailure(404, "comfy_scene_pose3d_unavailable",
-                               "3D 姿势渲染图不可用，请重新渲染姿势")
+                               "3D 姿势渲染图不可用，请重新渲染或上传姿势")
         with Image.open(io.BytesIO(data)) as source:
             size = source.size
             clean = source.convert("RGB")

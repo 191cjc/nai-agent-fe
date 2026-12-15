@@ -333,3 +333,100 @@ def test_pose3d_routes_and_end_to_end_scene_run(
         frozen = database.path.parent / "comfy-images" / run_id / POSE_FILE
         assert frozen.is_file()
         assert hashlib.sha256(frozen.read_bytes()).hexdigest() == render["sha256"]
+
+
+def test_character_preset_pose3d_body_persistence(tmp_path: Path, database) -> None:  # noqa: F811
+    from novelai_api.comfy.presets import CharacterPresetStore, ComfyCharacterPresetCreate
+    from novelai_api.comfy.scene import ComfyScenePose3DBody
+
+    with database.connect(write=True) as conn:
+        conn.execute("INSERT INTO users (id, label, created_at) VALUES ('u1', 'a', 1)")
+        conn.execute("INSERT INTO users (id, label, created_at) VALUES ('u2', 'b', 1)")
+    store = CharacterPresetStore(database)
+    petite = ComfyScenePose3DBody(preset="petite", scale=0.92, head_scale=1.04, bust=-0.008)
+    tall = ComfyScenePose3DBody(preset="tall", scale=1.03, head_scale=0.94, bust=0.044)
+
+    created = store.create("u1", ComfyCharacterPresetCreate(name="无序", pose3d_body=petite))
+    assert created.pose3d_body == petite
+    assert store.get("u1", created.id).pose3d_body == petite
+    assert any(item.id == created.id and item.pose3d_body == petite for item in store.list("u1"))
+    assert all(item.id != created.id for item in store.list("u2"))
+
+    # Legacy update omitting pose3d_body preserves the bound body
+    kept = store.update("u1", created.id, ComfyCharacterPresetCreate(name="无序", positive="blue"))
+    assert kept.pose3d_body == petite
+
+    # Explicit update replaces body; explicit None clears it
+    updated = store.update("u1", created.id, ComfyCharacterPresetCreate(
+        name="无序", pose3d_body=tall,
+    ))
+    assert updated.pose3d_body == tall
+
+    cleared = store.update("u1", created.id, ComfyCharacterPresetCreate(
+        name="无序", pose3d_body=None,
+    ))
+    assert cleared.pose3d_body is None
+    assert store.get("u1", created.id).pose3d_body is None
+
+    # Re-bind then delete removes sidecar entry cleanly
+    store.update("u1", created.id, ComfyCharacterPresetCreate(name="无序", pose3d_body=petite))
+    store.delete("u1", created.id)
+    body_dir = database.path.parent / "comfy-character-bodies"
+    assert stat.S_IMODE(body_dir.stat().st_mode) == 0o700
+    assert created.id not in (next(body_dir.iterdir()).read_text())
+
+
+def test_evicted_uploaded_pose3d_falls_back_to_source_run_pose(
+    tmp_path: Path, database, private_key,  # noqa: F811
+) -> None:
+    comfy = AnimaPose3DComfy()
+    connector = SceneConnector(comfy)
+    with make_client(database, connector) as client:
+        login(client, database, "alice")
+        headers = dict(ORIGIN)
+        server_id = ready_server(client, database, connector, private_key)
+
+        raw_png = synthetic_pose_png(832, 1216, color=(15, 25, 35))
+        render = client.post(
+            "/api/comfy/pose-renders",
+            headers={**headers, "Content-Type": "image/png"},
+            content=raw_png,
+        ).json()
+
+        first_scene = anima_single_scene(render_id=render["id"])
+        first_scene["pose3d"]["state"]["source"] = "upload"
+        run1 = str(uuid.uuid4())
+        assert client.post(
+            "/api/comfy/scene-runs",
+            headers=headers,
+            json={"id": run1, "server_id": server_id, "scene": first_scene},
+        ).status_code == 202
+        assert wait_run(client, run1)["status"] == "completed"
+
+        # Evict temporary pose render cache completely
+        renders_dir = database.path.parent / "comfy-pose-renders"
+        for child in renders_dir.rglob("*"):
+            if child.is_file():
+                child.unlink()
+        assert client.get(f"/api/comfy/pose-renders/{render['id']}/image",
+                          headers=headers).status_code == 404
+
+        # Owner can still preview frozen run pose image
+        r_pose = client.get(f"/api/comfy/runs/{run1}/pose-image", headers=headers)
+        assert r_pose.status_code == 200
+        assert hashlib.sha256(r_pose.content).hexdigest() == render["sha256"]
+
+        # Re-submitting with source_run_id succeeds even with evicted render_id
+        second_scene = anima_single_scene(render_id=render["id"])
+        second_scene["pose3d"]["state"]["source"] = "upload"
+        second_scene["pose3d"]["source_run_id"] = run1
+        run2 = str(uuid.uuid4())
+        r_run2 = client.post(
+            "/api/comfy/scene-runs",
+            headers=headers,
+            json={"id": run2, "server_id": server_id, "scene": second_scene},
+        )
+        assert r_run2.status_code == 202
+        assert wait_run(client, run2)["status"] == "completed"
+        frozen2 = database.path.parent / "comfy-images" / run2 / POSE_FILE
+        assert hashlib.sha256(frozen2.read_bytes()).hexdigest() == render["sha256"]
