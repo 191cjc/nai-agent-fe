@@ -34,6 +34,8 @@ Prefer the unified low-priority gate from the repository root (`nice -n 15`,
 ./scripts/check.sh full      # full suite (add --parallel only when host is idle)
 ```
 
+The `[project.optional-dependencies].test` extra includes `pytest-xdist` (used by `./scripts/check.sh full --parallel` with `-n 2`) and `pytest-cov` (reporting only, e.g. `--cov=novelai_api --cov-report=term:skip-covered`; no hard coverage percentage gate). Production installs use `uv sync --frozen --no-dev`, so test extras never enter `/srv/novelai/releases`.
+
 `tests/conftest.py` enforces strict offline guards (`httpx`, `urllib.request`,
 `asyncssh`, non-loopback sockets plus reserved Colab bridge ports `2302` and
 `2400-2410`, and `subprocess` unless marked `@pytest.mark.allow_subprocess`;
