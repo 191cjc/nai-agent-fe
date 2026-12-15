@@ -17,8 +17,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-KEEP_RELEASES = 3
-RELEASE_DAYS = 30
+KEEP_RELEASES = 5
+RELEASE_DAYS = 7
 ASSET_DAYS = 365
 DAY = 24 * 60 * 60
 LOCK = Path("/run/lock/novelai-release-cleanup.lock")

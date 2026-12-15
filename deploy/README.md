@@ -424,11 +424,11 @@ hashed public files under `/srv/www/novelai/assets`. It never visits SQLite,
 generated images, reference images, dataset exports, backups, local build
 directories or dependency caches.
 
-The fixed default policy protects each `current` target and the newest three
+The fixed default policy protects each `current` target and the newest five
 recognized releases in each release tree. The API process's actual working
 directory is protected too, including the interval between changing `current`
 and restarting the service. Other recognized release directories become
-eligible only after 30 days; their age uses the later of the UTC release name
+eligible only after 7 days; their age uses the later of the UTC release name
 and directory mtime/ctime, so recently copied old versions get a new grace
 period. Unknown entries and release symlinks are retained. Missing or unsafe
 roots/current pointers, an unreadable API process state, and changing protected

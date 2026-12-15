@@ -32,7 +32,7 @@ class CleanupTests(unittest.TestCase):
         for root in (self.layout.api, self.layout.web, self.layout.assets):
             root.mkdir(parents=True)
         for root in (self.layout.api, self.layout.web):
-            releases = [self.release(root, days) for days in (1, 2, 3)]
+            releases = [self.release(root, days) for days in (1, 2, 3, 4, 5)]
             (root.parent / "current").symlink_to(releases[0])
 
     def release(self, root, days):
@@ -61,7 +61,7 @@ class CleanupTests(unittest.TestCase):
     def test_preview_then_apply_only_expired_releases(self):
         old_api = self.release(self.layout.api, 90)
         old_web = self.release(self.layout.web, 90)
-        recent = self.release(self.layout.api, 20)
+        recent = self.release(self.layout.api, 6)
         unknown = self.layout.api / "operator-notes"
         unknown.mkdir()
         report = self.run_cleanup()
@@ -77,7 +77,7 @@ class CleanupTests(unittest.TestCase):
         self.assertTrue(unknown.exists())
         self.assertEqual(self.run_cleanup(apply=True)["removed"], [])
 
-    def test_current_and_running_api_survive_outside_newest_three(self):
+    def test_current_and_running_api_survive_outside_newest_five(self):
         current = self.release(self.layout.api, 100)
         live = self.release(self.layout.api, 120)
         link = self.layout.api.parent / "current"
@@ -86,14 +86,14 @@ class CleanupTests(unittest.TestCase):
         self.run_cleanup(apply=True, running=live)
         self.assertTrue(current.exists())
         self.assertTrue(live.exists())
-        self.assertEqual(len(list(self.layout.api.iterdir())), 5)
+        self.assertEqual(len(list(self.layout.api.iterdir())), 7)
 
-    def test_three_newest_remain_even_when_all_are_old(self):
+    def test_five_newest_remain_even_when_all_are_old(self):
         old_now = self.now + 400 * prune.DAY
         oldest = self.release(self.layout.api, 150)
         self.run_cleanup(apply=True, now=old_now)
         self.assertFalse(oldest.exists())
-        self.assertEqual(len(list(self.layout.api.iterdir())), 3)
+        self.assertEqual(len(list(self.layout.api.iterdir())), 5)
 
     def test_recent_copy_of_old_named_release_is_preserved(self):
         path = self.layout.api / "20200101T000000Z-abcdef0"

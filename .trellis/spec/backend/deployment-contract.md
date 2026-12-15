@@ -316,12 +316,12 @@ production service startup or real provider availability.
   and `/srv/www/novelai/assets`; no application-data, backup, local-build or
   dependency-cache path is part of cleanup.
 - Preview is the default. Only `--apply` deletes. Protect both `current`
-  targets, the newest three recognized release directories per tree, and the
+  targets, the newest five recognized release directories per tree, and the
   live API's actual `/proc/MainPID/cwd` release. Refuse relative/traversing or
   symlinked roots, invalid current targets, unavailable runtime inspection and
   changes to protected pointers. Unknown entries and release symlinks stay.
 - A recognized release uses `YYYYMMDDTHHMMSS[Z][-<7..40 lowercase hex>]`.
-  Eligible directories must be older than 30 days by the later of that UTC
+  Eligible directories must be older than 7 days by the later of that UTC
   timestamp and their directory mtime/ctime. Newly copied old releases receive
   a new grace period. Descriptor-relative `rmtree` must be resistant to
   symlink attacks; embedded links are unlinked, never followed.
