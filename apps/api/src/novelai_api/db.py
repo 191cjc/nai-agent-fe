@@ -150,6 +150,7 @@ class Database:
 
     def check_ready(self) -> bool:
         try:
+            # Write transaction verifies SQLite writability per deployment-contract.md.
             with self.connect(write=True) as connection:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if version != SCHEMA_VERSION:

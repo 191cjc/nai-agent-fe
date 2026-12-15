@@ -65,6 +65,11 @@ class SourceTests(SyntheticTest):
         (self.repo / "apps/api/contracts/openapi.json").write_text(
             '{"openapi":"synthetic"}'
         )
+        db_dir = self.repo / "apps/api/src/novelai_api"
+        db_dir.mkdir(parents=True)
+        (db_dir / "db.py").write_text(
+            f"SCHEMA_VERSION = {redeploy.repo_schema_version()}\n"
+        )
         (self.repo / ".gitignore").write_text(".env*\n")
         self.commit()
 
@@ -443,13 +448,20 @@ class FakeHost:
 class FlowTests(SyntheticTest):
     def run_flow(self, fail=None, web_only=False, idle_failure_at=None):
         host = FakeHost(self.root, fail)
-        source = redeploy.Source("abcdef0123456789", {})
+        source = redeploy.Source(
+            "abcdef0123456789",
+            {
+                redeploy.DB_SCHEMA_PATH: (
+                    f"SCHEMA_VERSION = {redeploy.repo_schema_version()}\n"
+                ).encode()
+            },
+        )
         flow = redeploy.Deployment(
             host, source, "20350101T000000Z-abcdef0", web_only=web_only
         )
         self.idle_calls = 0
 
-        def idle(_database):
+        def idle(_database, **_kwargs):
             self.idle_calls += 1
             host.record("idle")
             if self.idle_calls == idle_failure_at:
@@ -675,6 +687,53 @@ class BuildTests(SyntheticTest):
         self.assertEqual(
             (host.layout.assets / "test-12345678.js").read_text(), "synthetic"
         )
+
+    def test_repo_schema_version_matches_latest_migration_and_max_version_override(self):
+        migrations = sorted(
+            (Path(__file__).resolve().parents[2] / "apps/api/src/novelai_api/migrations").glob(
+                "*.sql"
+            )
+        )
+        latest = int(migrations[-1].name.split("_", 1)[0])
+        self.assertEqual(redeploy.repo_schema_version(), latest)
+        path = self.root / "override.sqlite3"
+        with sqlite3.connect(path) as connection:
+            connection.execute("PRAGMA user_version=3")
+            connection.execute("CREATE TABLE generation_jobs (status TEXT)")
+            connection.execute("CREATE TABLE style_experiment_runs (status TEXT)")
+        self.assertEqual(
+            redeploy.active_counts(path, max_version=3)["generation_jobs"], 0
+        )
+        with self.assertRaises(redeploy.DeployError):
+            redeploy.active_counts(path, max_version=2)
+
+    def test_build_rejects_mismatched_openapi_before_stopping_service(self):
+        source = redeploy.Source(
+            "b" * 40,
+            {
+                redeploy.DB_SCHEMA_PATH: b"SCHEMA_VERSION = 33\n",
+                redeploy.OPENAPI_PATH: b'{"openapi":"expected"}',
+                "apps/api/src/main.py": b"",
+            },
+        )
+        host = redeploy.Host(redeploy.Layout(self.root))
+        for directory in (host.layout.api, host.layout.web, host.layout.assets):
+            directory.mkdir(parents=True)
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+
+        def fake_command(args, **_kwargs):
+            if any("openapi()" in str(part) for part in args):
+                return b'{"openapi":"drifted"}\n'
+            return b""
+
+        with (
+            patch.object(redeploy.os, "chown"),
+            patch.object(redeploy, "own_tree"),
+            patch.object(redeploy, "command", side_effect=fake_command),
+            self.assertRaisesRegex(redeploy.DeployError, "Staged OpenAPI differs"),
+        ):
+            host.build(source, "20350101T000000Z-abcdef0", scratch, web_only=False)
 
 
 if __name__ == "__main__":

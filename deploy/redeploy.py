@@ -40,6 +40,9 @@ BASE = "/novelai/"
 LOCAL = "http://127.0.0.1:18080"
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
 API_FILES = ("pyproject.toml", "uv.lock", "package.json", "package-lock.json")
+DB_SCHEMA_PATH = "apps/api/src/novelai_api/db.py"
+OPENAPI_PATH = "apps/api/contracts/openapi.json"
+SCHEMA_VERSION_RE = re.compile(r"^SCHEMA_VERSION\s*=\s*(\d+)\s*$", re.MULTILINE)
 WEB_FILES = (
     "package.json",
     "package-lock.json",
@@ -189,7 +192,8 @@ class Source:
         required = [
             *(f"apps/api/{name}" for name in API_FILES),
             *(f"apps/web/{name}" for name in WEB_FILES),
-            "apps/api/contracts/openapi.json",
+            OPENAPI_PATH,
+            DB_SCHEMA_PATH,
         ]
         if any(name not in blobs for name in required):
             raise DeployError("Selected revision is missing required build inputs")
@@ -200,7 +204,14 @@ class Source:
             raise DeployError("Selected revision is missing application source")
         source = cls(commit, blobs)
         source.validate_locks()
+        source.schema_version()
         return source
+
+    def schema_version(self) -> int:
+        data = self.blobs.get(DB_SCHEMA_PATH)
+        if data is None:
+            raise DeployError("Selected revision is missing database schema module")
+        return parse_schema_version(data)
 
     def validate_locks(self):
         for app in ("api", "web"):
@@ -280,8 +291,29 @@ def status_identity():
         os.setegid(original_gid)
 
 
-def active_counts(database: Path) -> dict[str, int]:
+def parse_schema_version(data: bytes) -> int:
+    try:
+        match = SCHEMA_VERSION_RE.search(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise DeployError("Invalid database schema module encoding") from None
+    if match is None:
+        raise DeployError("Cannot determine SCHEMA_VERSION from database module")
+    return int(match.group(1))
+
+
+def repo_schema_version() -> int:
+    path = Path(__file__).resolve().parents[1] / DB_SCHEMA_PATH
+    try:
+        return parse_schema_version(path.read_bytes())
+    except OSError:
+        raise DeployError("Cannot read repository database schema version") from None
+
+
+def active_counts(
+    database: Path, *, max_version: int | None = None
+) -> dict[str, int]:
     """Read aggregate statuses only; never load application record contents."""
+    limit = repo_schema_version() if max_version is None else max_version
     details = database.lstat()
     if not stat.S_ISREG(details.st_mode):
         raise DeployError("Expected a regular SQLite database")
@@ -293,7 +325,7 @@ def active_counts(database: Path) -> dict[str, int]:
         ):
             connection.execute("PRAGMA query_only = ON")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if not 3 <= version <= 33:
+            if not 3 <= version <= limit:
                 raise DeployError(
                     "Unsupported live schema; use a reviewed manual upgrade"
                 )
@@ -316,6 +348,8 @@ def active_counts(database: Path) -> dict[str, int]:
                 required.add("comfy_trainings")
             if version >= 27:
                 required.add("comfy_training_sets")
+            # Register newer migrations here only when they add an active-job table;
+            # routine schema bumps inherit their upper bound from db.SCHEMA_VERSION.
             if not required <= tables:
                 raise DeployError("Live schema is missing required status tables")
             return {
@@ -328,8 +362,8 @@ def active_counts(database: Path) -> dict[str, int]:
         raise DeployError("Cannot inspect aggregate deployment status") from None
 
 
-def require_idle(database: Path):
-    counts = active_counts(database)
+def require_idle(database: Path, *, max_version: int | None = None):
+    counts = active_counts(database, max_version=max_version)
     if any(counts.values()):
         raise DeployError(
             f"API is busy; retry when idle. Active counts: {json.dumps(counts)}"
@@ -524,7 +558,7 @@ class Host:
         )
 
         def build_command(args, cwd, extra=None):
-            command(
+            return command(
                 args,
                 cwd=cwd,
                 env=env | (extra or {}),
@@ -561,6 +595,32 @@ class Host:
                 ],
                 api_app,
             )
+            if OPENAPI_PATH not in source.blobs:
+                raise DeployError("Selected revision is missing OpenAPI contract")
+            exported = build_command(
+                [
+                    api_app / ".venv/bin/python",
+                    "-c",
+                    (
+                        "import json; from pathlib import Path; "
+                        "from novelai_api.app import create_app; "
+                        "from novelai_api.config import Settings; "
+                        "print(json.dumps(create_app("
+                        "Settings(Path('/nonexistent/absent.sqlite3'), "
+                        "'https://contract.example')).openapi(), sort_keys=True))"
+                    ),
+                ],
+                api_app,
+            )
+            try:
+                actual_schema = json.loads(exported)
+                expected_schema = json.loads(source.blobs[OPENAPI_PATH])
+            except (UnicodeDecodeError, ValueError):
+                raise DeployError("Invalid OpenAPI contract JSON") from None
+            if actual_schema != expected_schema:
+                raise DeployError(
+                    "Staged OpenAPI differs from the selected committed contract"
+                )
             (api / "release.json").write_text(
                 json.dumps(source.manifest(), indent=2) + "\n"
             )
@@ -732,8 +792,11 @@ class Deployment:
         with cleanup_lock(LOCK):
             self.old_api, self.old_web = host.prerequisites(web_only=self.web_only)
             try:
+                max_schema = None if self.web_only else self.source.schema_version()
                 if not self.web_only:
-                    require_idle(host.state / "novelai.sqlite3")
+                    require_idle(
+                        host.state / "novelai.sqlite3", max_version=max_schema
+                    )
                 self.progress("build")
                 with tempfile.TemporaryDirectory(
                     prefix="novelai-redeploy-", dir="/var/tmp"
@@ -746,11 +809,15 @@ class Deployment:
                     host.verify_api(self.source, self.old_api)
                 else:
                     self.progress("idle-check-and-stop")
-                    require_idle(host.state / "novelai.sqlite3")
+                    require_idle(
+                        host.state / "novelai.sqlite3", max_version=max_schema
+                    )
                     with host.stop_guard():
                         host.stop()
                         self.stopped = True
-                    require_idle(host.state / "novelai.sqlite3")
+                    require_idle(
+                        host.state / "novelai.sqlite3", max_version=max_schema
+                    )
                     self.progress("backup")
                     self.backup_path = host.backup(self.old_api, self.release)
                     print(
@@ -799,7 +866,10 @@ class Deployment:
             )
         elif self.stopped:
             try:
-                require_idle(host.state / "novelai.sqlite3")
+                require_idle(
+                    host.state / "novelai.sqlite3",
+                    max_version=self.source.schema_version(),
+                )
                 switch(host.layout.api, self.old_api)
                 host.start()
                 print(
