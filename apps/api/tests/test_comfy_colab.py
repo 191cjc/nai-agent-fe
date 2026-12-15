@@ -58,7 +58,7 @@ class Host:
 
     async def assignment(self):
         model = await self.session()
-        return (model, self.identity) if model in ("A100", "H100") else model
+        return (model, self.identity) if model in ("L4", "A100", "H100") else model
 
     async def bridge_id(self):
         return self.invocation
@@ -128,7 +128,7 @@ def test_api_access_and_exact_gpu_contract(tmp_path: Path):
         assert not host.lookups
         client.post("/api/auth/session", headers=ORIGIN, json={"token": token}).raise_for_status()
         assert client.post(start, json=valid).status_code == 403
-        for invalid in ({}, {"gpu": "T4"}, {"gpu": "G4"}, {"gpu": "L4"},
+        for invalid in ({}, {"gpu": "T4"}, {"gpu": "G4"},
                         {"gpu": "A100", "port": 22}, {"gpu": "H100", "command": "id"}):
             assert client.post(start, headers=ORIGIN, json=invalid).status_code == 422
         assert not host.requests
@@ -643,3 +643,12 @@ def test_drive_api_is_owner_only_no_store_and_refresh_safe(tmp_path, drawing_hos
         assert client.post(consent, headers=ORIGIN, json=body).status_code == 409
         wait_status(client, "mounted")
         assert drawing_host.mounts == 2 and not drawing_host.requests
+
+
+def test_l4_allocation_and_bridge_readiness():
+    host = Host()
+    host.result = "accepted"
+    host.assigned = "L4"
+    host.hardware = "L4"
+    view = asyncio.run(run_job(host, "L4"))
+    assert view.state == "drive_required" and view.gpu == "L4" and host.requests == ["L4"]

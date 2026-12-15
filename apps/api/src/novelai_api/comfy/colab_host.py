@@ -19,7 +19,8 @@ from .colab_mount import optional_consent_policy, run_mount
 from .colab_mount import valid_consent_url as valid_consent_url
 from .servers import validate_install_dir
 
-Gpu = Literal["A100", "H100"]
+Gpu = Literal["L4", "A100", "H100"]
+_GPU_BYTES: dict[bytes, Gpu] = {b"L4": "L4", b"A100": "A100", b"H100": "H100"}
 
 _HOME = Path("/var/lib/novelai")
 _CLI = _HOME / "colab-cli/colab.sh"
@@ -328,7 +329,7 @@ class ColabHost:
         except (HostError, OSError):
             return False
 
-    async def session(self) -> Literal["A100", "H100", "empty", "conflict"]:
+    async def session(self) -> Literal["L4", "A100", "H100", "empty", "conflict"]:
         assignment = await self.assignment()
         return assignment[0] if isinstance(assignment, tuple) else assignment
 
@@ -348,17 +349,17 @@ class ColabHost:
         if len(sessions) != 1:
             return "conflict"
         name, endpoint, hardware, variant = sessions[0].groups()
-        if name != b"nai2" or hardware not in (b"A100", b"H100"):
+        if name != b"nai2" or hardware not in _GPU_BYTES:
             return "conflict"
         if variant != b"GPU":
             raise HostError()
         identity = hmac.digest(_ASSIGNMENT_KEY, endpoint, "sha256").hex()
-        return ("A100" if hardware == b"A100" else "H100"), identity
+        return _GPU_BYTES[hardware], identity
 
     async def allocate(
         self, gpu: Gpu,
     ) -> Literal["accepted", "capacity", "timeout", "allocation_failed"]:
-        if gpu not in ("A100", "H100"):
+        if gpu not in ("L4", "A100", "H100"):
             raise HostError()
         code, output = await _run(str(_CLI), "new", "-s", "nai2", "--gpu", gpu, timeout=120)
         if code == 0:
@@ -377,7 +378,7 @@ class ColabHost:
         except OSError:
             raise HostError() from None
 
-    async def probe(self) -> Literal["A100", "H100", "mismatch"] | None:
+    async def probe(self) -> Literal["L4", "A100", "H100", "mismatch"] | None:
         try:
             code, output = await _run(
                 *_SSH, "nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader",
@@ -387,10 +388,10 @@ class ColabHost:
             return None
         if code in (None, 255):
             return None
-        gpu = re.fullmatch(rb"NVIDIA (A100|H100)(?:[ -][^,\r\n]+)?, \d+ MiB\n?", output)
+        gpu = re.fullmatch(rb"NVIDIA (L4|A100|H100)(?:[ -][^,\r\n]+)?, \d+ MiB\n?", output)
         if code != 0 or not gpu:
             return "mismatch"
-        return "A100" if gpu[1] == b"A100" else "H100"
+        return _GPU_BYTES[gpu[1]]
 
     async def gpu_idle(self) -> bool:
         code, output = await _run(

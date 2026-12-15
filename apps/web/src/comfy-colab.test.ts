@@ -495,3 +495,13 @@ test('copyConsent rejects untrusted URLs, stale challenges and mid-flight close'
   assert.equal(store.canConfirm, false)
   assert.deepEqual(copied, [])
 })
+
+test('L4 is accepted as a valid GPU status and start option', async context => {
+  const l4Waiting: ColabStatus = { ...waiting, gpu: 'L4' }
+  assert.deepEqual(checkedColabStatus(l4Waiting), l4Waiting)
+  const { store, starts } = fixture(status('idle'))
+  context.after(store.reset)
+  await store.open()
+  await store.start('L4')
+  assert.deepEqual(starts, ['L4'])
+})

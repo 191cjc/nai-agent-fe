@@ -21,7 +21,7 @@ export const COLAB_REASONS = {
   gpu_busy: 'GPU 正忙，请等待任务结束', website_login_failed: '网站 SSH 密钥登录或主机指纹校验失败',
 }
 
-export type ColabGpu = 'A100' | 'H100'
+export type ColabGpu = 'L4' | 'A100' | 'H100'
 export interface ColabStatus {
   state: keyof typeof COLAB_STATES
   gpu: ColabGpu | null
@@ -40,7 +40,7 @@ export function checkedColabStatus(value: unknown): ColabStatus {
       && typeof billing === 'boolean'
       && ((!requiresId && request_id === null)
         || (requiresId && typeof request_id === 'string' && /^[0-9a-f]{32}$/.test(request_id)))
-      && (gpu === null || gpu === 'A100' || gpu === 'H100')
+      && (gpu === null || gpu === 'L4' || gpu === 'A100' || gpu === 'H100')
       && typeof attempt === 'number' && Number.isInteger(attempt) && attempt >= 0 && attempt <= 12
       && (retry_at === null || (typeof retry_at === 'string' && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(retry_at) && Number.isFinite(Date.parse(retry_at))))
       && (reason === null || (typeof reason === 'string' && Object.hasOwn(COLAB_REASONS, reason)))) {
@@ -155,7 +155,7 @@ export class ColabStore {
   }
 
   async start(gpu: ColabGpu): Promise<void> {
-    if (!this.startable || (gpu !== 'A100' && gpu !== 'H100')) return
+    if (!this.startable || (gpu !== 'L4' && gpu !== 'A100' && gpu !== 'H100')) return
     await this.request('start', signal => this.client.startColab(gpu, signal))
   }
 

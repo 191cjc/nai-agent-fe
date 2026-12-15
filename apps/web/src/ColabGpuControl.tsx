@@ -43,7 +43,7 @@ const ColabStart = observer(({ colab }: { colab: ColabStore }) => {
   }
   return <div className="comfy-colab-actions">
     <div className="segmented" role="group" aria-label="申请的 GPU 型号">
-      {(['A100', 'H100'] as const).map(model => <button type="button" key={model} className={model === gpu ? 'active' : ''}
+      {(['L4', 'A100', 'H100'] as const).map(model => <button type="button" key={model} className={model === gpu ? 'active' : ''}
         aria-pressed={model === gpu} disabled={colab.pending === 'start'} onClick={() => setGpu(model)}>{model}</button>)}
     </div>
     <button type="button" className="primary" disabled={!!colab.pending} onClick={start}>

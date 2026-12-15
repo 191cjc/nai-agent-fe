@@ -159,6 +159,7 @@ def test_assignment_distinguishes_same_model_replacement_privately(execute, caps
 @pytest.mark.parametrize(("output", "expected"), [
     (EMPTY, "empty"), (PRUNED + EMPTY, "empty"), (SESSION, "A100"),
     (PRUNED + SESSION.replace(b"A100", b"H100").replace(b"Standard", b"High-RAM"), "H100"),
+    (SESSION.replace(b"A100", b"L4"), "L4"),
     (SESSION.replace(b"nai2", b"?"), "conflict"), (SESSION.replace(b"nai2", b"nai20"), "conflict"),
     (SESSION.replace(b"A100", b"T4"), "conflict"), (SESSION.replace(b"A100", b"A1000"), "conflict"),
     (SESSION + SESSION, "conflict"), (SESSION + SESSION.replace(b"nai2", b"other"), "conflict"),
@@ -393,7 +394,8 @@ def test_bridge_host_key_rejects_missing_invalid_or_ambiguous_files(
 @pytest.mark.parametrize(("code", "output", "expected"), [
     (0, b"NVIDIA A100-SXM4-40GB, 40507 MiB\n", "A100"),
     (0, b"NVIDIA H100 80GB HBM3, 81559 MiB\n", "H100"),
-    (0, b"NVIDIA L4, 23034 MiB\n", "mismatch"),
+    (0, b"NVIDIA L4, 23034 MiB\n", "L4"),
+    (0, b"Tesla T4, 15360 MiB\n", "mismatch"),
     (0, b"NVIDIA A1000, 8192 MiB\n", "mismatch"),
     (0, b"NVIDIA A100, 40507 MiB\nNVIDIA H100, 81559 MiB\n", "mismatch"),
     (0, b"private banner with H100", "mismatch"),
@@ -738,3 +740,9 @@ def test_comfy_health_is_pinned_status_only(execute, code, output, expected):
     assert "http://127.0.0.1:8188/system_stats" in command
     assert "--output /dev/null" in command and "--max-time" in command
     assert "--noproxy" in command and "--location" not in command
+
+
+def test_allocate_supports_l4(execute):
+    execute.return_value = reply(execute, 0, b"[colab] Session nai2 created.\n")
+    assert asyncio.run(ColabHost().allocate("L4")) == "accepted"
+    assert execute.call_args.args == (CLI, "new", "-s", "nai2", "--gpu", "L4")

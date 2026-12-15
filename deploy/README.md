@@ -12,8 +12,8 @@ PNG bytes never enter SQLite or the web root.
 
 ## Optional Colab GPU control
 
-The ComfyUI GPU menu can request a paid **A100** or an explicitly selected
-**H100** for the one operator named by `NAI_COMFY_COLAB_OWNER_ID`. Leave it
+The ComfyUI GPU menu can request a paid **L4**, **A100**, or an explicitly
+selected **H100** for the one operator named by `NAI_COMFY_COLAB_OWNER_ID`. Leave it
 unset to disable the feature. Use the operator's canonical workspace user UUID
 from their authenticated session, not a token, label or Colab identifier. The
 operator supplies this value privately. No database changes are required.
