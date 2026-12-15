@@ -1,3 +1,6 @@
+import { translatePromptWith } from './glossary.ts'
+import { getActiveCustomGlossary } from './glossary-store.ts'
+
 /** Display-only Chinese glosses for built-in Danbooru tags; never sent to the model or captions. */
 export const TAG_ZH: Readonly<Record<string, string>> = {
   '0 0': '圆点眼',
@@ -3158,6 +3161,5 @@ export const TAG_ZH: Readonly<Record<string, string>> = {
 
 /** Translate a comma-separated tag prompt; unknown tags stay as written. */
 export function translatePrompt(prompt: string): string {
-  return prompt.split(',').map(tag => tag.trim()).filter(Boolean)
-    .map(tag => TAG_ZH[tag.toLowerCase()] ?? tag).join('，')
+  return translatePromptWith(prompt, getActiveCustomGlossary(), TAG_ZH)
 }

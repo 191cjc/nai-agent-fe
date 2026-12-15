@@ -1,6 +1,6 @@
 .field.scene-prompt { gap: 4px; }
 .scene-prompt-heading { display: flex; align-items: center; gap: 8px; }
-.scene-prompt-heading > span { min-width: 0; overflow-wrap: anywhere; }
+.scene-prompt-heading > span { min-width: 0; margin-right: auto; overflow-wrap: anywhere; }
 .scene-prompt-heading button { min-height: 28px; }
 .scene-prompt .prompt-tag-view { padding: 6px; }
 .scene-prompt .prompt-tag-list { gap: 5px; }

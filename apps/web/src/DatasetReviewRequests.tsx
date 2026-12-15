@@ -8,7 +8,7 @@ import {
 } from './api'
 import { ReviewThumbnailCache } from './review-thumbnail-cache'
 import { cleanPatterns, compileTagFilter, splitPatternText, TagPatternError } from './tag-filter'
-import { glossTag, loadTagGlossary, type TagGlossary } from './review-tag-gloss'
+import type { GlossaryStore } from './glossary-store'
 import type { AppStore } from './store'
 
 /** Tiles per page: bounds preview requests and Blob memory like the training-set grid. */
@@ -133,12 +133,9 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
   const summary = requests.find(request => request.id === selectedId) ?? null
   // Touch screens cannot hover: tag lists expand on tap, and the viewer shows the details.
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set())
-  const [glossary, setGlossary] = useState<TagGlossary | null>(null)
-  useEffect(() => {
-    let live = true
-    loadTagGlossary().then(table => { if (live) setGlossary(table) }).catch(() => { /* glosses are optional */ })
-    return () => { live = false }
-  }, [])
+  const glossary = app.glossary
+  void glossary.version
+  useEffect(() => { void glossary.ensureReady() }, [glossary])
   useEffect(() => { setExpanded(new Set()) }, [selectedId])
   const toggleExpanded = (itemNo: number) => setExpanded(current => {
     const next = new Set(current)
@@ -643,7 +640,7 @@ export const DatasetReviewRequests = observer(({ app }: { app: AppStore }) => {
   </div>
 })
 
-type TagProps = { item: ReviewItem; filtered: (tag: string) => boolean; glossary: TagGlossary | null }
+type TagProps = { item: ReviewItem; filtered: (tag: string) => boolean; glossary: GlossaryStore }
 
 /** Tags the filter skips: pending items by the current filter, accepted items by what was applied. */
 function skippedTags(item: ReviewItem, filtered: (tag: string) => boolean): { skipped: Set<string>; applied: Set<string> | null } {
@@ -656,7 +653,7 @@ function TagLine({ item, filtered, glossary }: TagProps) {
   const { skipped, applied } = skippedTags(item, filtered)
   return <span className="review-request-tags">{item.action === 'add_tags' ? '＋ ' : '－ '}
     {item.tags.map((tag, index) => {
-      const zh = glossTag(glossary, tag)
+      const zh = glossary.lookup(tag).zh
       const text = zh ? `${tag}（${zh}）` : tag
       return <span key={tag}>{index > 0 && ', '}{skipped.has(tag) ? <s className="review-request-tag-filtered">{text}</s> : text}</span>
     })}
@@ -671,7 +668,7 @@ function TagChips({ item, filtered, glossary }: TagProps) {
       {skipped.size > 0 && `（${applied ? '接受时已过滤' : '接受时将被过滤'} ${skipped.size} 个，划线显示）`}
       {applied && !applied.size && '（全部被过滤，未改训练词）'}</p>
     <ul className={`review-request-chips action-${item.action}`}>{item.tags.map(tag => {
-      const zh = glossTag(glossary, tag)
+      const zh = glossary.lookup(tag).zh
       return <li key={tag} className={skipped.has(tag) ? 'filtered' : undefined}>
         {skipped.has(tag) ? <s>{tag}</s> : <span>{tag}</span>}
         {zh && <span className="review-request-chip-zh">{zh}</span>}

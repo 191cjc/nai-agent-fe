@@ -1,4 +1,5 @@
 import { xhrUpload } from './upload-xhr'
+import type { GlossaryEntry, GlossaryImportItem, GlossaryImportMode, GlossaryImportResult, GlossarySnapshot } from './glossary'
 import { isRecipeSnapshotList } from './recipe-snapshots'
 import { isSnapshot, isSnapshotPage, validRequestSections, type PromptSections, type PromptSnapshot, type PromptSnapshotCreate, type PromptSnapshotPage } from './prompt-sections'
 import type { DatasetDraw, DatasetRecipeSnapshot, PartitionGroup, RecipeReference, Recipe, RecipeSummary, SampleResult, StoredRecipe, StyleEdits } from './recipe'
@@ -699,6 +700,7 @@ export function errorText(error: unknown): string {
       content_policy: '被图像服务内容审核拒绝，本条已跳过。',
       invalid_result: '图像服务未返回有效图片，请稍后重试。',
       not_ready: '服务暂不可用，请稍后重试。',
+      glossary_full: '共享词典已达上限，请先删除不再使用的词条。',
     }
     const detail = messages[error.code] ?? error.message
     return error.retryAfterSeconds === null ? detail : `${detail} ${error.retryAfterSeconds} 秒后可重试。`
@@ -1093,6 +1095,33 @@ export class WorkspaceApi {
 
   capabilities(signal?: AbortSignal): Promise<Capabilities> {
     return this.request('/api/capabilities', { signal })
+  }
+
+  glossary(signal?: AbortSignal): Promise<GlossarySnapshot> {
+    return this.request('/api/glossary', { signal })
+  }
+
+  saveGlossaryEntry(tag: string, zh: string, signal?: AbortSignal): Promise<GlossaryEntry> {
+    return this.request('/api/glossary/entries', {
+      method: 'PUT',
+      body: JSON.stringify({ tag, zh }),
+      signal,
+    })
+  }
+
+  deleteGlossaryEntry(tag: string, signal?: AbortSignal): Promise<void> {
+    return this.request(`/api/glossary/entries?tag=${encodeURIComponent(tag)}`, {
+      method: 'DELETE',
+      signal,
+    })
+  }
+
+  importGlossary(entries: readonly GlossaryImportItem[], mode: GlossaryImportMode, signal?: AbortSignal): Promise<GlossaryImportResult> {
+    return this.request('/api/glossary/import', {
+      method: 'POST',
+      body: JSON.stringify({ entries, mode }),
+      signal,
+    })
   }
 
   characterWorkflows(offset = 0, signal?: AbortSignal): Promise<WorkflowPage<WorkflowSummary>> {

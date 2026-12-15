@@ -925,7 +925,7 @@ def test_schema18_dataset_mode_migration_preserves_launches_and_rolls_back_failu
         database.migrate()
         assert database.check_ready()
         with database.connect() as connection:
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 33
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 34
             assert not connection.execute("PRAGMA foreign_key_check").fetchall()
             for table, expected in before.items():
                 rows = [tuple(row) for row in connection.execute(

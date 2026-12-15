@@ -56,7 +56,7 @@ copies, backups, staging directories, and export archives.
 | **GREEN (Allowed)** | **Names, metadata & code** | Dataset/collection/experiment/model/template/preset/workflow names, triggers; file names, counts, sizes, dimensions, SHA-256, timestamps, status, error codes, elapsed time, processes, permissions, schema/table/column names, row counts; source code, built-in prompt libraries, specs, SQL migrations, synthetic fixtures. | Directly allowed. |
 | **GREEN (Redact output)** | **Operational config/logs/users** | `comfy_profiles.definition_json`, `comfy_provision_jobs.log_text`, `users`. | Allowed **only with redaction**: strip any embedded URL credentials/tokens/passwords, sensitive `label` values, private host paths, or secret fragments before printing. |
 
-### SQLite Read-Only Query Guardrails (Verified against `migrations/0001–0033`)
+### SQLite Read-Only Query Guardrails (Verified against `migrations/0001–0034`)
 
 - **Never** run `SELECT *` or `sqlite3 .dump`, and **never** read or `strings`/`grep` raw `.db`, `-wal`, `-shm`, or backup files.
 - **Check `migrations/*.sql` first** to verify exact column names.
@@ -69,7 +69,7 @@ copies, backups, staging directories, and export archives.
 | **GREEN with redaction** | `comfy_profiles` (`definition_json`), `comfy_provision_jobs` (`log_text`), `users` (`id`, `label`, `created_at`). Redact URL credentials/tokens, sensitive `label`, and host secrets before output. |
 | **Mixed tables** (ID/name/status/count/time GREEN; listed columns RED) | `generation_jobs` (RED: `positive_prompt`, `negative_prompt`, `provider_request_json`, `settings_json`); `style_experiment_runs` (RED: `definition_json`); `prompt_snapshots` (RED: `entries_json`); `dataset_recipes` (RED: `recipe_json`); `style_presets` (RED: `settings_json`); `comfy_runs` (RED: `workflow_json`, `bindings_json`, `values_json`, `definition_json`, `scene_json`, `compiled_json`, `recipe_snapshots_json`); `comfy_run_item_plans` (RED: `override_json`, `draws_json`, `recipe_json`); `comfy_template_revisions` (RED: `workflow_json`, `bindings_json`); `comfy_scene_drafts` (RED: `scene_json`, `actions_json`); `comfy_pose_presets` (RED: `base_prompt`, `figures_json[*].action`; GREEN: geometry `joints`/`region` and metadata). |
 | **Dataset-scoped tables** | `caption_overrides`, `image_caption_tags`, `dataset_review_requests` *(excluding `tag_filter_json`, always RED)*, `dataset_review_items`: **GREEN** only when verified via join/membership to belong to a **character** training set; **RED** for **style** training sets or unverified origin (for style/unverified review requests, only `id`, `status`, `action`, and `COUNT(*)` may be queried). |
-| **Full-table RED** | `review_tag_filters`, `provider_image_links`, `access_tokens`, `browser_sessions`. |
+| **Full-table RED** | `review_tag_filters`, `tag_glossary`, `provider_image_links`, `access_tokens`, `browser_sessions`. |
 
 ### Log & Command Redaction Checklist
 

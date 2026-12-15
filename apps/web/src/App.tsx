@@ -2,7 +2,7 @@ import { Suspense, useEffect, useRef, useState, type FormEvent, type KeyboardEve
 import { observer } from 'mobx-react-lite'
 import {
   ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp,
-  FlaskConical, Image as ImageIcon, ListChecks, LogOut, RefreshCw, Search, Send, Settings2,
+  FlaskConical, Image as ImageIcon, Languages, ListChecks, LogOut, RefreshCw, Search, Send, Settings2,
   Sparkles, Tags, WandSparkles, X,
 } from 'lucide-react'
 import type { GenerationDraft, GenerationStore } from './store'
@@ -15,8 +15,9 @@ import { StyleExperimentConfig, StyleExperimentProgress } from './StyleExperimen
 import {
   CharacterWorkflow, ComfyCharactersView, ComfyGalleryView, ComfyLorasView,
   ComfyScenePage, ComfyTrainingArchiveView, DatasetReviewRequests, DatasetRunConfig,
-  LazyRecipeEditor, RecipeManagerPage,
+  GlossaryPage, LazyRecipeEditor, RecipeManagerPage,
 } from './dataset-lazy'
+import { GlossaryProvider } from './GlossaryQuickEdit'
 import { RecipeQuickRoll } from './RecipeQuickRoll'
 import { applySampleToStudioDraft, buildStudioRandomItem, type RolledGroupTags } from './recipe-adapter'
 import type { PartitionGroup } from './recipe'
@@ -615,13 +616,15 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
 
   function togglePrompts() {
     if (promptsOpen && (promptBodyRef.current?.contains(document.activeElement)
-      || document.getElementById('section-assistant-popover')?.contains(document.activeElement))) promptToggleRef.current?.focus({ preventScroll: true })
+      || document.getElementById('section-assistant-popover')?.contains(document.activeElement)
+      || document.getElementById('glossary-quick-edit')?.contains(document.activeElement))) promptToggleRef.current?.focus({ preventScroll: true })
     setPromptsOpen(!promptsOpen)
   }
 
   function closePrompts() {
     if (promptBodyRef.current?.contains(document.activeElement)
-      || document.getElementById('section-assistant-popover')?.contains(document.activeElement)) promptToggleRef.current?.focus({ preventScroll: true })
+      || document.getElementById('section-assistant-popover')?.contains(document.activeElement)
+      || document.getElementById('glossary-quick-edit')?.contains(document.activeElement)) promptToggleRef.current?.focus({ preventScroll: true })
     setFocusTarget(null)
     setPromptsOpen(false)
   }
@@ -685,13 +688,18 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
 
   function refreshAssets() {
     if (nav.assetsTab === 'training-archive') void store.comfy.loadTrainings()
+    else if (nav.assetsTab === 'glossary') void store.glossary.ensureLoaded(true)
     else void store.comfy.refreshAll()
   }
 
   const activePanelLabel = STUDIO_PANELS.find(panel => panel.name === activePanel)?.label
   const tasksCount = activeTaskCount(store)
 
-  return <div className={mobile ? 'app-shell is-mobile' : 'app-shell'} onKeyDown={event => {
+  const showGlossaryToggle = !mobile && (showingStudio || nav.section === 'scene' || (nav.section === 'datasets' && nav.datasetTab === 'style-batch'))
+
+  return <GlossaryProvider store={store.glossary} api={store.api}
+    onOpenManager={() => { if (mobile) setMobileTab('create'); store.savedResults.close(); store.navigate({ section: 'assets', assetsTab: 'glossary' }) }}>
+  <div className={mobile ? 'app-shell is-mobile' : 'app-shell'} onKeyDown={event => {
     if (event.key === 'Escape' && !event.defaultPrevented) {
       if (nav.gpuOpen || nav.tasksOpen) { event.preventDefault(); nav.closePopovers(); return }
       if (showingStudio && activePanel !== null) { event.preventDefault(); closePanel() }
@@ -719,6 +727,12 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
       </div>
 
       <div className="header-actions">
+        {showGlossaryToggle && <button type="button" className={store.glossary.showInline ? 'header-btn active' : 'header-btn'}
+          aria-pressed={store.glossary.showInline} onClick={store.glossary.toggleShowInline}
+          title={store.glossary.showInline ? '关闭标签卡片内联中文翻译' : '开启标签卡片内联中文翻译'}>
+          <Languages size={15} aria-hidden="true" />
+          <span>译文</span>
+        </button>}
         {!mobile && <button type="button" className={nav.tasksOpen ? 'header-btn active' : 'header-btn'}
           aria-expanded={nav.tasksOpen} onClick={nav.toggleTasks} title="查看进行中的生成、批跑与重绘任务">
           <ListChecks size={15} aria-hidden="true" />
@@ -832,12 +846,13 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
       {!showingMobileOverlay && nav.section === 'assets' && <div className="workspace-page">
         <PageHeader tabs={ASSETS_SUBTABS} active={nav.assetsTab} ariaLabel="资产库分类"
           onSelect={tab => store.navigate({ section: 'assets', assetsTab: tab })}
-          right={<button className="icon-button" type="button" title="刷新资产库" aria-label="刷新资产库" disabled={store.comfy.loading} onClick={refreshAssets}><RefreshCw size={16} aria-hidden="true" /></button>} />
+          right={<button className="icon-button" type="button" title="刷新资产库" aria-label="刷新资产库" disabled={nav.assetsTab === 'glossary' ? store.glossary.loading : store.comfy.loading} onClick={refreshAssets}><RefreshCw size={16} aria-hidden="true" /></button>} />
         <div className="workspace-page-body">
           <Suspense fallback={<PageLoading label="正在加载资产库…" />}>
             {nav.assetsTab === 'loras' && <ComfyLorasView store={store.comfy} />}
             {nav.assetsTab === 'characters' && <ComfyCharactersView store={store.comfy} />}
             {nav.assetsTab === 'recipes' && <RecipeManagerPage api={store.api} />}
+            {nav.assetsTab === 'glossary' && <GlossaryPage store={store.glossary} api={store.api} />}
             {nav.assetsTab === 'training-archive' && <ComfyTrainingArchiveView store={store.comfy} />}
           </Suspense>
         </div>
@@ -859,6 +874,7 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
 
     {mobile && <MobileNav store={store} />}
   </div>
+  </GlossaryProvider>
 })
 
 export const App = observer(({ store }: { store: AppStore }) => {

@@ -133,7 +133,7 @@ def test_migration_to_schema7_preserves_rows(tmp_path) -> None:
         connection.execute("DROP TABLE dataset_collection_members")
         connection.execute("DROP TABLE dataset_collections")
         for comfy_table in (
-                "comfy_run_item_plans", "review_tag_filters", "image_caption_tags",
+                "tag_glossary", "comfy_run_item_plans", "review_tag_filters", "image_caption_tags",
                 "dataset_review_items",
                 "dataset_review_requests",
                 "comfy_training_sets", "comfy_base_uploads",
@@ -154,7 +154,7 @@ def test_migration_to_schema7_preserves_rows(tmp_path) -> None:
         )
     upgraded.migrate()
     with sqlite3.connect(upgraded.path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 33
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 34
         assert connection.execute("SELECT COUNT(*) FROM generation_jobs").fetchone()[0] == 1
         assert connection.execute("SELECT COUNT(*) FROM discarded_images").fetchone()[0] == 0
     assert upgraded.check_ready()

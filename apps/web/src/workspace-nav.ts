@@ -4,7 +4,7 @@ import type { ComfyTab } from './comfy-store'
 export type WorkspaceSection = 'studio' | 'scene' | 'datasets' | 'gallery' | 'assets'
 export type DatasetSubTab = 'workflow' | 'style-batch' | 'review-requests' | 'saved'
 export type GallerySubTab = 'novelai' | 'comfy'
-export type AssetsSubTab = 'loras' | 'characters' | 'recipes' | 'training-archive'
+export type AssetsSubTab = 'loras' | 'characters' | 'recipes' | 'glossary' | 'training-archive'
 
 export interface RouteTarget {
   section: WorkspaceSection
@@ -38,6 +38,7 @@ export const ASSETS_SUBTABS: readonly { id: AssetsSubTab; label: string }[] = [
   { id: 'loras', label: 'LoRA 库' },
   { id: 'characters', label: '角色预设' },
   { id: 'recipes', label: '随机配方' },
+  { id: 'glossary', label: '翻译词典' },
   { id: 'training-archive', label: '训练归档' },
 ]
 
@@ -63,7 +64,7 @@ export function comfyTabForRoute(
   if (section === 'scene') return 'scene'
   if (section === 'gallery' && galleryTab === 'comfy') return 'gallery'
   if (section === 'assets') {
-    if (assetsTab === 'recipes') return null
+    if (assetsTab === 'recipes' || assetsTab === 'glossary') return null
     if (assetsTab === 'loras') return 'loras'
     if (assetsTab === 'training-archive') return 'training'
     return 'loras'

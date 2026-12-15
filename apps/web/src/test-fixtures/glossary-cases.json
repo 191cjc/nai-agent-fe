@@ -1,0 +1,33 @@
+{
+  "normalize": [
+    {"raw": "white hair", "expected": "white hair"},
+    {"raw": "  White   Hair  ", "expected": "white hair"},
+    {"raw": "white_hair", "expected": "white hair"},
+    {"raw": "1GIRL", "expected": "1girl"},
+    {"raw": "1990s \\(style\\)", "expected": "1990s (style)"},
+    {"raw": "1990s_(style)", "expected": "1990s (style)"},
+    {"raw": "foo\\_bar", "expected": "foo\\ bar"},
+    {"raw": "\\[tag\\] \\{alt\\}", "expected": "[tag] {alt}"},
+    {"raw": "50/50", "expected": "50/50"},
+    {"raw": "o_o", "expected": "o o"},
+    {"raw": "   ", "expected": ""},
+    {"raw": "___", "expected": ""}
+  ],
+  "invalid_tags": [
+    "",
+    "   ",
+    "___",
+    "white\nhair",
+    "white\thair",
+    "bad\rtag",
+    "bad\u0000tag",
+    "bad\u007ftag"
+  ],
+  "invalid_zh": [
+    "",
+    "   ",
+    "白\n发",
+    "白\t发",
+    "白\u007f发"
+  ]
+}

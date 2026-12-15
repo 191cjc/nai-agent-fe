@@ -9,7 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from urllib.parse import quote
 
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 
 
 def _restrict_existing_file(path: Path, *, missing_ok: bool = False) -> None:
@@ -108,6 +108,7 @@ class Database:
                 (31, "0031_workflow_gemini_branch.sql"),
                 (32, "0032_comfy_anima.sql"),
                 (33, "0033_comfy_run_variants.sql"),
+                (34, "0034_tag_glossary.sql"),
             ):
                 if version >= next_version:
                     continue
@@ -182,6 +183,7 @@ class Database:
                               "comfy_training_sets"):
                     connection.execute(f"SELECT 1 FROM {table} LIMIT 1")
                 connection.execute("SELECT 1 FROM comfy_run_item_plans LIMIT 1")
+                connection.execute("SELECT tag, zh, updated_at FROM tag_glossary LIMIT 1")
                 connection.execute(
                     "SELECT source_kind, scene_json, compiled_json, pose_png_sha256, "
                     "recipe_snapshots_json FROM comfy_runs LIMIT 1")

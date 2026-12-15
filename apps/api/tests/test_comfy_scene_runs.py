@@ -404,7 +404,8 @@ def test_schema23_migration_keeps_template_runs_and_backs_up(
     import sqlite3
 
     with sqlite3.connect(database.path) as connection:
-        for table in ("comfy_run_item_plans", "review_tag_filters", "image_caption_tags",
+        for table in ("tag_glossary", "comfy_run_item_plans", "review_tag_filters",
+                      "image_caption_tags",
                       "dataset_review_items", "dataset_review_requests",
                       "comfy_training_sets", "comfy_base_uploads",
                       "style_presets", "comfy_trainings", "comfy_character_presets",
@@ -431,7 +432,7 @@ def test_schema23_migration_keeps_template_runs_and_backs_up(
     database.migrate()
     assert database.check_ready()
     with sqlite3.connect(database.path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 33
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 34
         assert connection.execute(
             "SELECT source_kind, scene_json, compiled_json, pose_png_sha256, template_id, "
             "revision FROM comfy_runs").fetchall() == [("template", None, None, None, "t", 2)]

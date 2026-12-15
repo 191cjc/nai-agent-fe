@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { observer } from 'mobx-react-lite'
+import { useGlossary } from './GlossaryQuickEdit'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, Dices, Download, Eye, EyeOff, FileUp, Filter, Languages, ListChecks, MoreHorizontal, Plus, Redo2, Save, Search, Settings2, Shuffle, Trash2, Undo2, X } from 'lucide-react'
 import { ApiFailure, errorText, type SearchResults, type WorkspaceApi } from './api'
 import {
@@ -102,7 +104,7 @@ export const MAX_DRAWING_BATCH_ITEMS = 200
 type TemplateSource = 'basic' | 'character' | 'blank'
 
 /** Unified prompt recipe editor: works as a modal for Dataset / NovelAI Studio / ComfyUI, or inline in Assets. */
-export function RecipeEditor({ api, open, onClose, style = '', negative = '', onGenerate, consumer, inline = false, initialRecipeId, initialIncludeGroups, onRecipesChanged }: {
+export const RecipeEditor = observer(({ api, open, onClose, style = '', negative = '', onGenerate, consumer, inline = false, initialRecipeId, initialIncludeGroups, onRecipesChanged }: {
   api: WorkspaceApi
   open: boolean
   onClose?: () => void
@@ -115,7 +117,10 @@ export function RecipeEditor({ api, open, onClose, style = '', negative = '', on
   initialRecipeId?: string
   initialIncludeGroups?: PartitionGroup[]
   onRecipesChanged?: () => void
-}) {
+}) => {
+  const glossary = useGlossary()
+  void glossary?.store.version
+  useEffect(() => { if (open || inline) void glossary?.store.ensureLoaded() }, [glossary, open, inline])
   const activeConsumer: RecipeConsumer = consumer ?? (onGenerate
     ? { kind: 'dataset', style, negative, onGenerate }
     : { kind: 'manage' })
@@ -348,7 +353,7 @@ export function RecipeEditor({ api, open, onClose, style = '', negative = '', on
   return createPortal(<dialog ref={dialog} className="recipe-dialog" aria-labelledby="recipe-title" onCancel={event => { event.preventDefault(); close() }}>
     {shell}
   </dialog>, document.body)
-}
+})
 
 // ------------------------------------------------------------------ partitions and options
 
@@ -367,12 +372,14 @@ function PartitionsTab({ history, focus }: { history: History; focus: FocusContr
     if (!recipe.partitions.some(item => item.id === active) && recipe.partitions[0]) setActive(recipe.partitions[0].id)
   }, [recipe, active])
 
+  const glossaryVersion = useGlossary()?.store.version ?? 0
   const rows = useMemo(() => {
+    void glossaryVersion
     const parts = allPartitions ? recipe.draw_order.map(id => recipe.partitions.find(item => item.id === id)!).filter(Boolean) : part ? [part] : []
     const needle = filter.trim().toLowerCase()
     return parts.flatMap(p => p.options.filter(option => !needle || [option.id, option.label, option.tags, ...glossOption(recipe, option).map(g => g.zh ?? '')]
       .some(text => text?.toLowerCase().includes(needle))).map(option => ({ part: p, option, key: optionRef(p.id, option.id) })))
-  }, [recipe, part, filter, allPartitions])
+  }, [recipe, part, filter, allPartitions, glossaryVersion])
 
   const existingKeys = new Set(recipe.partitions.flatMap(p => p.options.map(o => optionRef(p.id, o.id))))
   const liveSelected = new Set([...selected].filter(key => existingKeys.has(key)))
@@ -1356,7 +1363,7 @@ function GlossaryTab({ history, api }: { history: History; api: WorkspaceApi }) 
 
   return <div className="recipe-page">
     <div className="recipe-section-head"><h3>翻译</h3></div>
-    <p className="recipe-help">中文只用于显示，不会发给模型，也不进 caption。会先看选项自己的中文名，再看这里的词典，最后看内置词典。</p>
+    <p className="recipe-help">中文只用于显示，不会发给模型，也不进 caption。会先看选项自己的中文名，再看这里的配方词典、全站共享词典（资产库 → 翻译词典），最后看内置词典。</p>
     <div className="recipe-toolbar">
       <input value={query} placeholder="搜索 Danbooru 标签（可输入中文）" onChange={event => setQuery(event.target.value)}
         onKeyDown={event => { if (event.key === 'Enter' && query.trim()) void search(query.trim(), null) }} />

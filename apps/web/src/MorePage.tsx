@@ -1,6 +1,6 @@
 import { observer } from 'mobx-react-lite'
 import {
-  Archive, BookUser, ChevronRight, Cpu, FolderKanban, Layers,
+  Archive, BookUser, ChevronRight, Cpu, FolderKanban, Languages, Layers,
   ListChecks, LogOut, Package, Settings2, Sparkles, Tags, UserRound,
 } from 'lucide-react'
 import type { AppStore } from './store'
@@ -46,6 +46,7 @@ export const MorePage = observer(({ store, onStudioPanel }: {
     {item('Colab GPU 控制', Cpu, () => { void store.comfy.ensureOpen(); store.nav.openGpu() }, '申请 / 复用 / 挂载 Drive / 连接 Anima')}
     {item('LoRA 库', Package, () => goRoute({ section: 'assets', assetsTab: 'loras' }), '上传、管理、组合切片')}
     {item('角色预设', BookUser, () => goRoute({ section: 'assets', assetsTab: 'characters' }), '绑定 Anima LoRA 与外观特征词')}
+    {item('翻译词典', Languages, () => goRoute({ section: 'assets', assetsTab: 'glossary' }), '共享自定义中英词条与导入导出')}
     {item('训练归档', Archive, () => goRoute({ section: 'assets', assetsTab: 'training-archive' }), '历史训练记录与留存核验')}
 
     <button type="button" className="more-item danger" disabled={store.auth.loggingOut} onClick={() => void store.auth.logout()}>

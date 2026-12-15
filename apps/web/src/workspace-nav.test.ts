@@ -21,6 +21,7 @@ test('comfyTabForRoute resolves backing ComfyStore tab only for Comfy-powered ro
   assert.equal(comfyTabForRoute('assets', 'novelai', 'characters'), 'loras')
   assert.equal(comfyTabForRoute('assets', 'novelai', 'training-archive'), 'training')
   assert.equal(comfyTabForRoute('assets', 'novelai', 'recipes'), null)
+  assert.equal(comfyTabForRoute('assets', 'novelai', 'glossary'), null)
 })
 
 test('WorkspaceNavStore coordinates mutually exclusive header popovers and resets cleanly', () => {

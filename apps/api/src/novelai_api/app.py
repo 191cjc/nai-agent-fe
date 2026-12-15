@@ -131,6 +131,7 @@ from .style_experiments import (
     StyleExperimentService,
     run_lane,
 )
+from .tag_glossary import TagGlossaryStore, register_glossary_routes
 from .tags import SearchFailure, SearchRequest, SearchResults, TagSearch
 from .thumbnails import ThumbnailBusy, ThumbnailCache
 from .workflow_routes import register_workflow_routes
@@ -225,6 +226,7 @@ class _AppContainer:
     workflows: WorkflowStore
     workflow_service: WorkflowService
     dataset_review: DatasetReviewStore
+    glossary: TagGlossaryStore
     comfy_keys: KeyStore
     comfy_servers: ServerService
     comfy_profiles: ProfileStore
@@ -314,6 +316,7 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
     workflows = container.workflows
     workflow_service = container.workflow_service
     dataset_review = container.dataset_review
+    glossary = container.glossary
     comfy_keys = container.comfy_keys
     comfy_servers = container.comfy_servers
     comfy_profiles = container.comfy_profiles
@@ -1804,6 +1807,10 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
         app, dataset_review, require_user=require_user, error_model=ApiError,
         error=error,
     )
+    register_glossary_routes(
+        app, glossary, require_user=require_user, error_model=ApiError,
+        error=error,
+    )
     register_workflow_routes(
         app, workflows, workflow_service, require_user=require_user, error_model=ApiError,
         thumbnails=thumbnails, gpt_model=lambda: settings.gpt_image_model,
@@ -1989,6 +1996,16 @@ def create_app(
     async def validation_error(
         request: Request, exception: RequestValidationError
     ) -> JSONResponse:
+        if request.url.path.startswith("/api/glossary") and exception.errors():
+            first = exception.errors()[0]
+            where = ".".join(str(part) for part in first.get("loc", ())[1:])
+            message = str(first.get("msg", "Invalid glossary entry")).removeprefix(
+                "Value error, "
+            )
+            return error(
+                422, "glossary_invalid",
+                f"{where}: {message}"[:500] if where else message[:500],
+            )
         if request.url.path.startswith("/api/dataset-recipes") and exception.errors():
             # Recipe editors need the JSON path of the first problem. Recipes are the
             # caller's own data, so echoing paths and messages discloses nothing new.
@@ -2062,6 +2079,7 @@ def create_app(
 
     collections = CollectionStore(manager.store.database, manager.store)
     dataset_review = DatasetReviewStore(database)
+    glossary = TagGlossaryStore(database)
     comfy_styles = StylePresetStore(database)
     container = _AppContainer(
         settings=settings,
@@ -2080,6 +2098,7 @@ def create_app(
         workflows=workflows,
         workflow_service=workflow_service,
         dataset_review=dataset_review,
+        glossary=glossary,
         comfy_keys=comfy_keys,
         comfy_servers=comfy_servers,
         comfy_profiles=comfy_profiles,

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { observer } from 'mobx-react-lite'
+import { useGlossary } from './GlossaryQuickEdit'
 import { Ban, CheckSquare, Dices, Maximize2, PencilLine, RefreshCw, Replace, Search, Square, Trash2, Undo2, X } from 'lucide-react'
 import { ApiFailure, errorText, type ExperimentRunState, type GenerationView, type ImagePurgeResult, type RerunBatchItem, type ReviewSource, type WorkspaceApi } from './api'
 import { CHARACTER_CATEGORIES } from './character-prompts'
@@ -185,7 +187,7 @@ function applyReviewChanges(groups: GenerationView[], changes: Iterable<ReviewPa
   })
 }
 
-export function ReviewGrid({ api, source, memberNames, setName, onQueued, onOpen, onClose, onPurge, subscribeReviewChanges }: {
+export const ReviewGrid = observer(({ api, source, memberNames, setName, onQueued, onOpen, onClose, onPurge, subscribeReviewChanges }: {
   api: WorkspaceApi
   /** One training set, or a collection whose groups come from several member sets. */
   source: ReviewSource
@@ -202,7 +204,10 @@ export function ReviewGrid({ api, source, memberNames, setName, onQueued, onOpen
   onPurge: () => Promise<ImagePurgeResult>
   /** Selection-owned detail changes, including successful writes after the dialog closes. */
   subscribeReviewChanges: (listener: (change: DatasetReviewChange) => void) => () => void
-}) {
+}) => {
+  const glossary = useGlossary()
+  const glossaryVersion = glossary?.store.version ?? 0
+  useEffect(() => { void glossary?.store.ensureLoaded() }, [glossary])
   const experimentId = source.id
   const sourceKind = source.kind
   const inCollection = sourceKind === 'collection'
@@ -412,10 +417,10 @@ export function ReviewGrid({ api, source, memberNames, setName, onQueued, onOpen
   }), [groups])
   const categories = useMemo(() => [...new Set((groups ?? []).map(categoryOf))], [groups])
   // Per group, computed once per load or caption edit (not per keystroke).
-  const searchIndex = useMemo(() => new Map((groups ?? []).map(job => [job.id, searchText(job)])), [groups])
+  const searchIndex = useMemo(() => { void glossaryVersion; return new Map((groups ?? []).map(job => [job.id, searchText(job)])) }, [groups, glossaryVersion])
   const search = useMemo(() => parseSearch(query), [query])
   const chipIndex = useMemo(() => new Map((groups ?? []).map(job => [job.id, drawChips(job)])), [groups])
-  const inventory = useMemo(() => drawInventory(recipeSnapshots), [recipeSnapshots])
+  const inventory = useMemo(() => { void glossaryVersion; return drawInventory(recipeSnapshots) }, [recipeSnapshots, glossaryVersion])
   const drawCatalog = useMemo(() => countDrawImages(inventory, groups ?? [], chipIndex, hideDiscarded), [inventory, groups, chipIndex, hideDiscarded])
   const drawFiltering = [...drawFilter.values()].some(keys => keys.size > 0)
   const templateFiltering = templateScope !== ALL_DRAW_SCOPES
@@ -458,14 +463,14 @@ export function ReviewGrid({ api, source, memberNames, setName, onQueued, onOpen
   const shownPaths = useMemo(() => shown.flatMap(tile => tile.index === null ? [] : [{
     key: tile.key, path: tile.job.image_urls[tile.index], expiresAt: tile.job.result_expires_at ?? Infinity,
   }]), [shown])
-  const shownText = useMemo(() => new Map(shown.map(tile => {
+  const shownText = useMemo(() => { void glossaryVersion; return new Map(shown.map(tile => {
     const item = tile.job.parameters.experiment?.item
     const override = tile.job.caption_override ?? null
     return [tile.key, {
       prompt: override ?? item?.prompt ?? '',
       zh: override ? translatePrompt(override) : item ? datasetItemZh(item) : '',
     }]
-  })), [shown])
+  })) }, [shown, glossaryVersion])
   const pathKey = shownPaths.map(item => `${item.key}@${item.path}@${item.expiresAt}`).join('|')
   const { discardedCount, cleanupCount, cleanupPendingCount, failedCount, categoryCounts } = useMemo(() => {
     let discarded = 0
@@ -966,4 +971,4 @@ export function ReviewGrid({ api, source, memberNames, setName, onQueued, onOpen
       <button className="secondary" type="button" disabled={current >= pages - 1} onClick={() => setPage(current + 1)}>下一页</button>
     </div>}
   </section>
-}
+})

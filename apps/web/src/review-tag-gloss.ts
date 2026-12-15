@@ -6,7 +6,8 @@ export function glossTag(glossary: TagGlossary | null, tag: string): string | nu
   if (!glossary) return null
   const plain = tag.trim().toLowerCase().split(/\s+/).join(' ')
   if (!plain) return null
-  return glossary[plain] ?? glossary[plain.replace(/_/g, ' ')] ?? glossary[plain.replace(/ /g, '_')] ?? null
+  const get = (k: string) => Object.prototype.hasOwnProperty.call(glossary, k) ? glossary[k] : undefined
+  return get(plain) ?? get(plain.replace(/_/g, ' ')) ?? get(plain.replace(/ /g, '_')) ?? null
 }
 
 /** Load the shared dictionary once; later callers reuse the same promise. */

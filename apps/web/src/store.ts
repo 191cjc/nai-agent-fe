@@ -26,6 +26,7 @@ import { BalanceStore } from './balance-store'
 import { ComfyStore } from './comfy-store'
 import { CharacterWorkflowStore } from './character-workflow-store'
 import { DatasetReviewStore } from './dataset-review-store'
+import { GlossaryStore } from './glossary-store'
 import { WorkspaceNavStore, routeForComfyTab, type RouteTarget } from './workspace-nav'
 import { applyImageMirrorUpdates, imagePurged, withImageMirror, type ImageMirrorUpdate } from './result-images'
 import { DEFAULT_NOVELAI_NEGATIVE_PROMPT } from './generation-defaults'
@@ -1068,6 +1069,7 @@ export class AppStore {
   readonly characterWorkflows: CharacterWorkflowStore
   readonly comfy: ComfyStore
   readonly datasetReview: DatasetReviewStore
+  readonly glossary: GlossaryStore
   private workspaceUser: UserInfo | null = null
   private workspaceEntryVersion = 0
   private syncingNav = false
@@ -1084,10 +1086,12 @@ export class AppStore {
       this.balance.reset()
       this.characterWorkflows.detach()
       this.datasetReview.reset()
+      this.glossary.reset()
       this.comfy.close()
       this.nav.reset()
     })
     this.balance = new BalanceStore(this.api)
+    this.glossary = new GlossaryStore(this.api)
     this.comfy = new ComfyStore(this.api, undefined, tab => {
       if (this.syncingNav) return
       this.syncingNav = true
@@ -1146,8 +1150,9 @@ export class AppStore {
   async enterWorkspace(): Promise<void> {
     const user = this.auth.user
     if (this.auth.status !== 'ready' || this.auth.loggingOut || !user) return
-    if (this.workspaceUser !== user) this.balance.reset()
+    if (this.workspaceUser !== user) { this.balance.reset(); this.glossary.reset() }
     this.balance.enterWorkspace()
+    if (this.glossary.showInline) void this.glossary.ensureLoaded()
     // Failed logout remounts must reconnect the observer without restoring drafts again.
     this.styleRuns.enterWorkspace()
     if (this.workspaceUser === user) return
@@ -1194,6 +1199,9 @@ export class AppStore {
       if (this.nav.section === 'gallery' && this.nav.galleryTab === 'novelai' && !this.history.items.length && !this.history.loading) {
         void this.history.load(0)
       }
+      if (this.nav.section === 'assets' && this.nav.assetsTab === 'glossary') {
+        void this.glossary.ensureReady()
+      }
       const comfyTab = this.nav.comfyTab
       if (comfyTab) {
         if (!this.comfy.open) void this.comfy.show(comfyTab)
@@ -1223,6 +1231,7 @@ export class AppStore {
     this.balance.reset()
     this.characterWorkflows.reset()
     this.datasetReview.reset()
+    this.glossary.reset()
     this.comfy.reset()
   }
 
@@ -1237,6 +1246,7 @@ export class AppStore {
     this.balance.reset()
     this.characterWorkflows.reset()
     this.datasetReview.reset()
+    this.glossary.reset()
     this.comfy.reset()
     this.nav.reset()
   }

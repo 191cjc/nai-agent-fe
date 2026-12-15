@@ -432,7 +432,7 @@ def test_schema29_upgrade_rebuilds_lane_check_and_keeps_runs_and_inflight(tmp_pa
     upgraded = Database(path)
     upgraded.migrate()
     with upgraded.connect(write=True) as migrated:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 33
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 34
         after = [tuple(row) for row in migrated.execute(
             "SELECT rowid, * FROM style_experiment_runs ORDER BY rowid",
         ).fetchall()]
@@ -597,7 +597,7 @@ def test_schema30_to_31_adds_nullable_gemini_run_id_idempotently(tmp_path) -> No
     upgraded.migrate()
     upgraded.migrate()
     with upgraded.connect() as migrated:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 33
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 34
         row = migrated.execute(
             "SELECT gpt_run_id, gemini_run_id, novelai_run_id FROM character_workflow_launches "
             "WHERE id = ?",

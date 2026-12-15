@@ -1,8 +1,9 @@
 import { observer } from 'mobx-react-lite'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { PencilLine, RotateCcw } from 'lucide-react'
 import { errorText, type GenerationView } from './api'
 import { contentCaption } from './dataset-export'
+import { useGlossary } from './GlossaryQuickEdit'
 import { translatePrompt } from './prompt-zh'
 import type { SavedResultsStore } from './saved-results'
 
@@ -13,6 +14,8 @@ const MAX_CAPTION = 3000
  * caption: no generation, the frozen parameters stay. Lazy-loaded with the export helpers.
  */
 export const CaptionEditor = observer(({ job, saved }: { job: GenerationView; saved: SavedResultsStore }) => {
+  const glossary = useGlossary()
+  useEffect(() => { void glossary?.store.ensureLoaded() }, [glossary])
   const [draft, setDraft] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')

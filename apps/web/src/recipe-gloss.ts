@@ -1,6 +1,8 @@
 // Chinese glossary lookups for recipe options and tags.
 // Kept separate from recipe.ts so the entry bundle never statically imports the
 // 3,000+ line prompt-zh dictionary; import only from lazy-loaded views.
+import { normalizeGlossaryTag, ownGet } from './glossary.ts'
+import { getActiveCustomGlossary } from './glossary-store.ts'
 import { TAG_ZH } from './prompt-zh'
 import {
   ORIGINAL_PROMPT_PLACEHOLDER,
@@ -14,12 +16,17 @@ import {
   type RecipeOption,
 } from './recipe'
 
-/** Gloss of one plain tag: recipe glossary first, then the built-in dictionary. */
+/** Gloss of one plain tag: recipe glossary, then shared custom glossary, then built-in dictionary. */
 export function glossTag(recipe: Recipe, tag: string): string | null {
   const plain = plainTag(tag)
   const key = tagKey(plain)
-  if (!key) return null
-  return recipe.glossary?.[key] ?? recipe.glossary?.[plain] ?? TAG_ZH[key] ?? null
+  const normalized = normalizeGlossaryTag(plain)
+  if (!key && !normalized) return null
+  return ownGet(recipe.glossary, key)
+    ?? ownGet(recipe.glossary, normalized)
+    ?? ownGet(recipe.glossary, plain)
+    ?? ownGet(getActiveCustomGlossary(), normalized || key)
+    ?? ownGet(TAG_ZH, normalized || key)
 }
 
 /** Tags of a text with `{slot}` placeholders substituted by a representative word. */

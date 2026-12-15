@@ -5,6 +5,7 @@ import { ApiFailure, errorText, MAX_EXPERIMENT_NAME, type GenerationView, type W
 import { CUSTOM_CATEGORY, MAX_DATASET_ITEMS, MAX_DATASET_PROMPT_LENGTH, RECIPE_CATEGORY, SHAPE_LABELS, datasetItemEditSummary, datasetItemText, datasetItems, itemShape, markEdited, nextCustomId, type DatasetCategory, type DatasetEntry, type ItemShape } from './dataset-run'
 import { previewStyle } from './recipe'
 import { RecipeEditor, type RecipeDraftResult } from './RecipeEditor'
+import { useGlossary } from './GlossaryQuickEdit'
 import { translatePrompt } from './prompt-zh'
 import { supportsNativeCharacters, type GenerationStore } from './store'
 import { defaultDatasetEntries } from './dataset-defaults'
@@ -50,7 +51,7 @@ function validationError(entries: readonly DatasetEntry[], styles: readonly stri
 /** Category/item picker shared by the style batch page and character LoRA workflow. */
 const CATEGORY_PAGE = 200
 
-export function PromptLibrary({ entries, setEntries, categories, defaults, placeholder, name, allowCharacters, showShape = false }: {
+export const PromptLibrary = observer(({ entries, setEntries, categories, defaults, placeholder, name, allowCharacters, showShape = false }: {
   entries: DatasetEntry[]
   setEntries: Dispatch<SetStateAction<DatasetEntry[]>>
   categories: readonly DatasetCategory[]
@@ -59,7 +60,9 @@ export function PromptLibrary({ entries, setEntries, categories, defaults, place
   name: string
   allowCharacters: boolean
   showShape?: boolean
-}) {
+}) => {
+  const glossary = useGlossary()
+  useEffect(() => { void glossary?.store.ensureLoaded() }, [glossary])
   const [custom, setCustom] = useState('')
   const [shown, setShown] = useState<Record<string, number>>({})
   const [importing, setImporting] = useState(false)
@@ -185,7 +188,7 @@ export function PromptLibrary({ entries, setEntries, categories, defaults, place
     </div>}
     {importMessage && <p className="subtle" role="status">{importMessage}</p>}
   </>
-}
+})
 
 /** Style-only dataset batch generator page (character datasets are now created exclusively via Character LoRA Workflow). */
 export const DatasetRunConfig = observer(({ generation, api, onOpenSettings }: {

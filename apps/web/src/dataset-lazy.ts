@@ -16,3 +16,4 @@ export const ComfyTrainingArchiveView = lazy(() => import('./ComfyWorkspace').th
 
 export const RecipeManagerPage = lazy(() => import('./RecipeEditor').then(module => ({ default: module.RecipeManagerPage })))
 export const LazyRecipeEditor = lazy(() => import('./RecipeEditor').then(module => ({ default: module.RecipeEditor })))
+export const GlossaryPage = lazy(() => import('./GlossaryPage').then(module => ({ default: module.GlossaryPage })))
