@@ -1,51 +1,25 @@
-# Type Safety
+# Frontend Type Safety
 
-> Type safety patterns in this project.
+## Compiler & Lint Guarantees
 
----
+`tsconfig.json` enforces `strict: true`, `noUnusedLocals: true`,
+`noUnusedParameters: true`, `noFallthroughCasesInSwitch: true`, and
+`isolatedModules: true`. `eslint.config.js` enables `typescript-eslint`
+recommended rules.
 
-## Overview
+## Conventions
 
-<!--
-Document your project's type safety conventions here.
-
-Questions to answer:
-- What type system do you use?
-- How are types organized?
-- What validation library do you use?
-- How do you handle type inference?
--->
-
-(To be filled by the team)
-
----
-
-## Type Organization
-
-<!-- Where types are defined, shared types vs local types -->
-
-(To be filled by the team)
-
----
-
-## Validation
-
-<!-- Runtime validation patterns (Zod, Yup, io-ts, etc.) -->
-
-(To be filled by the team)
-
----
-
-## Common Patterns
-
-<!-- Type utilities, generics, type guards -->
-
-(To be filled by the team)
-
----
-
-## Forbidden Patterns
-
-<!-- any, type assertions, etc. -->
-
-(To be filled by the team)
+- Model API DTOs in `api.ts` and `comfy-api.ts` (plus feature type modules like
+  `character-workflow-types.ts` and `recipe.ts`) to match
+  `apps/api/contracts/openapi.json`. Whenever changing a backend route or model,
+  review both `openapi.json` and the corresponding frontend client types.
+- Use `import type` for type-only imports so Node 24's native TypeScript
+  stripping (`node --test`) succeeds without runtime import errors.
+- Represent request/domain states with discriminated unions (e.g. `Result` /
+  `Failure` or explicit `status` literals) rather than loosely coupled optional
+  booleans.
+- Treat `unknown` payloads at trust boundaries (HTTP JSON, `localStorage`,
+  imported JSON/VRM pose files) with explicit narrowing/validation helpers
+  instead of blind `as` casts.
+- Prefer `readonly` / `as const` arrays for fixed enums (models, workspace
+  sections, sub-tabs) and derive union types with `typeof LIST[number]`.

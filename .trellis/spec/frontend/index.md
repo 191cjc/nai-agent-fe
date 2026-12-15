@@ -14,12 +14,12 @@ This directory contains guidelines for frontend development. Fill in each file w
 
 | Guide | Description | Status |
 |-------|-------------|--------|
-| [Directory Structure](./directory-structure.md) | Module organization and file layout | To fill |
-| [Component Guidelines](./component-guidelines.md) | Component patterns, props, composition | To fill |
-| [Hook Guidelines](./hook-guidelines.md) | Custom hooks, data fetching patterns | To fill |
-| [State Management](./state-management.md) | Local state, global state, server state | To fill |
-| [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
-| [Type Safety](./type-safety.md) | Type patterns, validation | To fill |
+| [Directory Structure](./directory-structure.md) | Module organization and file layout | In use |
+| [Component Guidelines](./component-guidelines.md) | Component patterns, props, composition | In use |
+| [Hook Guidelines](./hook-guidelines.md) | Custom hooks, data fetching patterns | In use |
+| [State Management](./state-management.md) | Local state, global state, server state | In use |
+| [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | In use |
+| [Type Safety](./type-safety.md) | Type patterns, validation | In use |
 | [Web Workspace Contract](./workspace-contract.md) | Same-origin paths, auth state and retained-result viewing | In use |
 | [Saved Character LoRA Workflow](../backend/character-workflow-contract.md) | Saved three-stage dialog, explicit revision/advice application and selected-provider dataset launches | In use |
 | [Image-service Balance](../backend/account-balance-contract.md) | Protected Anlas header, truthful freshness, coalesced refresh and session cleanup | In use |

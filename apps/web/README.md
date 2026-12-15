@@ -1,76 +1,70 @@
 # Web workspace
 
-Use Node 20+ and run `npm install` in `apps/web`. Start the API on
-`127.0.0.1:8000` with `NAI_PUBLIC_ORIGIN=https://localhost:5173`, then run
-`npm run dev` here and open `https://localhost:5173`. Vite serves HTTPS with
-a local development certificate and proxies same-origin `/api/*` to the API.
-Trust the development certificate in your browser when prompted; plain HTTP
-cannot carry the API's Secure session cookie. The API's origin check must match
-the browser URL exactly, including the port. Vite holds port 5173 by default
-so it cannot silently select an origin that does not match the API setting.
+React 19 + MobX + Vite frontend for the NovelAI and Anima ComfyUI workspace.
+Use Node 20+ (Node 24+ is used on the production host for native TypeScript
+`node --test`) and run `npm install` in `apps/web`.
 
-Generated images are stored privately on the server for seven days; history
-preserves parameters and experiment groups. Refresh/restart can reopen retained
-images for comparison without resubmitting paid generation.
-The positive editor separates style, shared scene text and up to six native
-character descriptions. The negative editor opens in the same content area
-from its compact side tab. Tag insertion has an explicit positive destination;
-history reuse restores the separate sections and characters, while older flat
-prompts populate shared text. Native characters require a compatible API and
-V4/V4.5/V5 model; deploy the API before this frontend. See
-`../../.trellis/spec/backend/native-character-contract.md` for the exact
-supported-model subset and draggable normalized character coordinates.
+## Local development & checks
 
-Production builds can set `NAI_WEB_BASE_PATH=/novelai/`. The browser then calls
-`/novelai/api/*`; the reverse proxy strips `/novelai` before forwarding to the
-backend's `/api/*` routes. `NAI_PUBLIC_ORIGIN` remains the HTTPS origin only.
+Start the API on `127.0.0.1:8000` with `NAI_PUBLIC_ORIGIN=https://localhost:5173`,
+then run `npm run dev` here and open `https://localhost:5173`. Vite serves HTTPS
+with a local development certificate and proxies same-origin `/api/*` to the API.
+Plain HTTP cannot carry the API's `__Host-nai_session` Secure cookie, and the
+API checks that `Origin` matches `NAI_PUBLIC_ORIGIN` exactly (including port).
 
-Style experiments run on the server after one explicit Start. Failed groups
-are recorded and skipped; only explicit Stop prevents later groups. Closing
-or refreshing the page and logging out detach the UI without stopping the run.
-Login/reentry reconnects to the same active run; progress shows successes,
-failures and the fixed effective seed. Historical comparisons load one image
-at a time and never resubmit generation. No automatic retry of a failed group.
+Production builds set `NAI_WEB_BASE_PATH=/novelai/`. The browser calls
+`/novelai/api/*`; Nginx strips `/novelai` before forwarding to `/api/*`, while
+`NAI_PUBLIC_ORIGIN` stays the HTTPS origin only.
 
-Training-set runs (训练集批跑) apply the current style section to a selected
-set of built-in, content-only prompts as one durable server run. Each item is
-one **paid** generation with seed base + N − 1; Stop, failure continuation and
-reattachment work as for style experiments, and only one run of either kind
-may be active. Saved dataset runs and selected history images can be exported
-as a zip of clean PNGs plus content-only captions (optional trigger word),
-read from retained images only within the seven-day retention window. See
-`../../.trellis/spec/backend/dataset-run-contract.md`.
+```sh
+npm test            # Node built-in test runner over src/**/*.test.ts (pure TS/stores)
+npm run typecheck   # tsc --noEmit
+npm run lint        # eslint . && tsc --noEmit
+npm run build       # tsc --noEmit && vite build
+```
 
-Character training sets (角色训练集) use the same durable dataset runs with
-owner-private reference images (upload or 「设为参考图」 from the history viewer),
-fixed character trait tags, vibe transfer (V4/V4.5 only) or image-to-image,
-and an optional rotated style pool. Captions contain only content tags: no
-style and no trait tags. 「根据参考图建议角色特征」 sends the selected reference
-images to the configured AI advice provider on explicit request (paid). See
-`../../.trellis/spec/backend/character-dataset-contract.md`.
+From the repository root, prefer `./scripts/check.sh fast` for the unified
+offline gate.
 
-「角色 LoRA 工作流」 opens the saved three-stage character dataset dialog.
-Create a named workflow, choose original references, then explicitly generate
-three independent GPT front/side/back images preserving the source design and
-art style. Each view supports text corrections and a retained version history;
-choose a confirmed version manually. Next request bilingual identity advice
-or edit traits yourself, then explicitly apply/review them against the selected
-trio. The final stage has independent editable GPT and NovelAI Precise content
-libraries and four-style default pools. One action accepts both dataset runs
-atomically; queue waits and Stop remain independent per branch. Use the existing
-result viewer for review and export.
+## Top-level workspace sections
 
-Names, references, revisions, advice, edited traits, both configurations and
-launch links are saved privately on the server. Closing/reopening restores the
-workflow without submitting paid requests. New revisions and advice never
-silently replace confirmed choices; interrupted uncertain work requires an
-explicit retry. Saved workflows protect their source and preparation images
-from generic deletion. This feature prepares datasets; it does not run GPU
-LoRA training. Deploy the schema16-compatible API before this frontend. See
-`../../.trellis/spec/backend/character-workflow-contract.md`.
+1. **出图**: NovelAI Studio canvas, collapsible prompt dock (style, shared scene,
+   and up to six native character prompts with draggable normalized coordinates),
+   negative-prompt side tab, per-section AI assistant, tag search, unified random
+   recipe quick-roll, and durable style experiments.
+2. **场景重绘**: Full-height ComfyUI Anima v1.0 scene builder (uploaded base,
+   NovelAI auto-base, single-figure direct mode, and lazy-loaded Three.js/VRM
+   3D pose control). Non-Colab manual SSH servers, manual profiles, and legacy
+   web training launchers are retired from the UI while preserving historical
+   records.
+3. **训练集与角色**: Four sub-tabs — saved **角色工作流** (four-view
+   front/left/back/right preparation with version history, explicit bilingual
+   trait advice, and atomic GPT/Gemini/NovelAI dataset launches), **画风批跑**
+   (durable style-only batch runs & random recipes), **修改请求** (imported
+   scorer/tagger review requests with tag filters, batch accept/reject/undo, and
+   per-image caption edits), and **已保存与合集**.
+4. **图库**: NovelAI and ComfyUI retained image galleries (including reversible
+   horizontal mirroring and client-side comic lettering/blur/mosaic PNG export).
+5. **资产库**: LoRA library, character presets (with optional 3D mannequin body
+   bindings), and training archive.
 
-For new style and character LoRA training, prefix the trigger word with `aoqi`
-by direct concatenation: `shipo` becomes `aoqishipo`, and `ciyuan` becomes
-`aoqiciyuan`. Do not insert a space, underscore or hyphen between `aoqi` and
-the original trigger. Use the complete trigger in both exported training
-captions and prompts that use the trained LoRA.
+The top-right bar provides the unified task center, Colab GPU control popover
+(pinned `nai2` production bridge on `127.0.0.1:2302`), Anlas balance, and logout.
+
+## Storage, durability & LoRA conventions
+
+- Generated images are stored privately on disk and **retained until explicitly
+  deleted** (not expired after seven days; legacy seven-day manifests remain
+  readable without expiry). Saved workflows protect linked reference and view
+  images from generic deletion.
+- Durable style experiments, dataset runs, and ComfyUI runs execute on the
+  server after one explicit Start. Refreshing, closing the tab, or logging out
+  detaches observation without stopping the run. Failed items are recorded and
+  skipped; uncertain paid provider calls are never retried automatically.
+- Deploy the compatible API (currently SQLite schema v33; run explicit
+  `novelai-admin migrate` / `deploy/redeploy.sh`) before publishing a matching
+  frontend, and keep the API compatible during any web fallback.
+- For new style and character LoRA training, prefix the trigger word with `aoqi`
+  by direct concatenation (e.g. `shipo` → `aoqishipo`, no space/underscore/hyphen).
+- See `.trellis/spec/frontend/index.md` and `.trellis/spec/backend/index.md` for
+  authoritative feature contracts.

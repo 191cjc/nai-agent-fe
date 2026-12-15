@@ -1,51 +1,40 @@
-# Quality Guidelines
+# Frontend Quality Guidelines
 
-> Code quality standards for frontend development.
+## Required Checks (`apps/web`)
 
----
+```sh
+npm test            # node --test 'src/**/*.test.ts' (Node 24+ native TS stripping)
+npm run typecheck   # tsc --noEmit
+npm run lint        # eslint . && tsc --noEmit
+npm run build       # tsc --noEmit && vite build (use NAI_WEB_BASE_PATH=/novelai/ for prod)
+```
 
-## Overview
+From the repository root, `./scripts/check.sh fast` runs `npm test` and
+`npm run typecheck` alongside backend/deploy checks; `./scripts/check.sh full`
+runs `npm run lint`.
 
-<!--
-Document your project's quality standards here.
+## Testing Expectations
 
-Questions to answer:
-- What patterns are forbidden?
-- What linting rules do you enforce?
-- What are your testing requirements?
-- What code review standards apply?
--->
-
-(To be filled by the team)
-
----
+- Add co-located `*.test.ts` unit tests for pure logic, state transitions,
+  normalization, error handling, and store invariants (especially single-flight
+  locking, undo/redo, and cross-layer parity).
+- Share JSON test vectors under `src/test-fixtures/` when logic mirrors Python
+  (for example `tag-filter-cases.json` shared with `apps/api/tests/`).
+- No DOM component test runner (Vitest/Testing Library) or browser E2E runner
+  (Playwright/Chromium) is installed in `apps/web` or on the 2-vCPU / 3.6 GiB
+  production host. Do not claim UI visual verification passed unless actually
+  run against mock data.
 
 ## Forbidden Patterns
 
-<!-- Patterns that should never be used and why -->
-
-(To be filled by the team)
-
----
-
-## Required Patterns
-
-<!-- Patterns that must always be used -->
-
-(To be filled by the team)
-
----
-
-## Testing Requirements
-
-<!-- What level of testing is expected -->
-
-(To be filled by the team)
-
----
-
-## Code Review Checklist
-
-<!-- What reviewers should check -->
-
-(To be filled by the team)
+- Never embed API keys, tokens, or hardcoded external provider URLs in frontend
+  code; all API calls go through same-origin `/api/*` (prefixed by `basePath`).
+- Never trigger paid generation, advice, or Colab GPU allocation automatically on
+  page load, tab switch, or error retry.
+- Avoid importing large dictionaries (`prompt-zh.ts`, 3,100+ lines) or
+  Three.js/VRM (`Pose3DEditor.tsx`) eagerly into the initial entry chunk.
+- Avoid `any`, `@ts-ignore`, and broad `eslint-disable` comments (keep them near
+  zero and justify any rare exception inline).
+- Never persist user prompts, tokens, or private images into unprotected
+  cross-session storage beyond the bounded client-side draft/layout caches
+  specified in the feature contracts.

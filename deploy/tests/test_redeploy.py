@@ -697,7 +697,7 @@ class BuildTests(SyntheticTest):
         latest = int(migrations[-1].name.split("_", 1)[0])
         self.assertEqual(redeploy.repo_schema_version(), latest)
         path = self.root / "override.sqlite3"
-        with sqlite3.connect(path) as connection:
+        with contextlib.closing(sqlite3.connect(path)) as connection:
             connection.execute("PRAGMA user_version=3")
             connection.execute("CREATE TABLE generation_jobs (status TEXT)")
             connection.execute("CREATE TABLE style_experiment_runs (status TEXT)")

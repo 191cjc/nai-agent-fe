@@ -109,7 +109,7 @@ downloads are separate from the tests' offline provider behavior.
 
 Add regressions for a changed contract or a concrete behavior bug; use the
 existing suite for mechanical fixes instead of adding implementation-mirroring
-tests. The current test modules own these boundaries:
+tests. Shared helpers live under `tests/support/` (`db.py`, `core.py`, `runs.py`, `comfy.py`), and `database` / `private_key` fixtures live in `tests/conftest.py`. The suite now spans 70+ modules grouped by pytest layer markers (`unit`, `contract`, `security`, `migration`, `integration`, `slow`); the table below highlights core boundary owners (not an exhaustive module list):
 
 | Module | Assertion points |
 | --- | --- |

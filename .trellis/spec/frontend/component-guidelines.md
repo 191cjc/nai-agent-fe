@@ -1,59 +1,25 @@
-# Component Guidelines
+# Frontend Component Guidelines
 
-> How components are built in this project.
+## Reactivity & Composition
 
----
+- Wrap components reading MobX observables in `observer(...)` from
+  `mobx-react-lite`. Keep heavy business logic, API calls, polling, and
+  undo/redo stacks inside MobX stores or pure helper modules rather than inside
+  `.tsx` render bodies.
+- Use `React.lazy` + `<Suspense>` (via `dataset-lazy.ts`) for non-initial
+  workspaces, large modals, and WebGL/VRM editors (`Pose3DEditor.tsx`).
+- Do not introduce new `<dialog>` shells for top-level workspace sections
+  (`场景重绘`, `训练集与角色`, `图库`, `资产库`); render them as full-height
+  pages inside the unified header/mobile-nav shell.
 
-## Overview
+## UI Consistency & Design Tokens
 
-<!--
-Document your project's component conventions here.
-
-Questions to answer:
-- What component patterns do you use?
-- How are props defined?
-- How do you handle composition?
-- What accessibility standards apply?
--->
-
-(To be filled by the team)
-
----
-
-## Component Structure
-
-<!-- Standard structure of a component file -->
-
-(To be filled by the team)
-
----
-
-## Props Conventions
-
-<!-- How props should be defined and typed -->
-
-(To be filled by the team)
-
----
-
-## Styling Patterns
-
-<!-- How styles are applied (CSS modules, styled-components, Tailwind, etc.) -->
-
-(To be filled by the team)
-
----
-
-## Accessibility
-
-<!-- A11y requirements and patterns -->
-
-(To be filled by the team)
-
----
-
-## Common Mistakes
-
-<!-- Component-related mistakes your team has made -->
-
-(To be filled by the team)
+- Reuse the CSS custom properties in `src/styles/tokens.css` (warm-gold and
+  obsidian-slate palette). Avoid ad-hoc hex colors or legacy `#b6a2db` accents.
+- Follow the four button tiers (`primary`, `secondary`, `text-action`/`ghost`,
+  `danger`) and two switch primitives (`nav-tabs`, `segmented`).
+- In `PageHeader`, place title/tabs on the left and status/refresh/primary CTA
+  on the right. In `ActionFooter`, pin the primary CTA right, secondary actions
+  left, and isolate destructive actions.
+- Keep user-facing copy concise and truthful (never imply an unverified or
+  in-flight paid request succeeded, and never silently replay a paid action).

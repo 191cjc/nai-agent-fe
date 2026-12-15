@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import socket
 import sqlite3
 import stat
@@ -100,3 +101,14 @@ def test_clone_migrated_db_matches_fresh_migrate_and_isolates_writes(tmp_path: P
         conn.execute("INSERT INTO users VALUES ('u1', 'alice', 1)")
     with cloned_b.connect() as conn:
         assert conn.execute("SELECT count(*) FROM users").fetchone()[0] == 0
+
+
+def test_env_examples_cover_all_config_vars() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    config_text = (repo_root / "apps/api/src/novelai_api/config.py").read_text(encoding="utf-8")
+    keys = set(re.findall(r'"(NAI_[A-Z0-9_]+)"', config_text))
+    assert keys
+    for rel in (".env.example", "deploy/.env.api.example"):
+        env_text = (repo_root / rel).read_text(encoding="utf-8")
+        missing = sorted(key for key in keys if not re.search(rf"\b{key}\s*=", env_text))
+        assert not missing, f"{rel} is missing config.py keys: {missing}"

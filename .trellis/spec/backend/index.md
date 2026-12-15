@@ -16,9 +16,9 @@ templates and do not establish project conventions.
 
 | Guide | Description | Status |
 |-------|-------------|--------|
-| [Directory Structure](./directory-structure.md) | Module organization and file layout | To fill |
+| [Directory Structure](./directory-structure.md) | Module organization and file layout | In use |
 | [Database Guidelines](./database-guidelines.md) | SQLite privacy, migrations and online backup contracts | In use |
-| [Error Handling](./error-handling.md) | Error types, handling strategies | To fill |
+| [Error Handling](./error-handling.md) | Error types, handling strategies | In use |
 | [Quality Guidelines](./quality-guidelines.md) | Frozen dependency checks, offline pytest, Ruff and API regression boundaries | In use |
 | [Tag Provider Adapter Contract](./provider-adapter-contract.md) | Documented wire fields and offline normalization checks | In use |
 | [Bounded HTTP Response Contract](./http-response-contract.md) | Shared MCP/tag raw streaming, decoded caps and cooperative deadlines | In use |
@@ -41,7 +41,7 @@ templates and do not establish project conventions.
 | [Codex Advice Runtime Contract](./codex-advice-contract.md) | Isolated restricted turns, error mapping and cleanup | In use |
 | [Remote ComfyUI](./remote-comfyui-contract.md) | SSH-pinned rented GPU hosts, idempotent provisioning, API-format templates, no-resubmit runs and private image collection | In use |
 | [Host Deployment Contract](./deployment-contract.md) | Nginx/systemd routes, private storage, secrets and recovery | In use |
-| [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
+| [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | In use |
 
 ---
 

@@ -1,55 +1,31 @@
-# State Management
+# Frontend State Management
 
-> How state is managed in this project.
+## MobX Store Architecture
 
----
+Application state lives in MobX 6 stores (`makeAutoObservable`), split by domain:
 
-## Overview
+- `store.ts` (`AppStore`) — Session/auth state, NovelAI Studio draft, active
+  generation, history, style presets, and root coordination.
+- `workspace-nav.ts` (`WorkspaceNavStore`) — Active top-level section, sub-tabs,
+  and mutually exclusive header popovers (task center, Colab GPU control).
+- `comfy-store.ts` & `scene-store.ts` — ComfyUI servers/Colab bridge status,
+  Anima scene drafts, undo/redo history, 3D pose state, and run tracking.
+- `character-workflow-store.ts` — Saved four-view character LoRA workflows.
+- `style-run-store.ts` — Durable style experiments and dataset run observation.
+- `dataset-review-store.ts` — Imported review requests and batch decisions.
+- `saved-results.ts` — Retained result viewing, pagination, and viewer overlay.
+- `balance-store.ts` — Coalesced, session-scoped Anlas balance refresh.
 
-<!--
-Document your project's state management conventions here.
+## Invariants
 
-Questions to answer:
-- What state management solution do you use?
-- How is local vs global state decided?
-- How do you handle server state?
-- What are the patterns for derived state?
--->
-
-(To be filled by the team)
-
----
-
-## State Categories
-
-<!-- Local state, global state, server state, URL state -->
-
-(To be filled by the team)
-
----
-
-## When to Use Global State
-
-<!-- Criteria for promoting state to global -->
-
-(To be filled by the team)
-
----
-
-## Server State
-
-<!-- How server data is cached and synchronized -->
-
-- Editor drafts that contain prompts are server state, not browser storage: the ComfyUI
-  scene draft (`scene-store.ts`) loads from `/api/comfy/scene-draft`, saves debounced and
-  on pagehide with a revision check (409 -> user picks server or local), and is cleared
-  from memory on logout. See
-  [Remote ComfyUI](../backend/remote-comfyui-contract.md#scene-builder-schema-23-2026-11-20).
-
----
-
-## Common Mistakes
-
-<!-- State management mistakes your team has made -->
-
-(To be filled by the team)
+- **Session reset**: On logout or `401`, clear all in-memory user drafts, cached
+  object URLs, pending popovers, and balances; late responses from a prior
+  session must be ignored.
+- **No silent paid retries**: Paid submissions and Colab/Drive actions must be
+  explicit, single-flight, and lock controls on uncertain outcomes until a
+  fresh read confirms server state.
+- **Bounded browser caches**: Revoke object URLs on eviction and logout per
+  `viewer-cache-contract.md`.
+- **Keep stores testable under Node**: Pure `.ts` stores and helpers should
+  avoid importing DOM-only or Vite-asset-only modules unless behind injectable
+  interfaces so `node --test` can exercise them directly.
