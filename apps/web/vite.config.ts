@@ -11,6 +11,23 @@ export default defineConfig({
   base: basePath,
   assetsInclude: ['**/*.vrm'],
   plugins: [react(), basicSsl()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (
+            id.includes('/node_modules/react/') ||
+            id.includes('/node_modules/react-dom/') ||
+            id.includes('/node_modules/scheduler/') ||
+            id.includes('/node_modules/mobx')
+          ) {
+            return 'vendor'
+          }
+          return undefined
+        },
+      },
+    },
+  },
   server: {
     host: 'localhost',
     port: 5173,
