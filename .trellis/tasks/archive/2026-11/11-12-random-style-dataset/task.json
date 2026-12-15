@@ -1,0 +1,28 @@
+{
+  "id": "random-style-dataset",
+  "name": "random-style-dataset",
+  "title": "Random style dataset recipes",
+  "description": "Single-person style-LoRA dataset generator: partitioned weighted recipes with visibility/resource/state conflict rules, server-stored recipes and per-item draw records for thumbnail filtering; replaces the fixed built-in library.",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "chenjiachun",
+  "assignee": "chenjiachun",
+  "createdAt": "2026-11-12",
+  "completedAt": "2026-12-15",
+  "branch": "feat/native-character-prompts",
+  "base_branch": "feat/native-character-prompts",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "notes": "Deployed 20261112T084616Z-8c3b25b (commit 8c3b25b); schema 14 migrated with verified pre-migration backup."
+  }
+}

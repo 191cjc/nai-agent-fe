@@ -1,0 +1,30 @@
+{
+  "id": "colab-native-drive-lora",
+  "name": "colab-native-drive-lora",
+  "title": "Colab drawing readiness, native Drive and LoRA retention",
+  "description": "Plan an owner-confirmed drawing workflow with on-demand native Drive LoRAs and verified per-run weight retention, isolated from active training.",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "codex",
+  "assignee": "codex",
+  "createdAt": "2026-12-13",
+  "completedAt": "2026-12-15",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-13-lora-verified-retention",
+    "12-13-colab-native-lora",
+    "12-13-colab-drive-readiness"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
