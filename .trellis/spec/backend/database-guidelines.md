@@ -214,7 +214,7 @@ discovery or testing. Once schema17 has committed, keep its compatible API.
 
 ## Durable 3D Pose Sidecar JSON
 
-`comfy-character-bodies/` (`presets.py`) and `comfy-pose3d-presets/` (`pose3d_presets.py`) store durable owner-scoped 3D mannequin metadata beside SQLite to avoid unnecessary schema bumps. Because `novelai-admin backup` snapshots only SQLite (excluding image bytes and sidecars), run `novelai-admin backup-sidecars <dest.tar.gz>` (exclusive `0600` archive, skipping symlinks and ephemeral `comfy-pose-renders/`) alongside SQLite backups.
+`comfy-character-bodies/` (`presets.py`), `comfy-pose3d-presets/` (`pose3d_presets.py`), and `user-preferences/` (`preferences.py`, opaque UI selection IDs only) store durable owner-scoped metadata beside SQLite to avoid unnecessary schema bumps. Because `novelai-admin backup` snapshots only SQLite (excluding image bytes and sidecars), run `novelai-admin backup-sidecars <dest.tar.gz>` (exclusive `0600` archive, skipping symlinks and ephemeral `comfy-pose-renders/`) alongside SQLite backups.
 
 ## Assistant Read-Only Inspection (2026-12-15)
 

@@ -283,7 +283,11 @@ def test_images_temporary_history_and_download(database: Database) -> None:
             response = client.get(url)
             assert response.status_code == 200
             assert response.content == PNG
-            assert response.headers["cache-control"] == "no-store"
+            assert response.headers["cache-control"] == "private, max-age=86400"
+            assert response.headers["vary"] == "Cookie"
+            assert response.headers["etag"].startswith('"')
+            cached = client.get(url, headers={"If-None-Match": response.headers["etag"]})
+            assert cached.status_code == 304 and not cached.content
             assert response.headers["x-content-type-options"] == "nosniff"
             assert response.headers["content-disposition"].startswith("inline;")
         history = client.get("/api/generations").json()

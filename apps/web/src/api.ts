@@ -11,6 +11,12 @@ export interface UserInfo {
   label: string
 }
 
+export interface UserPreferences {
+  last_recipe_novelai: string | null
+  last_recipe_comfy: string | null
+  last_comfy_server_id: string | null
+}
+
 export interface AccountBalance {
   fixed: number
   purchased: number
@@ -765,6 +771,24 @@ export class WorkspaceApi {
     return this.request('/api/auth/session', { method: 'DELETE' })
   }
 
+  async preferences(signal?: AbortSignal): Promise<UserPreferences> {
+    const value = await this.request<unknown>('/api/account/preferences', { signal })
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      const fields = value as Record<string, unknown>
+      const opt = (field: unknown): string | null => (typeof field === 'string' && field ? field : null)
+      return {
+        last_recipe_novelai: opt(fields.last_recipe_novelai),
+        last_recipe_comfy: opt(fields.last_recipe_comfy),
+        last_comfy_server_id: opt(fields.last_comfy_server_id),
+      }
+    }
+    return { last_recipe_novelai: null, last_recipe_comfy: null, last_comfy_server_id: null }
+  }
+
+  updatePreferences(patch: Partial<UserPreferences>): Promise<UserPreferences> {
+    return this.request('/api/account/preferences', { method: 'PATCH', body: JSON.stringify(patch) })
+  }
+
   async balance(signal?: AbortSignal): Promise<AccountBalance> {
     const value = await this.request<unknown>('/api/account/balance', { signal })
     if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
@@ -1231,7 +1255,7 @@ export class WorkspaceApi {
   async referenceThumbnail(id: string, signal?: AbortSignal, origin: 'library' | 'workflow' = 'library'): Promise<Blob> {
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new ApiFailure(0, 'invalid_reference', 'Invalid reference image id.')
     const version = this.sessionVersion
-    const response = await this.fetcher.call(globalThis, `${this.webBasePath}/api/${origin === 'workflow' ? 'character-workflow-references' : 'reference-images'}/${id}/thumbnail`, { credentials: 'include', cache: 'no-store', signal })
+    const response = await this.fetcher.call(globalThis, `${this.webBasePath}/api/${origin === 'workflow' ? 'character-workflow-references' : 'reference-images'}/${id}/thumbnail`, { credentials: 'include', cache: 'default', signal })
     if (response.status === 401) {
       if (version === this.sessionVersion) this.onUnauthorized()
       throw new ApiFailure(401, 'session_expired', 'Session expired.')
@@ -1246,7 +1270,7 @@ export class WorkspaceApi {
   async referenceImage(id: string, signal?: AbortSignal, origin: 'library' | 'workflow' = 'library'): Promise<Blob> {
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new ApiFailure(0, 'invalid_image_path', 'Invalid reference image.')
     const version = this.sessionVersion
-    const response = await this.fetcher.call(globalThis, `${this.webBasePath}/api/${origin === 'workflow' ? 'character-workflow-references' : 'reference-images'}/${id}/image`, { credentials: 'include', cache: 'no-store', signal })
+    const response = await this.fetcher.call(globalThis, `${this.webBasePath}/api/${origin === 'workflow' ? 'character-workflow-references' : 'reference-images'}/${id}/image`, { credentials: 'include', cache: 'default', signal })
     if (response.status === 401) {
       if (version === this.sessionVersion) this.onUnauthorized()
       throw new ApiFailure(401, 'session_expired', 'Session expired.')
@@ -1283,7 +1307,7 @@ export class WorkspaceApi {
       throw new ApiFailure(0, 'invalid_image_path', 'Invalid result image path.')
     }
     const version = this.sessionVersion
-    const response = await this.fetcher.call(globalThis, `${this.webBasePath}${imagePath}/thumbnail`, { credentials: 'include', cache: 'no-store', signal })
+    const response = await this.fetcher.call(globalThis, `${this.webBasePath}${imagePath}/thumbnail`, { credentials: 'include', cache: 'default', signal })
     if (response.status === 401) {
       if (version === this.sessionVersion) this.onUnauthorized()
       throw new ApiFailure(401, 'session_expired', 'Session expired.')
@@ -1334,7 +1358,7 @@ export class WorkspaceApi {
       throw new ApiFailure(0, 'invalid_image_path', 'Invalid result image path.')
     }
     const version = this.sessionVersion
-    const response = await this.fetcher.call(globalThis, `${this.webBasePath}${path}`, { credentials: 'include', cache: 'no-store', signal })
+    const response = await this.fetcher.call(globalThis, `${this.webBasePath}${path}`, { credentials: 'include', cache: 'default', signal })
     if (response.status === 401) {
       if (version === this.sessionVersion) this.onUnauthorized()
       throw new ApiFailure(401, 'session_expired', 'Session expired.')
@@ -1398,7 +1422,7 @@ export class WorkspaceApi {
       throw new ApiFailure(0, 'invalid_image_path', 'Invalid result image path.')
     }
     const version = this.sessionVersion
-    const response = await this.fetcher.call(globalThis, `${this.webBasePath}${path}`, { credentials: 'include', cache: 'no-store', signal })
+    const response = await this.fetcher.call(globalThis, `${this.webBasePath}${path}`, { credentials: 'include', cache: 'default', signal })
     if (response.status === 401) {
       if (version === this.sessionVersion) this.onUnauthorized()
       throw new ApiFailure(401, 'session_expired', 'Session expired.')

@@ -5,7 +5,14 @@ import json
 import uuid
 from pathlib import Path
 
-from .auth import create_token, list_tokens, revoke_token
+from .auth import (
+    create_token,
+    issue_token_for_user,
+    list_tokens,
+    resolve_user_id,
+    revoke_token,
+    rotate_token,
+)
 from .config import Settings
 from .dataset_recipes import RecipeStore
 from .db import Database
@@ -23,8 +30,16 @@ def main() -> None:
     )
     sidecars.add_argument("output", type=Path)
     sidecars.add_argument("--state-dir", type=Path, default=None)
-    create = commands.add_parser("create", help="Issue an access token for one user")
+    create = commands.add_parser("create", help="Create a new user and issue an access token")
     create.add_argument("--label", required=True)
+    add_token = commands.add_parser(
+        "add-token", help="Issue an additional token for an existing user (defaults to sole user)"
+    )
+    add_token.add_argument("--user", default=None, help="User id or unique label")
+    rotate = commands.add_parser(
+        "rotate-token", help="Revoke a token and issue a replacement on the same user"
+    )
+    rotate.add_argument("token_id")
     commands.add_parser("list", help="List token metadata without secrets")
     revoke = commands.add_parser("revoke", help="Invalidate an issued token and its sessions")
     revoke.add_argument("token_id")
@@ -82,7 +97,9 @@ def main() -> None:
     )
     import_images.add_argument("manifest", type=Path,
                                help='JSON: {"name", "workflow"?, "images": [{"path", "seed"?}]}')
-    import_images.add_argument("--user", required=True, help="User id or unique label")
+    import_images.add_argument(
+        "--user", default=None, help="User id or unique label (defaults to sole user)"
+    )
     arguments = parser.parse_args()
     if arguments.command == "backup-sidecars":
         _backup_sidecars(arguments)
@@ -107,6 +124,22 @@ def main() -> None:
     elif arguments.command == "create":
         token_id, token = create_token(database, arguments.label)
         print(f"Token ID: {token_id}\nAccess token (shown once): {token}")
+    elif arguments.command == "add-token":
+        try:
+            user_id = resolve_user_id(database, arguments.user)
+            token_id, token = issue_token_for_user(database, user_id)
+        except ValueError as exception:
+            parser.error(str(exception))
+        print(f"User ID: {user_id}\nToken ID: {token_id}\nAccess token (shown once): {token}")
+    elif arguments.command == "rotate-token":
+        rotated = rotate_token(database, arguments.token_id)
+        if rotated is None:
+            parser.error("Token not found or already revoked")
+        user_id, token_id, token = rotated
+        print(
+            f"User ID: {user_id}\nNew token ID: {token_id}\n"
+            f"Access token (shown once): {token}"
+        )
     elif arguments.command == "list":
         print(json.dumps(list_tokens(database), ensure_ascii=False))
     elif arguments.command == "clear-dataset-recipes":
@@ -240,6 +273,7 @@ def _backup_sidecars(arguments: argparse.Namespace) -> None:
 
     from .comfy.pose3d_presets import POSE3D_PRESET_DIRECTORY
     from .comfy.presets import CHARACTER_BODY_DIRECTORY
+    from .preferences import PREFERENCES_DIRECTORY
 
     state = (
         arguments.state_dir.expanduser().resolve()
@@ -251,7 +285,11 @@ def _backup_sidecars(arguments: argparse.Namespace) -> None:
     count = 0
     try:
         with os.fdopen(descriptor, "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as archive:
-            for dirname in (CHARACTER_BODY_DIRECTORY, POSE3D_PRESET_DIRECTORY):
+            for dirname in (
+                CHARACTER_BODY_DIRECTORY,
+                POSE3D_PRESET_DIRECTORY,
+                PREFERENCES_DIRECTORY,
+            ):
                 folder = state / dirname
                 if not folder.exists() and not folder.is_symlink():
                     continue

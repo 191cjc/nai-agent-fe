@@ -112,7 +112,10 @@ def test_api_serves_owner_previews_with_original_retention_rules(
         response = client.get(url)
         assert response.status_code == 200
         assert response.headers["content-type"] == "image/webp"
-        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["cache-control"] == "private, max-age=86400"
+        assert response.headers["vary"] == "Cookie"
+        cached = client.get(url, headers={"If-None-Match": response.headers["etag"]})
+        assert cached.status_code == 304
         assert response.headers["x-content-type-options"] == "nosniff"
         assert b"hidden" not in response.content
         assert client.get(url).content == response.content
@@ -164,5 +167,5 @@ def test_api_disk_preview_survives_memory_eviction_and_restart_without_source_re
         client.cookies.set(SESSION_COOKIE, session)
         response = client.get(url)
         assert response.status_code == 200 and response.content == first.content
-        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["cache-control"] == "private, max-age=86400"
         assert b"synthetic private fixture" not in response.content

@@ -3,8 +3,9 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, Query, Response
+from fastapi import Depends, Query, Request, Response
 
+from ._image_cache import private_image_response
 from .character_workflows import (
     AdvicePage,
     LaunchPage,
@@ -267,15 +268,17 @@ def register_workflow_routes(
         response_class=Response,
         responses={200: {"content": {"image/png": {}}}, **read_errors},
     )
-    def workflow_image(revision_id: UUID, user: Annotated[object, Depends(require_user)]):
-        data, _digest = revision_image(user.id, str(revision_id))
-        return Response(
-            content=data,
-            media_type="image/png",
-            headers={
-                "Cache-Control": "no-store",
-                "X-Content-Type-Options": "nosniff",
-            },
+    def workflow_image(
+        revision_id: UUID,
+        request: Request,
+        user: Annotated[object, Depends(require_user)],
+    ):
+        data, digest = revision_image(user.id, str(revision_id))
+        return private_image_response(
+            data,
+            "image/png",
+            if_none_match=request.headers.get("if-none-match"),
+            digest=digest,
         )
 
     @app.get(
@@ -283,7 +286,11 @@ def register_workflow_routes(
         response_class=Response,
         responses={200: {"content": {"image/webp": {}}}, **read_errors},
     )
-    def workflow_thumbnail(revision_id: UUID, user: Annotated[object, Depends(require_user)]):
+    def workflow_thumbnail(
+        revision_id: UUID,
+        request: Request,
+        user: Annotated[object, Depends(require_user)],
+    ):
         data, digest = revision_image(user.id, str(revision_id))
         key = f"workflow:{revision_id}:{digest}"
         thumbnail = thumbnails.get(key, user.id, 0)
@@ -296,11 +303,8 @@ def register_workflow_routes(
                 ) from None
             except (ValueError, OSError):
                 raise WorkflowFailure(404, "not_found", "Workflow preview unavailable") from None
-        return Response(
-            content=thumbnail,
-            media_type="image/webp",
-            headers={
-                "Cache-Control": "no-store",
-                "X-Content-Type-Options": "nosniff",
-            },
+        return private_image_response(
+            thumbnail,
+            "image/webp",
+            if_none_match=request.headers.get("if-none-match"),
         )

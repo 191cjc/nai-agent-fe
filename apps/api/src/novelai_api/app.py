@@ -17,6 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from ._image_cache import private_image_response
 from .account_balance import AccountBalance, BalanceFailure, BalanceProvider, BalanceService
 from .advice import (
     TRAIT_TIMEOUT_SECONDS,
@@ -28,7 +29,13 @@ from .advice import (
     TraitAdviceResult,
     trait_advice_text,
 )
-from .auth import current_user, issue_session, revoke_session
+from .auth import (
+    authenticate_session,
+    current_user,
+    issue_session,
+    prune_sessions,
+    revoke_session,
+)
 from .character_workflows import WorkflowFailure, WorkflowService, WorkflowStore
 from .codex_advice import CodexAdviceRunner
 from .comfy.auto_base import AutoBaseService
@@ -97,6 +104,13 @@ from .gpt_images import GptImageProvider
 from .image_results import DiskResultStore
 from .mcp_account import NovelAiMcpBalanceProvider
 from .mcp_images import NovelAiMcpProvider
+from .preferences import (
+    PREFERENCES_DIRECTORY,
+    PreferencesStorageError,
+    UserPreferences,
+    UserPreferencesStore,
+    UserPreferencesUpdate,
+)
 from .prompt_snapshots import (
     PromptSnapshot,
     PromptSnapshotConflict,
@@ -182,6 +196,18 @@ def error(status: int, code: str, message: str, *, retryable: bool = False) -> J
     )
 
 
+def _set_session_cookie(response: Response, session: str) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        session,
+        max_age=SESSION_LIFETIME_SECONDS,
+        secure=True,
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+
+
 class LoginLimiter:
     def __init__(self) -> None:
         self._attempts: dict[str, deque[float]] = {}
@@ -246,6 +272,7 @@ class _AppContainer:
     comfy_training_sets: TrainingSetStore
     comfy_pose_renders: PoseRenderStore
     comfy_poses3d: Pose3DPresetStore
+    preferences: UserPreferencesStore
 
 
 _CURRENT_CONTAINER: ContextVar[_AppContainer] = ContextVar("novelai_current_container")
@@ -336,6 +363,7 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
     comfy_training_sets = container.comfy_training_sets
     comfy_pose_renders = container.comfy_pose_renders
     comfy_poses3d = container.comfy_poses3d
+    preferences = container.preferences
 
     external_labels = {"gpt": "GPT", "gemini": "Gemini"}
 
@@ -347,10 +375,21 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
                 f"{external_labels[lane]} image generation is not configured",
             )
         return None
-    def require_user(session: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> UserInfo:
+    def require_user(
+        request: Request,
+        session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+    ) -> UserInfo:
         if session:
+            is_logout = (
+                request.method == "DELETE" and request.url.path == "/api/auth/session"
+            )
             try:
-                user = current_user(database, session)
+                if is_logout:
+                    user = current_user(database, session)
+                    renewed = False
+                else:
+                    auth_result = authenticate_session(database, session)
+                    user, renewed = auth_result if auth_result is not None else (None, False)
             except sqlite3.Error:
                 raise HTTPException(
                     status_code=503,
@@ -359,6 +398,8 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
                     ).model_dump(),
                 ) from None
             if user is not None:
+                if renewed:
+                    request.state.renew_session = session
                 return UserInfo(**user)
         raise HTTPException(
             status_code=401,
@@ -386,6 +427,38 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
             return error(
                 exception.status, exception.code, exception.message, retryable=exception.retryable,
             )
+
+    @app.get(
+        "/api/account/preferences",
+        response_model=UserPreferences,
+        responses={401: {"model": ApiError}, 422: {"model": ApiError}, 503: {"model": ApiError}},
+    )
+    def get_account_preferences(
+        user: Annotated[UserInfo, Depends(require_user)],
+    ) -> UserPreferences | JSONResponse:
+        try:
+            return preferences.get(user.id)
+        except PreferencesStorageError:
+            return error(503, "storage_unavailable", "Preferences unavailable", retryable=True)
+
+    @app.patch(
+        "/api/account/preferences",
+        response_model=UserPreferences,
+        responses={
+            401: {"model": ApiError},
+            403: {"model": ApiError},
+            422: {"model": ApiError},
+            503: {"model": ApiError},
+        },
+    )
+    def update_account_preferences(
+        payload: UserPreferencesUpdate,
+        user: Annotated[UserInfo, Depends(require_user)],
+    ) -> UserPreferences | JSONResponse:
+        try:
+            return preferences.update(user.id, payload)
+        except PreferencesStorageError:
+            return error(503, "storage_unavailable", "Could not save preferences", retryable=True)
 
     @app.get("/api/health/ready", response_model=HealthStatus, responses={503: {"model": ApiError}})
     def ready() -> HealthStatus | JSONResponse:
@@ -417,15 +490,7 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
         if result is None:
             return error(401, "invalid_token", "Invalid access token")
         session, user = result
-        response.set_cookie(
-            SESSION_COOKIE,
-            session,
-            max_age=SESSION_LIFETIME_SECONDS,
-            secure=True,
-            httponly=True,
-            samesite="lax",
-            path="/",
-        )
+        _set_session_cookie(response, session)
         response.headers["Cache-Control"] = "no-store"
         return UserInfo(**user)
 
@@ -1266,7 +1331,10 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
         },
     )
     def get_image(
-        job_id: str, image_id: int, user: Annotated[UserInfo, Depends(require_user)]
+        job_id: str,
+        image_id: int,
+        request: Request,
+        user: Annotated[UserInfo, Depends(require_user)],
     ) -> Response:
         job = own_image_job(user, job_id)
         image = (
@@ -1280,16 +1348,11 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
                 status_code=404,
                 detail=ApiError(code="not_found", message="Image not found").model_dump(),
             )
-        return Response(
-            content=image.data,
-            media_type="image/png",
-            headers={
-                "Content-Disposition": (
-                    f'inline; filename="generation-{job_id}-{image_id + 1}.png"'
-                ),
-                "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "no-store",
-            },
+        return private_image_response(
+            image.data,
+            "image/png",
+            if_none_match=request.headers.get("if-none-match"),
+            filename=f"generation-{job_id}-{image_id + 1}.png",
         )
 
     @app.get(
@@ -1304,7 +1367,10 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
         },
     )
     def get_thumbnail(
-        job_id: str, image_id: int, user: Annotated[UserInfo, Depends(require_user)]
+        job_id: str,
+        image_id: int,
+        request: Request,
+        user: Annotated[UserInfo, Depends(require_user)],
     ) -> Response:
         # Same ownership/expiry rules as the full PNG; a cached preview is only served
         # while the retained original is still available.
@@ -1341,16 +1407,11 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
                 status_code=404,
                 detail=ApiError(code="not_found", message="Image not found").model_dump(),
             )
-        return Response(
-            content=data,
-            media_type="image/webp",
-            headers={
-                "Content-Disposition": (
-                    f'inline; filename="generation-{job_id}-{image_id + 1}-preview.webp"'
-                ),
-                "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "no-store",
-            },
+        return private_image_response(
+            data,
+            "image/webp",
+            if_none_match=request.headers.get("if-none-match"),
+            filename=f"generation-{job_id}-{image_id + 1}-preview.webp",
         )
 
     def discard_target(user: UserInfo, job_id: str, image_index: int) -> None:
@@ -1665,7 +1726,9 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
         },
     )
     def get_reference_image(
-        image_id: UUID, user: Annotated[UserInfo, Depends(require_user)],
+        image_id: UUID,
+        request: Request,
+        user: Annotated[UserInfo, Depends(require_user)],
     ) -> Response:
         found = references.read(user.id, str(image_id))
         if found is None:
@@ -1674,9 +1737,11 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
                 detail=ApiError(code="not_found", message="Reference image not found").model_dump(),
             )
         item, data = found
-        return Response(
-            content=data, media_type=item.mime_type,
-            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+        return private_image_response(
+            data,
+            item.mime_type,
+            if_none_match=request.headers.get("if-none-match"),
+            digest=item.sha256,
         )
 
     @app.get(
@@ -1689,7 +1754,9 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
         },
     )
     def get_reference_thumbnail(
-        image_id: UUID, user: Annotated[UserInfo, Depends(require_user)],
+        image_id: UUID,
+        request: Request,
+        user: Annotated[UserInfo, Depends(require_user)],
     ) -> Response:
         # Reference bytes never change under one id, so a cached preview stays valid until
         # deletion; ownership is re-checked against the stored image on every request.
@@ -1713,9 +1780,10 @@ def _register_api_routes(app: FastAPI, container: Any) -> None:
                     detail=ApiError(code="not_found", message="Reference image not found")
                     .model_dump(),
                 ) from exception
-        return Response(
-            content=data, media_type="image/webp",
-            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+        return private_image_response(
+            data,
+            "image/webp",
+            if_none_match=request.headers.get("if-none-match"),
         )
 
     @app.delete(
@@ -1944,6 +2012,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if database.check_ready():
+            try:
+                prune_sessions(database)
+            except sqlite3.OperationalError:
+                pass
             manager.start()
             experiments.start()
             workflow_service.start()
@@ -2063,7 +2135,16 @@ def create_app(
             if request.headers.get("origin") != settings.public_origin:
                 return error(403, "forbidden_origin", "Invalid request origin")
         response = await call_next(request)
-        if request.url.path.startswith("/api/"):
+        renewed_session = getattr(request.state, "renew_session", None)
+        if (
+            renewed_session
+            and response.status_code < 400
+            and not (request.method == "DELETE" and request.url.path == "/api/auth/session")
+        ):
+            _set_session_cookie(response, renewed_session)
+        if request.url.path.startswith("/api/") and (
+            response.status_code not in (200, 304) or "cache-control" not in response.headers
+        ):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -2081,6 +2162,7 @@ def create_app(
     dataset_review = DatasetReviewStore(database)
     glossary = TagGlossaryStore(database)
     comfy_styles = StylePresetStore(database)
+    preferences = UserPreferencesStore(database.path.parent / PREFERENCES_DIRECTORY)
     container = _AppContainer(
         settings=settings,
         database=database,
@@ -2118,6 +2200,7 @@ def create_app(
         comfy_training_sets=comfy_training_sets,
         comfy_pose_renders=comfy_pose_renders,
         comfy_poses3d=comfy_poses3d,
+        preferences=preferences,
     )
     app.state.container = container
     app.state.comfy_provisioning = comfy_provisioning

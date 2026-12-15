@@ -115,3 +115,29 @@ test('refreshAll prioritizes a ready Colab bridge over legacy servers and emits 
   store.close()
   store.scene.dispose()
 })
+
+test('setServer persists preferred server and refreshAll restores it from server preferences', async () => {
+  const servers = [
+    { id: 's1', name: 'One', host: '10.0.0.1', port: 22, username: 'u', status: 'ready', updated_at: 10 },
+    { id: 's2', name: 'Two', host: '10.0.0.2', port: 22, username: 'u', status: 'ready', updated_at: 20 },
+  ]
+  const patches: unknown[] = []
+  const store = new ComfyStore(new WorkspaceApi(async (path, init) => {
+    if (path === '/api/comfy/servers') return Response.json({ items: servers })
+    if (path === '/api/account/preferences' && init?.method === 'PATCH') {
+      patches.push(JSON.parse(String(init.body)))
+      return Response.json({ last_recipe_novelai: null, last_recipe_comfy: null, last_comfy_server_id: 's2' })
+    }
+    if (path === '/api/account/preferences') {
+      return Response.json({ last_recipe_novelai: null, last_recipe_comfy: null, last_comfy_server_id: 's1' })
+    }
+    return Response.json({ items: [], next_offset: null })
+  }), null)
+  await store.refreshAll()
+  assert.equal(store.activeServer?.id, 's1')
+  assert.deepEqual(patches, [])
+  store.setServer('s2')
+  assert.equal(store.activeServer?.id, 's2')
+  assert.deepEqual(patches, [{ last_comfy_server_id: 's2' }])
+  store.scene.dispose()
+})

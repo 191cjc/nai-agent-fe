@@ -146,6 +146,20 @@
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
+.header-btn.danger {
+  color: var(--danger);
+  border-color: rgba(234, 130, 130, 0.45);
+  background: var(--danger-soft);
+}
+.header-btn.danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  color: #f5a6a6;
+}
+.logout-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
 
 /* Global Colab GPU Pill & Popover */
 .comfy-gpu-pill {

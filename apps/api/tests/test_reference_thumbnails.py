@@ -41,7 +41,8 @@ def test_reference_thumbnail_is_small_owner_only_and_dropped_on_delete(
             preview = client.get(f"/api/reference-images/{reference_id}/thumbnail")
             assert preview.status_code == 200
             assert preview.headers["content-type"] == "image/webp"
-            assert preview.headers["cache-control"] == "no-store"
+            assert preview.headers["cache-control"] == "private, max-age=86400"
+            assert preview.headers["etag"].startswith('"')
             with Image.open(io.BytesIO(preview.content)) as image:
                 assert image.format == "WEBP" and image.size == (256, 384)
             full = client.get(f"/api/reference-images/{reference_id}/image")

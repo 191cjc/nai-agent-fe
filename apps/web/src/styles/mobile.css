@@ -116,6 +116,8 @@
   .more-item span { flex: 1; display: grid; gap: 2px; }
   .more-item small { color: var(--muted); font-size: 12px; }
   .more-item.danger { color: #f4b0b5; border: 0; margin-top: 12px; }
+  .more-logout-confirm { display: flex; gap: 8px; margin-top: 12px; padding: 6px 0; }
+  .more-logout-confirm .secondary { flex: 1; }
 }
 @keyframes task-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 @media (max-width: 760px) and (prefers-reduced-motion: reduce) { .task-progress.indeterminate i { animation: none; width: 100%; opacity: .4; } }

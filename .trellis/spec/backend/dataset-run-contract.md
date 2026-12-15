@@ -65,7 +65,7 @@ see [Character Dataset Runs](./character-dataset-contract.md).
 | Shared/character/sections content in run parameters | 422, no state |
 | Blank or comment-only style | 422 |
 | 0 or >300 items, duplicate/invalid id, blank/comment/over-limit item | 422 |
-| 10 unfinished style/dataset runs already | 409 `experiment_run_queue_full` |
+| `MAX_ACTIVE_RUNS` (50) unfinished style/dataset runs already | 409 `experiment_run_queue_full` |
 | Earlier unfinished run in the same lane | Accepted; waits in queue order |
 | Ordinary generation with dataset context | 409 `experiment_conflict` |
 | Item group fails | Counted failed, next item continues, no retry |

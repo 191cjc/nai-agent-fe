@@ -445,3 +445,240 @@ def test_codex_direct_settings_validate_optional_provider_configuration(
 ) -> None:
     with pytest.raises(ValueError, match=setting):
         Settings(tmp_path / "not-created.sqlite3", "https://testserver", **options)
+
+
+def test_add_and_rotate_token_preserve_user_id_and_list_exposes_user_id(
+    client: TestClient,
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    monkeypatch.setenv("NAI_SQLITE_PATH", str(database.path))
+    monkeypatch.setenv("NAI_PUBLIC_ORIGIN", "https://testserver")
+
+    # add-token with zero users must fail
+    monkeypatch.setattr("sys.argv", ["novelai-admin", "add-token"])
+    with pytest.raises(SystemExit):
+        admin_main()
+    capsys.readouterr()
+
+    first_id, first_secret = create_token(database, "solo")
+    listed = list_tokens(database)
+    assert len(listed) == 1
+    user_id = listed[0]["user_id"]
+    assert user_id and listed[0]["id"] == first_id
+
+    # add-token defaults to the sole user and shares user_id
+    monkeypatch.setattr("sys.argv", ["novelai-admin", "add-token"])
+    admin_main()
+    added_out = capsys.readouterr().out
+    second_id = added_out.split("Token ID: ")[1].splitlines()[0]
+    second_secret = added_out.split("Access token (shown once): ")[1].strip()
+    assert f"User ID: {user_id}" in added_out
+    assert second_secret != first_secret
+
+    assert login(client, first_secret).json()["id"] == user_id
+    first_session = client.cookies.get(SESSION_COOKIE)
+    assert login(client, second_secret).json()["id"] == user_id
+
+    # rotate-token revokes only the target token & its session, preserving user_id
+    monkeypatch.setattr("sys.argv", ["novelai-admin", "rotate-token", first_id])
+    admin_main()
+    rotated_out = capsys.readouterr().out
+    third_secret = rotated_out.split("Access token (shown once): ")[1].strip()
+    assert f"User ID: {user_id}" in rotated_out
+
+    assert login(client, first_secret).status_code == 401
+    assert first_session
+    client.cookies.set(SESSION_COOKIE, first_session)
+    assert client.get("/api/auth/session").status_code == 401
+    assert login(client, third_secret).json()["id"] == user_id
+    assert login(client, second_secret).json()["id"] == user_id
+
+    # list CLI includes user_id and never prints any secret
+    monkeypatch.setattr("sys.argv", ["novelai-admin", "list"])
+    admin_main()
+    cli_out = capsys.readouterr().out
+    assert all(s not in cli_out for s in (first_secret, second_secret, third_secret))
+    parsed = json.loads(cli_out)
+    assert len(parsed) == 3
+    assert {row["user_id"] for row in parsed} == {user_id}
+    assert any(row["id"] == second_id and row["revoked_at"] is None for row in parsed)
+    assert any(row["id"] == first_id and row["revoked_at"] is not None for row in parsed)
+
+    # Rotating an already revoked token fails
+    monkeypatch.setattr("sys.argv", ["novelai-admin", "rotate-token", first_id])
+    with pytest.raises(SystemExit):
+        admin_main()
+    capsys.readouterr()
+
+    # With two users, add-token requires --user
+    create_token(database, "second-user")
+    monkeypatch.setattr("sys.argv", ["novelai-admin", "add-token"])
+    with pytest.raises(SystemExit):
+        admin_main()
+    capsys.readouterr()
+
+
+def test_sliding_session_renewal_and_pruning(client: TestClient, database: Database) -> None:
+    from novelai_api.security import SESSION_RENEW_THRESHOLD_SECONDS
+
+    _token_id, token = create_token(database, "alice")
+    assert login(client, token).status_code == 200
+
+    # Fresh session does not emit Set-Cookie on GET
+    fresh = client.get("/api/auth/session")
+    assert fresh.status_code == 200
+    assert "set-cookie" not in fresh.headers
+
+    # Push expiry below renewal threshold -> next GET renews cookie & DB row
+    near_expiry = int(time.time()) + SESSION_RENEW_THRESHOLD_SECONDS - 600
+    with database.connect(write=True) as connection:
+        connection.execute("UPDATE browser_sessions SET expires_at = ?", (near_expiry,))
+    renewed = client.get("/api/auth/session")
+    assert renewed.status_code == 200
+    assert "set-cookie" in renewed.headers
+    assert f"Max-Age={SESSION_LIFETIME_SECONDS}" in renewed.headers["set-cookie"]
+    with database.connect() as connection:
+        updated_exp = connection.execute("SELECT expires_at FROM browser_sessions").fetchone()[0]
+    assert updated_exp > near_expiry + 3600
+
+    # Logout must not re-set the session cookie even if near expiry
+    with database.connect(write=True) as connection:
+        connection.execute("UPDATE browser_sessions SET expires_at = ?", (near_expiry,))
+    out = client.delete("/api/auth/session", headers={"Origin": "https://testserver"})
+    assert out.status_code == 204
+    assert f"Max-Age={SESSION_LIFETIME_SECONDS}" not in out.headers.get("set-cookie", "")
+
+    # Expired and old revoked rows are pruned on next login
+    old_ts = int(time.time()) - 3 * 24 * 60 * 60
+    with database.connect(write=True) as connection:
+        connection.execute(
+            "UPDATE browser_sessions SET expires_at = ?, revoked_at = ?", (old_ts, old_ts)
+        )
+    assert login(client, token).status_code == 200
+    with database.connect() as connection:
+        count = connection.execute("SELECT COUNT(*) FROM browser_sessions").fetchone()[0]
+    assert count == 1
+
+
+def test_sqlite_pragmas_and_session_cache_invalidation(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novelai_api.auth import current_user, issue_session
+
+    with database.connect() as connection:
+        assert connection.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
+        assert connection.execute("PRAGMA cache_size").fetchone()[0] == -16000
+        assert connection.execute("PRAGMA temp_store").fetchone()[0] == 2  # MEMORY
+
+    token_id, token = create_token(database, "alice")
+    issued = issue_session(database, token)
+    assert issued is not None
+    session, user = issued
+
+    assert current_user(database, session) == user
+
+    # Repeated read hits cache without opening SQLite
+    calls = 0
+    original_connect = database.connect
+
+    def counting_connect(*, write: bool = False):
+        nonlocal calls
+        calls += 1
+        return original_connect(write=write)
+
+    monkeypatch.setattr(database, "connect", counting_connect)
+    assert current_user(database, session) == user
+    assert calls == 0
+
+    # Revoking via a separate Database instance invalidates immediately
+    assert revoke_token(Database(database.path), token_id)
+    assert current_user(database, session) is None
+    assert calls >= 1
+
+
+def test_account_preferences_roundtrip_and_sidecar_backup(
+    client: TestClient,
+    database: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import tarfile
+
+    assert client.get("/api/account/preferences").status_code == 401
+    _token_id, token = create_token(database, "alice")
+    assert login(client, token).status_code == 200
+
+    empty = client.get("/api/account/preferences")
+    assert empty.status_code == 200
+    assert empty.headers["cache-control"] == "no-store"
+    assert empty.json() == {
+        "last_recipe_novelai": None,
+        "last_recipe_comfy": None,
+        "last_comfy_server_id": None,
+    }
+    assert not (database.path.parent / "user-preferences").exists()
+
+    # PATCH requires Origin and merges partial updates
+    assert client.patch(
+        "/api/account/preferences", json={"last_recipe_novelai": "r1"}
+    ).status_code == 403
+    first = client.patch(
+        "/api/account/preferences",
+        json={"last_recipe_novelai": "__builtin_character__"},
+        headers={"Origin": "https://testserver"},
+    )
+    assert first.status_code == 200
+    assert first.json()["last_recipe_novelai"] == "__builtin_character__"
+
+    second = client.patch(
+        "/api/account/preferences",
+        json={"last_comfy_server_id": "srv-1"},
+        headers={"Origin": "https://testserver"},
+    )
+    assert second.status_code == 200
+    assert second.json() == {
+        "last_recipe_novelai": "__builtin_character__",
+        "last_recipe_comfy": None,
+        "last_comfy_server_id": "srv-1",
+    }
+
+    # Explicit null clears one field without touching others; unknown/blank rejected
+    cleared = client.patch(
+        "/api/account/preferences",
+        json={"last_comfy_server_id": None},
+        headers={"Origin": "https://testserver"},
+    )
+    assert cleared.status_code == 200 and cleared.json()["last_comfy_server_id"] is None
+    assert client.patch(
+        "/api/account/preferences",
+        json={"unknown": "x"},
+        headers={"Origin": "https://testserver"},
+    ).status_code == 422
+    assert client.patch(
+        "/api/account/preferences",
+        json={"last_recipe_comfy": "bad space"},
+        headers={"Origin": "https://testserver"},
+    ).status_code == 422
+
+    # Included in novelai-admin backup-sidecars
+    archive_path = tmp_path / "sidecars.tar.gz"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "novelai-admin",
+            "backup-sidecars",
+            str(archive_path),
+            "--state-dir",
+            str(database.path.parent),
+        ],
+    )
+    admin_main()
+    capsys.readouterr()
+    with tarfile.open(archive_path, "r:gz") as archive:
+        names = archive.getnames()
+    assert any(name.startswith("user-preferences/") and name.endswith(".json") for name in names)

@@ -64,7 +64,7 @@ logger = logging.getLogger(__name__)
 POSE_FILE = ".pose.png"
 BASE_FILE = ".base.png"
 
-MAX_ACTIVE_RUNS = 20
+MAX_ACTIVE_RUNS = 50
 MAX_COUNT = 500
 MAX_IMAGES_PER_ITEM = 64
 UNFINISHED = ("running", "stopping")

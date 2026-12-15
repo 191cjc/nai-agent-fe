@@ -101,11 +101,12 @@ const Login = observer(({ store }: { store: AppStore }) => {
   }
 
   return <main className="login-shell">
-    <div className="login-brand"><ImageIcon size={24} aria-hidden="true" /> NovelAI 图像工作台</div>
+    <div className="login-brand"><ImageIcon size={24} aria-hidden="true" /> workspace</div>
     <form className="login-form" onSubmit={submit}>
       <h1>进入工作台</h1>
+      <input type="text" name="username" value="workspace" autoComplete="username" readOnly hidden aria-hidden="true" tabIndex={-1} />
       <label htmlFor="access-token">访问令牌</label>
-      <input id="access-token" ref={tokenRef} type="password" required autoComplete="off" spellCheck={false} autoCapitalize="off" />
+      <input id="access-token" ref={tokenRef} type="password" required autoComplete="current-password" spellCheck={false} autoCapitalize="off" />
       <Alert text={store.auth.error} />
       <button className="primary" type="submit" disabled={store.auth.status === 'loading'}>
         <LogOut className="login-icon" size={17} aria-hidden="true" />
@@ -557,6 +558,7 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
   const [promptsOpen, setPromptsOpen] = useState(true)
   const [focusTarget, setFocusTarget] = useState<'prompts' | 'canvas' | null>(null)
   const [styleBatchLoaded, setStyleBatchLoaded] = useState(false)
+  const [confirmLogout, setConfirmLogout] = useState(false)
   const promptBodyRef = useRef<HTMLDivElement>(null)
   const promptToggleRef = useRef<HTMLButtonElement>(null)
   const [activePanel, setActivePanel] = useState<StudioPanel | null>(() =>
@@ -573,6 +575,12 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
   useEffect(() => {
     if (nav.section === 'datasets' && nav.datasetTab === 'style-batch') setStyleBatchLoaded(true)
   }, [nav.section, nav.datasetTab])
+
+  useEffect(() => {
+    if (!confirmLogout) return
+    const timer = window.setTimeout(() => setConfirmLogout(false), 5000)
+    return () => window.clearTimeout(timer)
+  }, [confirmLogout])
 
   // Keep Colab status synced only while Colab UI is visible or active Colab server is in use.
   const activeServer = store.comfy.activeServer
@@ -701,6 +709,7 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
     onOpenManager={() => { if (mobile) setMobileTab('create'); store.savedResults.close(); store.navigate({ section: 'assets', assetsTab: 'glossary' }) }}>
   <div className={mobile ? 'app-shell is-mobile' : 'app-shell'} onKeyDown={event => {
     if (event.key === 'Escape' && !event.defaultPrevented) {
+      if (confirmLogout) { event.preventDefault(); setConfirmLogout(false); return }
       if (nav.gpuOpen || nav.tasksOpen) { event.preventDefault(); nav.closePopovers(); return }
       if (showingStudio && activePanel !== null) { event.preventDefault(); closePanel() }
     }
@@ -709,8 +718,7 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
       <div className="header-left">
         <button type="button" className="brand" onClick={() => { if (mobile) setMobileTab('create'); store.navigate({ section: 'studio' }) }}>
           <ImageIcon size={20} aria-hidden="true" />
-          <span>NovelAI</span>
-          <span className="brand-sub">工作台</span>
+          <span>workspace</span>
         </button>
         {!mobile && <nav className="top-nav" aria-label="主工作区导航">
           {WORKSPACE_SECTIONS.map(item => {
@@ -741,9 +749,15 @@ const Workspace = observer(({ store }: { store: AppStore }) => {
         </button>}
         <ColabGpuPill store={store.comfy} open={showGpu} onToggle={toggleGpu} />
         <AccountBalance store={store.balance} />
-        {!mobile && <span className="user-label">{store.auth.user?.label}</span>}
-        {!mobile && <button className="icon-button" type="button" title="退出登录" aria-label="退出登录" disabled={store.auth.loggingOut}
-          onClick={() => void store.auth.logout()}><LogOut size={18} /></button>}
+        {!mobile && (confirmLogout
+          ? <span className="logout-confirm" role="group" aria-label="确认退出登录">
+              <button className="header-btn danger" type="button" disabled={store.auth.loggingOut}
+                onClick={() => { setConfirmLogout(false); void store.auth.logout() }}>确认退出</button>
+              <button className="icon-button" type="button" title="取消退出" aria-label="取消退出"
+                onClick={() => setConfirmLogout(false)}><X size={16} aria-hidden="true" /></button>
+            </span>
+          : <button className="icon-button" type="button" title="退出登录" aria-label="退出登录" disabled={store.auth.loggingOut}
+              onClick={() => { nav.closePopovers(); setConfirmLogout(true) }}><LogOut size={18} aria-hidden="true" /></button>)}
       </div>
     </header>
 

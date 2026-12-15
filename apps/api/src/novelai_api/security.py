@@ -5,6 +5,7 @@ import secrets
 
 SESSION_COOKIE = "__Host-nai_session"
 SESSION_LIFETIME_SECONDS = 30 * 24 * 60 * 60
+SESSION_RENEW_THRESHOLD_SECONDS = 15 * 24 * 60 * 60
 
 
 def new_secret() -> str:

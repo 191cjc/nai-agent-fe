@@ -42,6 +42,7 @@ export class ComfyStore {
   provisionJobs: Record<string, ComfyProvisionJob | null> = {}
   // Server used by the scene builder
   private selectedServerId = ''
+  private preferredServerId: string | null = null
   // One-line connect
   connectCommand = ''
   private manualProfile: 'anima' | 'anima-mirror' = 'anima'
@@ -140,6 +141,7 @@ export class ComfyStore {
     this.cancelTrainingSetUpload()
     this.runs = []; this.trainings = []; this.trainingSets = []; this.runsNext = null; this.selectedRun = null; this.provisionJobs = {}
     this.selectedServerId = ''
+    this.preferredServerId = null
     this.connectCommand = ''; this.connectConfirm = null; this.connectServerId = ''
     this.error = ''; this.notice = ''
     this.scene.reset()
@@ -200,15 +202,23 @@ export class ComfyStore {
     const epoch = this.epoch
     this.loading = true; this.error = ''
     try {
-      const [keys, servers, profiles, presets, loras] = await Promise.all([
-        this.client.keys(), this.client.servers(), this.client.profiles(), this.client.presets(), this.client.loras()])
+      const [keys, servers, profiles, presets, loras, prefs] = await Promise.all([
+        this.client.keys(), this.client.servers(), this.client.profiles(), this.client.presets(), this.client.loras(),
+        this.client.workspaceApi.preferences().catch(() => null)])
       if (epoch !== this.epoch) return
       runInAction(() => {
         this.loras = loras; this.keys = keys; this.servers = servers; this.profiles = profiles
         this.presets = presets.filter(preset => preset.key === 'anima-colab' || preset.key === 'anima-mirror')
+        if (prefs?.last_comfy_server_id) {
+          this.preferredServerId = prefs.last_comfy_server_id
+          saveServerId(this.storage, prefs.last_comfy_server_id)
+        }
         const readyColab = servers.find(server => isColabServer(server) && server.status === 'ready')
+        const readyPreferred = this.preferredServerId
+          ? servers.find(server => server.id === this.preferredServerId && server.status === 'ready')
+          : undefined
         if (readyColab && (!this.activeServer || !isColabServer(this.activeServer))) this.selectedServerId = readyColab.id
-        else if (!this.activeServer) this.selectedServerId = rememberedServerId(servers, this.storage)
+        else if (!this.activeServer) this.selectedServerId = readyPreferred?.id ?? rememberedServerId(servers, this.storage)
         this.restoreConnect()
       })
       await Promise.all([this.loadRuns(0, epoch), this.scene.loadPresets(), ...servers.map(server => this.loadProvision(server.id, epoch))])
@@ -517,6 +527,8 @@ export class ComfyStore {
 
   setServer(id: string): void {
     this.pickServer(id)
+    this.preferredServerId = id || null
+    void this.client.workspaceApi.updatePreferences({ last_comfy_server_id: id || null }).catch(() => undefined)
     const server = this.servers.find(item => item.id === id)
     // Show the picked server in the connect box unless a different command is being typed.
     if (server && (!this.connectCommand.trim() || isSavedCommand(this.connectCommand, this.servers))) {

@@ -7,6 +7,7 @@ from uuid import UUID
 
 from fastapi import Depends, Query, Request, Response
 
+from .._image_cache import private_image_response
 from ..thumbnails import ThumbnailBusy
 from .auto_base import AutoBaseService, ComfySceneAutoCreate, ComfySceneAutoList, ComfySceneAutoView
 from .base_uploads import MAX_UPLOAD_BYTES, BaseUploadStore, ComfyBaseUpload, ComfyBaseUploadList
@@ -603,15 +604,16 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
         @app.get("/api/comfy/pose-renders/{render_id}/image", response_class=Response,
                  responses={200: {"content": {"image/png": {}}}, **read_errors})
         def comfy_pose_render_image(render_id: UUID,
+                                    request: Request,
                                     user: Annotated[object, Depends(require_user)]):
             pose_renders.get(user.id, str(render_id))
             data = pose_renders.read(user.id, str(render_id))
             if data is None:
                 raise ComfyFailure(404, "comfy_pose_render_not_found",
                                    "3D pose image not found")
-            return Response(data, media_type="image/png",
-                            headers={"X-Content-Type-Options": "nosniff",
-                                     "Cache-Control": "no-store"})
+            return private_image_response(
+                data, "image/png", if_none_match=request.headers.get("if-none-match"),
+            )
 
     @app.get("/api/comfy/scene-draft", response_model=ComfySceneDraftView,
              responses={c: {"model": error_model} for c in (401, 422, 503)})
@@ -677,27 +679,29 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
         @app.get("/api/comfy/base-uploads/{upload_id}/image", response_class=Response,
                  responses={200: {"content": {"image/png": {}}}, **read_errors})
         def comfy_base_upload_image(upload_id: UUID,
+                                    request: Request,
                                     user: Annotated[object, Depends(require_user)]):
             uploads.get(user.id, str(upload_id))
             data = uploads.read(user.id, str(upload_id))
             if data is None:
                 raise ComfyFailure(404, "comfy_base_upload_not_found",
                                    "Uploaded picture not found")
-            return Response(data, media_type="image/png",
-                            headers={"X-Content-Type-Options": "nosniff",
-                                     "Cache-Control": "no-store"})
+            return private_image_response(
+                data, "image/png", if_none_match=request.headers.get("if-none-match"),
+            )
 
         @app.get("/api/comfy/base-uploads/{upload_id}/thumbnail", response_class=Response,
                  responses={200: {"content": {"image/webp": {}}}, **read_errors})
         def comfy_base_upload_thumbnail(upload_id: UUID,
+                                        request: Request,
                                         user: Annotated[object, Depends(require_user)]):
             data = uploads.thumbnail(user.id, str(upload_id))
             if data is None:
                 raise ComfyFailure(404, "comfy_base_upload_not_found",
                                    "Uploaded picture not found")
-            return Response(data, media_type="image/webp",
-                            headers={"X-Content-Type-Options": "nosniff",
-                                     "Cache-Control": "no-store"})
+            return private_image_response(
+                data, "image/webp", if_none_match=request.headers.get("if-none-match"),
+            )
 
         @app.delete("/api/comfy/base-uploads/{upload_id}", status_code=204,
                     responses=write_errors)
@@ -805,13 +809,17 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
 
     @app.get("/api/comfy/runs/{run_id}/pose-image", response_class=Response,
              responses={200: {"content": {"image/png": {}}}, **read_errors})
-    def comfy_run_pose_image(run_id: UUID, user: Annotated[object, Depends(require_user)]):
+    def comfy_run_pose_image(
+        run_id: UUID,
+        request: Request,
+        user: Annotated[object, Depends(require_user)],
+    ):
         data = runs.read_run_pose(user.id, str(run_id))
         if data is None:
             raise ComfyFailure(404, "comfy_pose_render_not_found", "Pose image not found")
-        return Response(data, media_type="image/png",
-                        headers={"X-Content-Type-Options": "nosniff",
-                                 "Cache-Control": "no-store"})
+        return private_image_response(
+            data, "image/png", if_none_match=request.headers.get("if-none-match"),
+        )
 
     @app.post("/api/comfy/runs/{run_id}/stop", response_model=ComfyRunDetail,
               responses=write_errors)
@@ -825,23 +833,31 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
         thumbnails.discard_prefix(f"comfy:{run_id}:")
         return Response(status_code=204)
 
-    def _image_headers(name: str) -> dict[str, str]:
-        return {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
-                "Content-Disposition": f'inline; filename="{name}"'}
-
     @app.get("/api/comfy/images/{image_id}", response_class=Response, responses=image_responses)
-    def comfy_image(image_id: UUID, user: Annotated[object, Depends(require_user)]):
+    def comfy_image(
+        image_id: UUID,
+        request: Request,
+        user: Annotated[object, Depends(require_user)],
+    ):
         row = runs.store.image(user.id, str(image_id))
         data = runs.images.read(row["run_id"], row["file_name"])
         if data is None:
             raise ComfyFailure(404, "comfy_image_not_found", "Image file is unavailable")
-        return Response(data, media_type=row["content_type"],
-                        headers=_image_headers(row["file_name"]))
+        return private_image_response(
+            data,
+            row["content_type"],
+            if_none_match=request.headers.get("if-none-match"),
+            filename=row["file_name"],
+        )
 
     @app.get("/api/comfy/images/{image_id}/thumbnail", response_class=Response,
              responses={200: {"content": {"image/webp": {}}},
                         **{c: {"model": error_model} for c in (401, 404, 422, 503)}})
-    def comfy_image_thumbnail(image_id: UUID, user: Annotated[object, Depends(require_user)]):
+    def comfy_image_thumbnail(
+        image_id: UUID,
+        request: Request,
+        user: Annotated[object, Depends(require_user)],
+    ):
         row = runs.store.image(user.id, str(image_id))
         key = f"comfy:{row['run_id']}:{row['id']}"
         try:
@@ -859,8 +875,9 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
             data = None
         if data is None:
             raise ComfyFailure(404, "comfy_image_not_found", "Preview is unavailable")
-        return Response(data, media_type="image/webp",
-                        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+        return private_image_response(
+            data, "image/webp", if_none_match=request.headers.get("if-none-match"),
+        )
 
     @app.delete("/api/comfy/images/{image_id}", status_code=204, responses=write_errors)
     def comfy_image_delete(image_id: UUID, user: Annotated[object, Depends(require_user)]):

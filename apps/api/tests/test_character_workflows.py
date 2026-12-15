@@ -39,7 +39,12 @@ from novelai_api.generations import (
 )
 from novelai_api.gpt_images import preparation_prompt
 from novelai_api.reference_images import ReferenceFailure, ReferenceImageStore
-from novelai_api.style_experiments import RunCreate, RunStore, StyleExperimentService
+from novelai_api.style_experiments import (
+    MAX_ACTIVE_RUNS,
+    RunCreate,
+    RunStore,
+    StyleExperimentService,
+)
 
 
 @pytest.fixture
@@ -366,8 +371,9 @@ def test_pair_atomic_queue_bound_retry_after_edit_and_deleted_branch(state, mode
         draft=ready.draft.model_copy(update={"dataset_mode": mode}),
     ))
     operation = WorkflowOperation(operation_id=uuid4(), expected_version=ready.version)
-    # Nine unfinished runs leave one slot; the second insert must roll back the first.
-    for _ in range(9):
+    # MAX_ACTIVE_RUNS - 1 unfinished runs leave one slot; the second insert must roll back.
+    fill = MAX_ACTIVE_RUNS - 1
+    for _ in range(fill):
         RunStore(database).create(
             user,
             RunCreate(
@@ -379,7 +385,9 @@ def test_pair_atomic_queue_bound_retry_after_edit_and_deleted_branch(state, mode
     with pytest.raises(WorkflowFailure, match="experiment_run_queue_full"):
         store.launch(user, detail.id, operation, gpt_model="synthetic-gpt")
     with database.connect() as connection:
-        assert connection.execute("SELECT COUNT(*) FROM style_experiment_runs").fetchone()[0] == 9
+        assert (
+            connection.execute("SELECT COUNT(*) FROM style_experiment_runs").fetchone()[0] == fill
+        )
         assert (
             connection.execute("SELECT COUNT(*) FROM character_workflow_launches").fetchone()[0]
             == 0
@@ -558,7 +566,8 @@ def test_every_provider_mode_requires_two_slots_and_rolls_back_first_insert(stat
         expected_version=ready.version, name=ready.name,
         draft=ready.draft.model_copy(update={"dataset_mode": mode}),
     ))
-    for _ in range(9):
+    fill = MAX_ACTIVE_RUNS - 1
+    for _ in range(fill):
         RunStore(database).create(user, RunCreate(
             id=uuid4(), parameters={**INPUT, "seed": 7, "style_prompt": "artist:fixture"},
             ranges=[{"tag_index": 0, "min": "1", "max": "1", "step": "1"}],
@@ -567,7 +576,9 @@ def test_every_provider_mode_requires_two_slots_and_rolls_back_first_insert(stat
     with pytest.raises(WorkflowFailure, match="experiment_run_queue_full"):
         store.launch(user, detail.id, operation, gpt_model="synthetic-gpt")
     with database.connect() as connection:
-        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 9
+        assert (
+            connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == fill
+        )
         assert connection.execute(
             "SELECT count(*) FROM character_workflow_launches",
         ).fetchone()[0] == 0
@@ -578,7 +589,10 @@ def test_every_provider_mode_requires_two_slots_and_rolls_back_first_insert(stat
     assert launch.gpt_run_id and launch.novelai_run_id
     assert store.launch(user, detail.id, operation, gpt_model="changed") == launch
     with database.connect() as connection:
-        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 11
+        assert (
+            connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0]
+            == MAX_ACTIVE_RUNS + 1
+        )
 
 
 @pytest.mark.parametrize("mode", ["gpt", "novelai"])
@@ -1176,7 +1190,7 @@ def test_api_background_preparation_images_auth_origin_and_deletion_guards(tmp_p
         assert revision["status"] == "succeeded" and len(fake.calls) == 1
         image = client.get(revision["image_url"])
         assert image.status_code == 200 and image.content == png()
-        assert image.headers["cache-control"] == "no-store"
+        assert image.headers["cache-control"] == "private, max-age=86400"
         assert (
             client.delete(f"/api/generations/{revision['job_id']}", headers=ORIGIN).status_code
             == 409

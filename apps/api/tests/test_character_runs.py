@@ -392,7 +392,10 @@ def test_reference_api_upload_pick_list_bytes_delete_trait_advice_and_isolation(
         first = created.json()
         assert first["source"] == "upload" and (first["width"], first["height"]) == (512, 768)
         image = client.get(f"/api/reference-images/{first['id']}/image")
-        assert image.content == png() and image.headers["cache-control"] == "no-store"
+        assert (
+            image.content == png()
+            and image.headers["cache-control"] == "private, max-age=86400"
+        )
 
         job = client.post("/api/generations", json={**INPUT, "sample_count": 1}, headers=ORIGIN)
         job_id = job.json()["id"]

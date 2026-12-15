@@ -3,6 +3,7 @@
 import os
 import sqlite3
 import stat
+import threading
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from importlib.resources import files
@@ -10,6 +11,28 @@ from pathlib import Path
 from urllib.parse import quote
 
 SCHEMA_VERSION = 34
+_MAX_TRACKED_PATHS = 256
+_WRITE_GEN_LOCK = threading.Lock()
+_WRITE_GENERATION: dict[Path, int] = {}
+_GLOBAL_WRITE_SEQ = 0
+
+
+def _bump_write_generation(path: Path) -> None:
+    global _GLOBAL_WRITE_SEQ
+    with _WRITE_GEN_LOCK:
+        _GLOBAL_WRITE_SEQ += 1
+        _WRITE_GENERATION.pop(path, None)
+        _WRITE_GENERATION[path] = _GLOBAL_WRITE_SEQ
+        if len(_WRITE_GENERATION) > _MAX_TRACKED_PATHS:
+            _WRITE_GENERATION.pop(next(iter(_WRITE_GENERATION)))
+
+
+def _stat_token(path: Path) -> tuple[int, int, int] | None:
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (info.st_ino, info.st_mtime_ns, info.st_size)
 
 
 def _restrict_existing_file(path: Path, *, missing_ok: bool = False) -> None:
@@ -36,6 +59,14 @@ class Database:
     def __init__(self, path: Path):
         self.path = path.expanduser().resolve()
 
+    def cache_stamp(
+        self,
+    ) -> tuple[int, tuple[int, int, int] | None, tuple[int, int, int] | None]:
+        """Cheap freshness token combining in-process write count and DB/WAL stats."""
+        with _WRITE_GEN_LOCK:
+            generation = _WRITE_GENERATION.get(self.path, 0)
+        return (generation, _stat_token(self.path), _stat_token(Path(f"{self.path}-wal")))
+
     @contextmanager
     def connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
         uri = f"file:{quote(str(self.path), safe='/')}?mode=rw"
@@ -44,11 +75,15 @@ class Database:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("PRAGMA busy_timeout = 5000")
+            connection.execute("PRAGMA synchronous = NORMAL")
+            connection.execute("PRAGMA cache_size = -16000")
+            connection.execute("PRAGMA temp_store = MEMORY")
             if write:
                 connection.execute("BEGIN IMMEDIATE")
             yield connection
             if write:
                 connection.commit()
+                _bump_write_generation(self.path)
         except BaseException:
             if write:
                 connection.rollback()
@@ -126,6 +161,7 @@ class Database:
                     raise
                 version = next_version
             connection.execute("PRAGMA journal_mode = WAL")
+            _bump_write_generation(self.path)
         finally:
             connection.close()
 

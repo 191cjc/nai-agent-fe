@@ -42,7 +42,7 @@ from novelai_api.generations import (
     ResultCache,
 )
 from novelai_api.reference_images import ReferenceImageStore
-from novelai_api.style_experiments import RunStore, StyleExperimentService
+from novelai_api.style_experiments import MAX_ACTIVE_RUNS, RunStore, StyleExperimentService
 
 GEMINI_INPUT = {
     **INPUT, "model": "gemini-3.1-flash-image", "sampler": "gemini-image", "steps": 1,
@@ -694,9 +694,10 @@ def test_triple_mix_all_launch_is_atomic_and_requires_three_queue_slots(gstate):
     saved = store.save(user, detail.id, WorkflowSave(
         expected_version=saved_no_gemini.version, name=ready.name, draft=draft,
     ))
-    # Fill 8 of 10 unfinished slots -> only 2 slots free -> triple mix must roll back atomically.
+    # Leave only 2 slots free -> triple mix must roll back atomically.
+    fill = MAX_ACTIVE_RUNS - 2
     with db.connect(write=True) as connection:
-        for index in range(8):
+        for index in range(fill):
             connection.execute(
                 "INSERT INTO style_experiment_runs (user_id, id, definition_json, total, seed, "
                 "status, created_at, updated_at, lane) VALUES (?, ?, '{}', '1', 1, 'running', "
@@ -709,15 +710,17 @@ def test_triple_mix_all_launch_is_atomic_and_requires_three_queue_slots(gstate):
         ), gpt_model="server-gpt", gemini_model="server-gemini")
     assert busy.value.status == 409
     with db.connect() as connection:
-        assert connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == 8
+        assert (
+            connection.execute("SELECT count(*) FROM style_experiment_runs").fetchone()[0] == fill
+        )
         launches = connection.execute(
             "SELECT count(*) FROM character_workflow_launches"
         ).fetchone()[0]
         assert launches == 0
 
-    # Free 1 slot (7 busy -> 3 free) -> all three branches succeed atomically.
+    # Free 1 slot (3 free) -> all three branches succeed atomically.
     with db.connect(write=True) as connection:
-        connection.execute("DELETE FROM style_experiment_runs WHERE id = 'busy-7'")
+        connection.execute("DELETE FROM style_experiment_runs WHERE id = ?", (f"busy-{fill - 1}",))
     op_id = uuid4()
     launch = store.launch(user, detail.id, WorkflowOperation(
         operation_id=op_id, expected_version=saved.version,

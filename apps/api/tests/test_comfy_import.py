@@ -37,7 +37,8 @@ def test_import_creates_completed_run_that_can_be_pruned(database: Database,
     store = ComfyImageStore(database.path.parent / IMAGE_DIRECTORY)
     with TestClient(app, base_url="https://testserver") as client:
         login(client, database, "alice")
-        user_id = resolve_user(database, "alice")
+        user_id = resolve_user(database, None)
+        assert user_id == resolve_user(database, "alice")
         name, workflow, entries = load_manifest(manifest)
         result = import_images(database, store, user_id, name, workflow, entries)
         assert result["images"] == 3
@@ -56,6 +57,8 @@ def test_import_creates_completed_run_that_can_be_pruned(database: Database,
         assert [len(i["images"]) for i in remaining] == [1, 0, 1]
         bob = TestClient(app, base_url="https://testserver")
         login(bob, database, "bob")
+        with pytest.raises(ImportRefused):
+            resolve_user(database, None)
         assert bob.get(f"/api/comfy/runs/{result['run_id']}").status_code == 404
 
 

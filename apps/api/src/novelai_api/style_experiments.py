@@ -65,7 +65,7 @@ class RunCreate(BaseModel):
 Lane = Literal["novelai", "gpt", "gemini"]
 ACTIVE_STATUSES = "('running', 'stopping')"
 # Unfinished (running, stopping or queued) runs one owner may hold at once.
-MAX_ACTIVE_RUNS = 10
+MAX_ACTIVE_RUNS = 50
 _INFLIGHT_COUNT = (
     "(SELECT COUNT(*) FROM style_experiment_inflight AS i "
     "WHERE i.user_id = style_experiment_runs.user_id "

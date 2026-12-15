@@ -77,7 +77,13 @@ export function RecipeQuickRoll({
   const [presentGroups, setPresentGroups] = useState<Set<PartitionGroup> | null>(null)
   const cache = useRef(new Map<string, Recipe>())
   const initialized = useRef(false)
+  const userSelected = useRef(false)
   const controllerRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    initialized.current = false
+    userSelected.current = false
+  }, [target])
 
   useEffect(() => {
     if (!groupsTouched.current) setIncludeGroups(defaultIncludeGroups(defaultKeepIdentity))
@@ -86,21 +92,28 @@ export function RecipeQuickRoll({
   useEffect(() => {
     cache.current.clear()
     let active = true
-    void api.listRecipes().then(recipes => {
+    void Promise.all([
+      api.listRecipes(),
+      initialized.current ? Promise.resolve(null) : api.preferences().catch(() => null),
+    ]).then(([recipes, prefs]) => {
       if (!active) return
       setList(recipes)
-      const stored = readStoredRecipe(target)
       const validId = (id: string | null) => (
         id === BUILTIN_CHARACTER_ID
         || id === BUILTIN_BASIC_ID
         || Boolean(id && recipes.some(r => r.id === id))
       )
+      const remote = prefs ? (target === 'novelai' ? prefs.last_recipe_novelai : prefs.last_recipe_comfy) : null
+      if (remote && validId(remote)) writeStoredRecipe(target, remote)
+      const stored = (remote && validId(remote)) ? remote : readStoredRecipe(target)
       if (!initialized.current) {
         initialized.current = true
-        if (stored && validId(stored)) {
-          setSelectedId(stored)
-        } else if (recipes.length > 0 && target === 'novelai' && !defaultKeepIdentity) {
-          setSelectedId(recipes[0].id)
+        if (!userSelected.current) {
+          if (stored && validId(stored)) {
+            setSelectedId(stored)
+          } else if (recipes.length > 0 && target === 'novelai' && !defaultKeepIdentity) {
+            setSelectedId(recipes[0].id)
+          }
         }
       } else if (!validId(selectedId)) {
         setSelectedId(recipes[0]?.id ?? (target === 'comfy' ? BUILTIN_CHARACTER_ID : BUILTIN_BASIC_ID))
@@ -137,8 +150,12 @@ export function RecipeQuickRoll({
   }, [api, selectedId, refreshToken])
 
   function selectRecipe(id: string) {
+    userSelected.current = true
     setSelectedId(id)
     writeStoredRecipe(target, id)
+    void api.updatePreferences(
+      target === 'novelai' ? { last_recipe_novelai: id } : { last_recipe_comfy: id },
+    ).catch(() => undefined)
   }
 
   function toggleGroup(group: PartitionGroup) {

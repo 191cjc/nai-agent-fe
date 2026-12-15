@@ -129,7 +129,7 @@ absent/false preserves the legacy contracts below.
 | Stored v1 zero group after restart | Original numeric-zero semantics |
 | Existing same owner/id/definition | Return existing run; no duplicate work |
 | Same id with changed definition | 409 experiment_run_conflict |
-| Owner already holds 10 unfinished runs | 409 experiment_run_queue_full |
+| Owner already holds `MAX_ACTIVE_RUNS` (50) unfinished runs | 409 experiment_run_queue_full |
 | Earlier unfinished run in the same owner lane | 202; new run waits (queue_position > 0) |
 | Foreign/missing run | 404 |
 | Group provider/storage/outcome failure | Failed history + counter, continue next ordinal |

@@ -33,15 +33,14 @@ class ImportRefused(ValueError):
     pass
 
 
-def resolve_user(database: Database, user: str) -> str:
-    """Accept a user id or a unique user label."""
-    with database.connect() as connection:
-        rows = connection.execute(
-            "SELECT id FROM users WHERE id = ? OR label = ?", (user, user),
-        ).fetchall()
-    if len(rows) != 1:
-        raise ImportRefused("User not found or label is ambiguous")
-    return rows[0]["id"]
+def resolve_user(database: Database, user: str | None) -> str:
+    """Accept a user id/unique label, or default to the sole user when omitted."""
+    from ..auth import resolve_user_id
+
+    try:
+        return resolve_user_id(database, user)
+    except ValueError as exception:
+        raise ImportRefused(str(exception)) from None
 
 
 def load_manifest(path: Path) -> tuple[str, dict[str, Any] | None, list[ImportEntry]]:

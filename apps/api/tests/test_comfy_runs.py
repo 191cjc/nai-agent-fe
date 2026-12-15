@@ -231,7 +231,11 @@ def test_run_renders_edited_prompts_downloads_images_and_serves_them(
         first = client.get(images[0]["url"])
         assert first.status_code == 200 and first.headers["content-type"] == "image/png"
         assert first.content == comfy.files["nai_00000_.png"]
-        assert first.headers["cache-control"] == "no-store"
+        assert first.headers["cache-control"] == "private, max-age=86400"
+        assert first.headers["vary"] == "Cookie"
+        assert client.get(
+            images[0]["url"], headers={"If-None-Match": first.headers["etag"]},
+        ).status_code == 304
         thumb = client.get(images[0]["thumbnail_url"])
         assert thumb.status_code == 200 and thumb.content[8:12] == b"WEBP"
         page = client.get("/api/comfy/runs").json()

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { observer } from 'mobx-react-lite'
 import {
   Archive, BookUser, ChevronRight, Cpu, FolderKanban, Languages, Layers,
@@ -12,6 +13,12 @@ type StudioPanel = 'settings' | 'tags' | 'advice'
 export const MorePage = observer(({ store, onStudioPanel }: {
   store: AppStore; onStudioPanel: (panel: StudioPanel) => void
 }) => {
+  const [confirmLogout, setConfirmLogout] = useState(false)
+  useEffect(() => {
+    if (!confirmLogout) return
+    const timer = window.setTimeout(() => setConfirmLogout(false), 5000)
+    return () => window.clearTimeout(timer)
+  }, [confirmLogout])
   const goRoute = (target: Parameters<AppStore['navigate']>[0]) => {
     setMobileTab('create')
     store.navigate(target)
@@ -29,7 +36,7 @@ export const MorePage = observer(({ store, onStudioPanel }: {
     </button>
   )
   return <div className="mobile-page more-page">
-    <div className="mobile-page-head"><h2>更多</h2><span className="subtle">{store.auth.user?.label}</span></div>
+    <div className="mobile-page-head"><h2>更多</h2></div>
 
     <h3>出图工具</h3>
     {item('生成设置', Settings2, () => openDrawer('settings'), '模型、尺寸、采样、种子')}
@@ -49,8 +56,14 @@ export const MorePage = observer(({ store, onStudioPanel }: {
     {item('翻译词典', Languages, () => goRoute({ section: 'assets', assetsTab: 'glossary' }), '共享自定义中英词条与导入导出')}
     {item('训练归档', Archive, () => goRoute({ section: 'assets', assetsTab: 'training-archive' }), '历史训练记录与留存核验')}
 
-    <button type="button" className="more-item danger" disabled={store.auth.loggingOut} onClick={() => void store.auth.logout()}>
-      <LogOut size={18} aria-hidden="true" /><span>退出登录</span>
-    </button>
+    {confirmLogout
+      ? <div className="more-logout-confirm" role="group" aria-label="确认退出登录">
+          <button type="button" className="secondary danger" disabled={store.auth.loggingOut}
+            onClick={() => { setConfirmLogout(false); void store.auth.logout() }}>确认退出登录</button>
+          <button type="button" className="secondary" onClick={() => setConfirmLogout(false)}>取消</button>
+        </div>
+      : <button type="button" className="more-item danger" disabled={store.auth.loggingOut} onClick={() => setConfirmLogout(true)}>
+          <LogOut size={18} aria-hidden="true" /><span>退出登录</span>
+        </button>}
   </div>
 })

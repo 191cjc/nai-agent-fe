@@ -64,3 +64,9 @@ test('entry bundle does not statically import prompt-zh dictionary or 3D/VRM edi
   }
   assert.deepEqual(violations, [], `Heavy lazy modules reached from main.tsx:\n${violations.join('\n')}`)
 })
+
+test('index.html keeps the discreet workspace title and iOS web-app title', () => {
+  const html = readFileSync(resolve(SRC_ROOT, '..', 'index.html'), 'utf8')
+  assert.match(html, /<title>workspace<\/title>/)
+  assert.match(html, /<meta\s+name="apple-mobile-web-app-title"\s+content="workspace"\s*\/?>/)
+})
