@@ -306,7 +306,7 @@ def test_colab_anima_connect_defers_all_loras_on_cold_and_warm_start(lora_client
         assert result["server"]["probe"]["comfyui_ready"] is ready
         assert wait_job(client, result["job"]["id"])["status"] == "succeeded"
         assert [name for name, _ in host.calls if name not in ("probe", "http")] == [
-            "base", *["node"] * 3, *["model"] * 8, "start",
+            "base", *["node"] * 3, *["model"] * 10, "start",
         ]
         models = {args[2]: args[3] for name, args in host.calls if name == "model"}
         assert models["anima-base-v1.0.safetensors"].startswith("https://huggingface.co/")
