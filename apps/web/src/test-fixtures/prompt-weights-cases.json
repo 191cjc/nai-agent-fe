@@ -1,0 +1,15 @@
+{
+  "description": "Shared NovelAI weight-stripping parity vectors for Python strip_prompt_weights and TS plainPromptTags.",
+  "cases": [
+    { "source": "6::white hair::, red eyes", "expected": "white hair, red eyes" },
+    { "source": "1.5::long hair, ribbon::, smile", "expected": "long hair, ribbon, smile" },
+    { "source": "1girl, -1::hat::, smile", "expected": "1girl, smile" },
+    { "source": "1girl, 0::glasses::, smile", "expected": "1girl, smile" },
+    { "source": "{{blue eyes}}, [[freckles]]", "expected": "blue eyes, freckles" },
+    { "source": "{1.3::white hair::}, -2::text, watermark", "expected": "white hair" },
+    { "source": "1.2::unclosed tail", "expected": "unclosed tail" },
+    { "source": "watercolor (medium), 1990s (style)", "expected": "watercolor (medium), 1990s (style)" },
+    { "source": "3d, 2::blush::", "expected": "3d, blush" },
+    { "source": "", "expected": "" }
+  ]
+}

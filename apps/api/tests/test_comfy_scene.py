@@ -1121,3 +1121,22 @@ def test_inpaint_needs_a_ticked_figure_with_a_box_and_one_base_source() -> None:
                  {"generation_id": uid_a, "upload_id": uid_b}):
         with pytest.raises(ValidationError):
             ComfyScene.model_validate({"base": base})
+
+
+@pytest.mark.contract
+def test_scene_parity_fixture_matches_backend() -> None:
+    from novelai_api.comfy.scene import auto_region, line_width_px
+
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "web" / "src" / "test-fixtures" / "scene-parity.json"
+    )
+    cases = json.loads(fixture.read_text(encoding="utf-8"))["cases"]
+    assert len(cases) > 30
+    for item in cases:
+        joints = [tuple(pt) if pt is not None else None for pt in item["joints"]]
+        region = auto_region(joints)
+        actual_region = region.model_dump() if region is not None else None
+        assert actual_region == item["region"], item["name"]
+        canvas = ComfySceneCanvas(w=item["w"], h=item["h"], line_width=item["line_width"])
+        assert line_width_px(canvas) == item["stroke"], item["name"]

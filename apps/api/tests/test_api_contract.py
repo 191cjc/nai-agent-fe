@@ -1,6 +1,7 @@
 """Offline regression guard for the browser-visible API contract."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -106,3 +107,23 @@ def test_documented_errors_match_offline_validation_origin_and_ownership(tmp_pat
             "message": message,
             "retryable": False,
         }
+
+
+def test_frontend_api_paths_match_openapi_snapshot() -> None:
+    schema = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    spec_patterns = [
+        re.compile("^" + re.sub(r"\{[^}]+\}", "[^/]+", path) + "$")
+        for path in schema["paths"]
+    ]
+    web_src = Path(__file__).resolve().parents[2] / "web" / "src"
+    allowed_prefixes = {"/api/comfy/"}
+    unmatched: list[tuple[str, str]] = []
+    for filename in ("api.ts", "comfy-api.ts"):
+        text = (web_src / filename).read_text(encoding="utf-8")
+        for raw in sorted(set(re.findall(r"['\"`](/api/[^'\"`?]+)", text))):
+            if raw in allowed_prefixes:
+                continue
+            normalized = re.sub(r"\$\{[^}]+\}", "PARAM", raw)
+            if not any(pattern.match(normalized) for pattern in spec_patterns):
+                unmatched.append((filename, raw))
+    assert unmatched == [], f"Frontend references unknown API paths: {unmatched}"
