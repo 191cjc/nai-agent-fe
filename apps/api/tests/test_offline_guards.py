@@ -112,3 +112,60 @@ def test_env_examples_cover_all_config_vars() -> None:
         env_text = (repo_root / rel).read_text(encoding="utf-8")
         missing = sorted(key for key in keys if not re.search(rf"\b{key}\s*=", env_text))
         assert not missing, f"{rel} is missing config.py keys: {missing}"
+
+
+def test_multiple_create_app_instances_remain_isolated(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fastapi.testclient import TestClient
+    from support.core import FakeProvider
+
+    from novelai_api.app import create_app
+    from novelai_api.auth import create_token
+    from novelai_api.config import Settings
+
+    db_a = clone_migrated_db(tmp_path / "a" / "ws.sqlite3")
+    db_b = clone_migrated_db(tmp_path / "b" / "ws.sqlite3")
+    _, tok_a = create_token(db_a, "alice")
+    _, tok_b = create_token(db_b, "bob")
+
+    app_a = create_app(
+        Settings(db_a.path, "https://a.example", gpt_image_model="model-a"),
+        db_a,
+        gpt_image_provider=FakeProvider(),
+    )
+    app_b = create_app(
+        Settings(db_b.path, "https://b.example", gpt_image_model="model-b"),
+        db_b,
+        gpt_image_provider=FakeProvider(),
+    )
+
+    with (
+        TestClient(app_a, base_url="https://a.example") as ca,
+        TestClient(app_b, base_url="https://b.example") as cb,
+    ):
+        assert ca.post(
+            "/api/auth/session", json={"token": tok_b}, headers={"Origin": "https://a.example"},
+        ).status_code == 401
+        assert ca.post(
+            "/api/auth/session", json={"token": tok_a}, headers={"Origin": "https://a.example"},
+        ).status_code == 200
+        assert cb.post(
+            "/api/auth/session", json={"token": tok_b}, headers={"Origin": "https://b.example"},
+        ).status_code == 200
+
+        def check_a(_i: int) -> str:
+            r = ca.get("/api/capabilities")
+            assert r.status_code == 200
+            return r.json()["gpt_image_model"]
+
+        def check_b(_i: int) -> str:
+            r = cb.get("/api/capabilities")
+            assert r.status_code == 200
+            return r.json()["gpt_image_model"]
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs_a = [pool.submit(check_a, i) for i in range(6)]
+            futs_b = [pool.submit(check_b, i) for i in range(6)]
+            assert all(f.result() == "model-a" for f in futs_a)
+            assert all(f.result() == "model-b" for f in futs_b)

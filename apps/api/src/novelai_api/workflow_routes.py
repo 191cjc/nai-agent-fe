@@ -42,6 +42,9 @@ def register_workflow_routes(
     gpt_model,
     gemini_model=None,
 ):
+    def _model_value(value):
+        return value() if callable(value) else value
+
     read_errors = {code: {"model": error_model} for code in (401, 404, 422, 503)}
     write_errors = {code: {"model": error_model} for code in (401, 403, 404, 409, 422, 503)}
 
@@ -104,7 +107,8 @@ def register_workflow_routes(
         user: Annotated[object, Depends(require_user)],
     ):
         return store.prepare(
-            user.id, str(workflow_id), payload, model=gpt_model, gemini_model=gemini_model,
+            user.id, str(workflow_id), payload, model=_model_value(gpt_model),
+            gemini_model=_model_value(gemini_model),
         )
 
     @app.get(
@@ -208,7 +212,8 @@ def register_workflow_routes(
         user: Annotated[object, Depends(require_user)],
     ):
         return store.launch(
-            user.id, str(workflow_id), payload, gpt_model=gpt_model, gemini_model=gemini_model,
+            user.id, str(workflow_id), payload, gpt_model=_model_value(gpt_model),
+            gemini_model=_model_value(gemini_model),
         )
 
     @app.get(

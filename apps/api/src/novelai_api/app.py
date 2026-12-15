@@ -7,7 +7,9 @@ import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
-from typing import Annotated, Literal
+from contextvars import Context, ContextVar
+from dataclasses import dataclass, fields
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Response
@@ -204,39 +206,134 @@ class LoginLimiter:
             return True
 
 
-def create_app(
-    settings: Settings | None = None,
-    database: Database | None = None,
-    *,
-    image_provider: ImageProvider | None = None,
-    result_cache: ResultStore | None = None,
-    tag_search: TagSearch | None = None,
-    advice_runner: AdviceRunner | None = None,
-    balance_provider: BalanceProvider | None = None,
-    gpt_image_provider: ImageProvider | None = None,
-    gemini_image_provider: ImageProvider | None = None,
-    comfy_connector: RemoteConnector | None = None,
-    colab_host: ColabHost | None = None,
-) -> FastAPI:
-    settings = settings or Settings.from_env()
-    database = database or Database(settings.sqlite_path)
-    limiter = LoginLimiter()
-    if image_provider is None and settings.novelai_mcp_token is not None:
-        image_provider = NovelAiMcpProvider(settings.novelai_mcp_url, settings.novelai_mcp_token)
-    if gpt_image_provider is None and settings.gpt_image_api_key and settings.gpt_image_endpoint:
-        gpt_image_provider = GptImageProvider(
-            settings.gpt_image_endpoint, settings.gpt_image_api_key, settings.gpt_image_model,
-        )
-    if gemini_image_provider is None and settings.gemini_image_enabled:
-        gemini_image_provider = GeminiImageProvider(
-            settings.gemini_relay_url, settings.gemini_relay_token, settings.gemini_image_model,
-        )
-    manager = GenerationManager(
-        database, image_provider, cache=result_cache, gpt_provider=gpt_image_provider,
-        gpt_parallelism=settings.gpt_image_concurrency,
-        gemini_provider=gemini_image_provider,
-        gemini_parallelism=settings.gemini_image_concurrency,
-    )
+
+@dataclass(frozen=True)
+class _AppContainer:
+    settings: Settings
+    database: Database
+    limiter: LoginLimiter
+    manager: GenerationManager
+    experiments: StyleExperimentService
+    thumbnails: ThumbnailCache
+    snapshots: PromptSnapshotStore
+    recipes: RecipeStore
+    references: ReferenceImageStore
+    collections: CollectionStore
+    tag_search: TagSearch
+    advice_service: AdviceService
+    balance_service: BalanceService
+    workflows: WorkflowStore
+    workflow_service: WorkflowService
+    dataset_review: DatasetReviewStore
+    comfy_keys: KeyStore
+    comfy_servers: ServerService
+    comfy_profiles: ProfileStore
+    comfy_provisioning: ProvisionService
+    comfy_templates: TemplateStore
+    comfy_runs: RunService
+    comfy_loras: LoraLibrary
+    comfy_characters: CharacterPresetStore
+    comfy_poses: PosePresetStore
+    comfy_connect: ConnectService
+    comfy_drafts: SceneDraftStore
+    colab: ColabService
+    comfy_training: TrainingService
+    comfy_styles: StylePresetStore
+    comfy_autos: AutoBaseService
+    comfy_uploads: BaseUploadStore
+    comfy_training_sets: TrainingSetStore
+    comfy_pose_renders: PoseRenderStore
+    comfy_poses3d: Pose3DPresetStore
+
+
+_CURRENT_CONTAINER: ContextVar[_AppContainer] = ContextVar("novelai_current_container")
+_ROUTES_LOCK = threading.Lock()
+_COMPILED_ROUTES: tuple[Any, ...] | None = None
+
+
+class _ServiceSlot:
+    """Per-request proxy used only by the once-compiled shared API route table."""
+
+    __slots__ = ("_path",)
+
+    def __init__(self, *path: str) -> None:
+        object.__setattr__(self, "_path", path)
+
+    def _resolve(self) -> Any:
+        target: Any = _CURRENT_CONTAINER.get()
+        for part in object.__getattribute__(self, "_path"):
+            target = getattr(target, part)
+        return target
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        if _CURRENT_CONTAINER.get(None) is None:
+            return _ServiceSlot(*object.__getattribute__(self, "_path"), name)
+        return getattr(self._resolve(), name)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._resolve()(*args, **kwargs)
+
+    def __bool__(self) -> bool:
+        return bool(self._resolve())
+
+
+class _ContainerMiddleware:
+    """Bind this FastAPI instance's service container for the duration of each request."""
+
+    def __init__(self, app: Any, *, container: _AppContainer) -> None:
+        self.app = app
+        self.container = container
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        token = _CURRENT_CONTAINER.set(self.container)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _CURRENT_CONTAINER.reset(token)
+
+
+def _register_api_routes(app: FastAPI, container: Any) -> None:
+    settings = container.settings
+    database = container.database
+    limiter = container.limiter
+    manager = container.manager
+    experiments = container.experiments
+    thumbnails = container.thumbnails
+    snapshots = container.snapshots
+    recipes = container.recipes
+    references = container.references
+    collections = container.collections
+    tag_search = container.tag_search
+    advice_service = container.advice_service
+    balance_service = container.balance_service
+    workflows = container.workflows
+    workflow_service = container.workflow_service
+    dataset_review = container.dataset_review
+    comfy_keys = container.comfy_keys
+    comfy_servers = container.comfy_servers
+    comfy_profiles = container.comfy_profiles
+    comfy_provisioning = container.comfy_provisioning
+    comfy_templates = container.comfy_templates
+    comfy_runs = container.comfy_runs
+    comfy_loras = container.comfy_loras
+    comfy_characters = container.comfy_characters
+    comfy_poses = container.comfy_poses
+    comfy_connect = container.comfy_connect
+    comfy_drafts = container.comfy_drafts
+    colab = container.colab
+    comfy_training = container.comfy_training
+    comfy_styles = container.comfy_styles
+    comfy_autos = container.comfy_autos
+    comfy_uploads = container.comfy_uploads
+    comfy_training_sets = container.comfy_training_sets
+    comfy_pose_renders = container.comfy_pose_renders
+    comfy_poses3d = container.comfy_poses3d
+
     external_labels = {"gpt": "GPT", "gemini": "Gemini"}
 
     def external_unavailable(lane: str) -> JSONResponse | None:
@@ -247,184 +344,6 @@ def create_app(
                 f"{external_labels[lane]} image generation is not configured",
             )
         return None
-    experiments = StyleExperimentService(database, manager)
-    thumbnails = ThumbnailCache()
-    snapshots = PromptSnapshotStore(database)
-    recipes = RecipeStore(database)
-    references = ReferenceImageStore(database)
-    tag_search = tag_search or TagSearch(
-        settings.tag_search_url, settings.public_origin, settings.tag_search_key
-    )
-    if advice_runner is None and settings.codex_api_key:
-        advice_runner = CodexAdviceRunner(
-            settings.codex_api_key,
-            base_url=settings.codex_base_url,
-            model=settings.codex_model,
-        )
-    advice_service = AdviceService(advice_runner)
-    workflows = WorkflowStore(database, manager, experiments.store)
-    workflow_service = WorkflowService(workflows, advice_service)
-    if balance_provider is None and settings.novelai_mcp_token:
-        balance_provider = NovelAiMcpBalanceProvider(
-            settings.novelai_mcp_url, settings.novelai_mcp_token,
-        )
-    balance_service = BalanceService(balance_provider)
-    comfy_keys = KeyStore(key_root(database.path))
-    comfy_connector = comfy_connector or AsyncsshConnector(comfy_keys)
-    colab = ColabService(settings.comfy_colab_owner_id, colab_host or ColabHost(), database,
-                         connector=comfy_connector)
-    comfy_servers = ServerService(ServerStore(database, comfy_keys), comfy_connector, colab=colab)
-    comfy_profiles = ProfileStore(database)
-    comfy_loras = LoraLibrary(lora_root(database.path))
-    comfy_provisioning = ProvisionService(
-        database, comfy_servers.store, comfy_profiles, comfy_connector, loras=comfy_loras,
-        lora_drive=settings.comfy_lora_drive, colab=colab,
-    )
-    comfy_templates = TemplateStore(database)
-    comfy_characters = CharacterPresetStore(database)
-    comfy_poses = PosePresetStore(database)
-    comfy_drafts = SceneDraftStore(database)
-    def read_owner_image(user_id: str, job_id: str, index: int) -> bytes | None:
-        image = manager.cache.image(job_id, user_id, index)
-        return image.data if image is not None else None
-
-    comfy_uploads = BaseUploadStore(database, database.path.parent / UPLOAD_DIRECTORY)
-    comfy_pose_renders = PoseRenderStore(database.path.parent / POSE_RENDER_DIRECTORY)
-    comfy_poses3d = Pose3DPresetStore(database.path.parent / POSE3D_PRESET_DIRECTORY)
-    comfy_runs = RunService(
-        database, RunStore(database, comfy_servers.store, comfy_templates), comfy_servers.store,
-        comfy_connector, ComfyImageStore(database.path.parent / IMAGE_DIRECTORY),
-        characters=comfy_characters, base_reader=read_owner_image, uploads=comfy_uploads,
-        pose_renders=comfy_pose_renders,
-        sync_missing_loras=comfy_provisioning.sync_missing_loras, colab=colab,
-    )
-    comfy_connect = ConnectService(comfy_servers, comfy_keys, comfy_provisioning,
-                                   comfy_characters, comfy_loras, colab=colab)
-
-    comfy_autos = AutoBaseService(manager, comfy_runs, comfy_characters)
-    comfy_training_sets = TrainingSetStore(database, database.path.parent / SET_DIRECTORY)
-    comfy_training = TrainingService(
-        database, comfy_servers.store, comfy_connector, comfy_loras, comfy_characters,
-        comfy_provisioning, read_owner_image, training_sets=comfy_training_sets,
-        retention=LoraRetention(comfy_loras) if settings.comfy_lora_retention else None,
-    )
-
-    @asynccontextmanager
-    async def lifespan(_app: FastAPI):
-        if database.check_ready():
-            manager.start()
-            experiments.start()
-            workflow_service.start()
-            comfy_provisioning.start()
-            comfy_runs.start()
-            comfy_training.start()
-            comfy_training_sets.sweep()
-        try:
-            yield
-        finally:
-            await colab.close()
-            await comfy_training.stop()
-            await comfy_autos.stop()
-            await comfy_runs.stop()
-            await comfy_provisioning.stop()
-            await workflow_service.stop()
-            await asyncio.to_thread(experiments.stop)
-            await asyncio.to_thread(manager.stop)
-            await balance_service.close()
-            if isinstance(image_provider, NovelAiMcpProvider):
-                await asyncio.to_thread(image_provider.close)
-            if isinstance(advice_runner, CodexAdviceRunner):
-                await advice_runner.close()
-
-    app = FastAPI(title="NovelAI Workspace API", lifespan=lifespan)
-    app.state.database = database
-    app.state.generations = manager
-    app.state.experiments = experiments
-    app.state.thumbnails = thumbnails
-    app.state.balance = balance_service
-    app.state.workflows = workflows
-    app.state.workflow_service = workflow_service
-
-    @app.exception_handler(WorkflowFailure)
-    async def workflow_error(_request: Request, exception: WorkflowFailure) -> JSONResponse:
-        return error(exception.status, exception.code, exception.message,
-                     retryable=exception.retryable)
-
-    @app.exception_handler(ComfyFailure)
-    async def comfy_error(_request: Request, exception: ComfyFailure) -> JSONResponse:
-        if not exception.extra:
-            return error(exception.status, exception.code, exception.message,
-                         retryable=exception.retryable)
-        content = ApiError(code=exception.code, message=exception.message,
-                           retryable=exception.retryable).model_dump()
-        return JSONResponse(status_code=exception.status, content={**content, **exception.extra},
-                            headers={"Cache-Control": "no-store"})
-
-    @app.exception_handler(RequestValidationError)
-    async def validation_error(
-        request: Request, exception: RequestValidationError
-    ) -> JSONResponse:
-        if request.url.path.startswith("/api/dataset-recipes") and exception.errors():
-            # Recipe editors need the JSON path of the first problem. Recipes are the
-            # caller's own data, so echoing paths and messages discloses nothing new.
-            first = exception.errors()[0]
-            where = ".".join(str(part) for part in first.get("loc", ())[1:])
-            message = str(first.get("msg", "Invalid recipe")).removeprefix("Value error, ")
-            return error(422, "recipe_invalid", f"{where}: {message}"[:500] if where
-                         else message[:500])
-        path = request.url.path
-        if exception.errors() and (path == "/api/dataset-review-tag-filter" or (
-                path.startswith("/api/dataset-review-requests/")
-                and path.endswith("/tag-filter"))):
-            # Tag filter editors need the first problem and its 1-based pattern number;
-            # the patterns are the owner's own input.
-            first = exception.errors()[0]
-            location = first.get("loc", ())
-            if len(location) > 1 and location[0] == "body" and location[1] == "patterns":
-                message = str(first.get("msg", "Invalid pattern")).removeprefix("Value error, ")
-                content = ApiError(code="tag_filter_invalid", message=message[:500]).model_dump()
-                content["pattern_no"] = (int(location[2]) + 1 if len(location) > 2
-                                         and isinstance(location[2], int) else None)
-                return JSONResponse(status_code=422, content=content,
-                                    headers={"Cache-Control": "no-store"})
-        if path == "/api/dataset-review-requests" and exception.errors():
-            # Imported review requests are the owner's own scorer output: name the first
-            # problem and every invalid item number (1-based, as stored) so it can be fixed.
-            numbers = sorted({
-                int(location[2]) + 1 for problem in exception.errors()
-                if len(location := problem.get("loc", ())) > 2
-                and location[:2] == ("body", "items") and isinstance(location[2], int)
-            })
-            first = exception.errors()[0]
-            where = ".".join(str(part) for part in first.get("loc", ())[1:])
-            message = str(first.get("msg", "Invalid request")).removeprefix("Value error, ")
-            content = ApiError(
-                code="review_request_invalid",
-                message=(f"{where}: {message}" if where else message)[:500],
-            ).model_dump()
-            content["items"] = [{"item_no": number, "reason": "invalid"}
-                                for number in numbers[:100]]
-            content["invalid_count"] = len(numbers)
-            return JSONResponse(status_code=422, content=content,
-                                headers={"Cache-Control": "no-store"})
-        return error(422, "validation_error", "Invalid request")
-
-    @app.exception_handler(sqlite3.Error)
-    async def database_error(_request: Request, _exception: sqlite3.Error) -> JSONResponse:
-        return error(503, "not_ready", "Database unavailable", retryable=True)
-
-    @app.middleware("http")
-    async def enforce_origin(request: Request, call_next: Callable) -> Response:
-        if request.url.path.startswith("/api/") and request.method not in {
-            "GET", "HEAD", "OPTIONS"
-        }:
-            if request.headers.get("origin") != settings.public_origin:
-                return error(403, "forbidden_origin", "Invalid request origin")
-        response = await call_next(request)
-        if request.url.path.startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
-        return response
-
     def require_user(session: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> UserInfo:
         if session:
             try:
@@ -442,16 +361,6 @@ def create_app(
             status_code=401,
             detail=ApiError(code="unauthenticated", message="Authentication required").model_dump(),
         )
-
-    @app.exception_handler(HTTPException)
-    async def http_error(_request: Request, exception: HTTPException) -> JSONResponse:
-        if isinstance(exception.detail, dict) and "code" in exception.detail:
-            return JSONResponse(
-                status_code=exception.status_code,
-                content=exception.detail,
-                headers={"Cache-Control": "no-store"},
-            )
-        return error(exception.status_code, "request_error", "Request failed")
 
     @app.get("/api/health/live", response_model=HealthStatus)
     def live() -> HealthStatus:
@@ -1211,7 +1120,6 @@ def create_app(
                 detail=ApiError(code="not_found", message="Experiment not found").model_dump(),
             )
 
-    collections = CollectionStore(manager.store.database, manager.store)
 
     def collection_not_found() -> HTTPException:
         return HTTPException(
@@ -1893,25 +1801,311 @@ def create_app(
             )
 
     register_dataset_review_routes(
-        app, DatasetReviewStore(database), require_user=require_user, error_model=ApiError,
+        app, dataset_review, require_user=require_user, error_model=ApiError,
         error=error,
     )
     register_workflow_routes(
         app, workflows, workflow_service, require_user=require_user, error_model=ApiError,
-        thumbnails=thumbnails, gpt_model=settings.gpt_image_model,
-        gemini_model=settings.gemini_image_model,
+        thumbnails=thumbnails, gpt_model=lambda: settings.gpt_image_model,
+        gemini_model=lambda: settings.gemini_image_model,
     )
+    register_comfy_routes(
+        app, comfy_keys, comfy_servers, comfy_profiles, comfy_provisioning,
+        comfy_templates, comfy_runs, comfy_loras, require_user=require_user,
+        error_model=ApiError, thumbnails=thumbnails,
+        characters=comfy_characters, poses=comfy_poses, connect=comfy_connect,
+        drafts=comfy_drafts, training=comfy_training, colab=colab,
+        styles=comfy_styles, autos=comfy_autos,
+        uploads=comfy_uploads, training_sets=comfy_training_sets,
+        pose_renders=comfy_pose_renders, poses3d=comfy_poses3d,
+    )
+
+
+def _compiled_routes() -> tuple[Any, ...]:
+    global _COMPILED_ROUTES
+    if _COMPILED_ROUTES is not None:
+        return _COMPILED_ROUTES
+    with _ROUTES_LOCK:
+        if _COMPILED_ROUTES is None:
+            scratch = FastAPI(title="NovelAI Workspace API")
+            proxy_container = _AppContainer(
+                **{item.name: _ServiceSlot(item.name) for item in fields(_AppContainer)}
+            )
+            Context().run(_register_api_routes, scratch, proxy_container)
+            _COMPILED_ROUTES = tuple(
+                route for route in scratch.router.routes
+                if getattr(route, "path", "").startswith("/api/")
+            )
+    return _COMPILED_ROUTES
+
+
+def create_app(
+    settings: Settings | None = None,
+    database: Database | None = None,
+    *,
+    image_provider: ImageProvider | None = None,
+    result_cache: ResultStore | None = None,
+    tag_search: TagSearch | None = None,
+    advice_runner: AdviceRunner | None = None,
+    balance_provider: BalanceProvider | None = None,
+    gpt_image_provider: ImageProvider | None = None,
+    gemini_image_provider: ImageProvider | None = None,
+    comfy_connector: RemoteConnector | None = None,
+    colab_host: ColabHost | None = None,
+) -> FastAPI:
+    settings = settings or Settings.from_env()
+    database = database or Database(settings.sqlite_path)
+    limiter = LoginLimiter()
+    if image_provider is None and settings.novelai_mcp_token is not None:
+        image_provider = NovelAiMcpProvider(settings.novelai_mcp_url, settings.novelai_mcp_token)
+    if gpt_image_provider is None and settings.gpt_image_api_key and settings.gpt_image_endpoint:
+        gpt_image_provider = GptImageProvider(
+            settings.gpt_image_endpoint, settings.gpt_image_api_key, settings.gpt_image_model,
+        )
+    if gemini_image_provider is None and settings.gemini_image_enabled:
+        gemini_image_provider = GeminiImageProvider(
+            settings.gemini_relay_url, settings.gemini_relay_token, settings.gemini_image_model,
+        )
+    manager = GenerationManager(
+        database, image_provider, cache=result_cache, gpt_provider=gpt_image_provider,
+        gpt_parallelism=settings.gpt_image_concurrency,
+        gemini_provider=gemini_image_provider,
+        gemini_parallelism=settings.gemini_image_concurrency,
+    )
+    experiments = StyleExperimentService(database, manager)
+    thumbnails = ThumbnailCache()
+    snapshots = PromptSnapshotStore(database)
+    recipes = RecipeStore(database)
+    references = ReferenceImageStore(database)
+    tag_search = tag_search or TagSearch(
+        settings.tag_search_url, settings.public_origin, settings.tag_search_key
+    )
+    if advice_runner is None and settings.codex_api_key:
+        advice_runner = CodexAdviceRunner(
+            settings.codex_api_key,
+            base_url=settings.codex_base_url,
+            model=settings.codex_model,
+        )
+    advice_service = AdviceService(advice_runner)
+    workflows = WorkflowStore(database, manager, experiments.store)
+    workflow_service = WorkflowService(workflows, advice_service)
+    if balance_provider is None and settings.novelai_mcp_token:
+        balance_provider = NovelAiMcpBalanceProvider(
+            settings.novelai_mcp_url, settings.novelai_mcp_token,
+        )
+    balance_service = BalanceService(balance_provider)
+    comfy_keys = KeyStore(key_root(database.path))
+    comfy_connector = comfy_connector or AsyncsshConnector(comfy_keys)
+    colab = ColabService(settings.comfy_colab_owner_id, colab_host or ColabHost(), database,
+                         connector=comfy_connector)
+    comfy_servers = ServerService(ServerStore(database, comfy_keys), comfy_connector, colab=colab)
+    comfy_profiles = ProfileStore(database)
+    comfy_loras = LoraLibrary(lora_root(database.path))
+    comfy_provisioning = ProvisionService(
+        database, comfy_servers.store, comfy_profiles, comfy_connector, loras=comfy_loras,
+        lora_drive=settings.comfy_lora_drive, colab=colab,
+    )
+    comfy_templates = TemplateStore(database)
+    comfy_characters = CharacterPresetStore(database)
+    comfy_poses = PosePresetStore(database)
+    comfy_drafts = SceneDraftStore(database)
+    def read_owner_image(user_id: str, job_id: str, index: int) -> bytes | None:
+        image = manager.cache.image(job_id, user_id, index)
+        return image.data if image is not None else None
+
+    comfy_uploads = BaseUploadStore(database, database.path.parent / UPLOAD_DIRECTORY)
+    comfy_pose_renders = PoseRenderStore(database.path.parent / POSE_RENDER_DIRECTORY)
+    comfy_poses3d = Pose3DPresetStore(database.path.parent / POSE3D_PRESET_DIRECTORY)
+    comfy_runs = RunService(
+        database, RunStore(database, comfy_servers.store, comfy_templates), comfy_servers.store,
+        comfy_connector, ComfyImageStore(database.path.parent / IMAGE_DIRECTORY),
+        characters=comfy_characters, base_reader=read_owner_image, uploads=comfy_uploads,
+        pose_renders=comfy_pose_renders,
+        sync_missing_loras=comfy_provisioning.sync_missing_loras, colab=colab,
+    )
+    comfy_connect = ConnectService(comfy_servers, comfy_keys, comfy_provisioning,
+                                   comfy_characters, comfy_loras, colab=colab)
+
+    comfy_autos = AutoBaseService(manager, comfy_runs, comfy_characters)
+    comfy_training_sets = TrainingSetStore(database, database.path.parent / SET_DIRECTORY)
+    comfy_training = TrainingService(
+        database, comfy_servers.store, comfy_connector, comfy_loras, comfy_characters,
+        comfy_provisioning, read_owner_image, training_sets=comfy_training_sets,
+        retention=LoraRetention(comfy_loras) if settings.comfy_lora_retention else None,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if database.check_ready():
+            manager.start()
+            experiments.start()
+            workflow_service.start()
+            comfy_provisioning.start()
+            comfy_runs.start()
+            comfy_training.start()
+            comfy_training_sets.sweep()
+        try:
+            yield
+        finally:
+            await colab.close()
+            await comfy_training.stop()
+            await comfy_autos.stop()
+            await comfy_runs.stop()
+            await comfy_provisioning.stop()
+            await workflow_service.stop()
+            await asyncio.to_thread(experiments.stop)
+            await asyncio.to_thread(manager.stop)
+            await balance_service.close()
+            if isinstance(image_provider, NovelAiMcpProvider):
+                await asyncio.to_thread(image_provider.close)
+            if isinstance(advice_runner, CodexAdviceRunner):
+                await advice_runner.close()
+
+    app = FastAPI(title="NovelAI Workspace API", lifespan=lifespan)
+    app.state.database = database
+    app.state.generations = manager
+    app.state.experiments = experiments
+    app.state.thumbnails = thumbnails
+    app.state.balance = balance_service
+    app.state.workflows = workflows
+    app.state.workflow_service = workflow_service
+
+    @app.exception_handler(WorkflowFailure)
+    async def workflow_error(_request: Request, exception: WorkflowFailure) -> JSONResponse:
+        return error(exception.status, exception.code, exception.message,
+                     retryable=exception.retryable)
+
+    @app.exception_handler(ComfyFailure)
+    async def comfy_error(_request: Request, exception: ComfyFailure) -> JSONResponse:
+        if not exception.extra:
+            return error(exception.status, exception.code, exception.message,
+                         retryable=exception.retryable)
+        content = ApiError(code=exception.code, message=exception.message,
+                           retryable=exception.retryable).model_dump()
+        return JSONResponse(status_code=exception.status, content={**content, **exception.extra},
+                            headers={"Cache-Control": "no-store"})
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(
+        request: Request, exception: RequestValidationError
+    ) -> JSONResponse:
+        if request.url.path.startswith("/api/dataset-recipes") and exception.errors():
+            # Recipe editors need the JSON path of the first problem. Recipes are the
+            # caller's own data, so echoing paths and messages discloses nothing new.
+            first = exception.errors()[0]
+            where = ".".join(str(part) for part in first.get("loc", ())[1:])
+            message = str(first.get("msg", "Invalid recipe")).removeprefix("Value error, ")
+            return error(422, "recipe_invalid", f"{where}: {message}"[:500] if where
+                         else message[:500])
+        path = request.url.path
+        if exception.errors() and (path == "/api/dataset-review-tag-filter" or (
+                path.startswith("/api/dataset-review-requests/")
+                and path.endswith("/tag-filter"))):
+            # Tag filter editors need the first problem and its 1-based pattern number;
+            # the patterns are the owner's own input.
+            first = exception.errors()[0]
+            location = first.get("loc", ())
+            if len(location) > 1 and location[0] == "body" and location[1] == "patterns":
+                message = str(first.get("msg", "Invalid pattern")).removeprefix("Value error, ")
+                content = ApiError(code="tag_filter_invalid", message=message[:500]).model_dump()
+                content["pattern_no"] = (int(location[2]) + 1 if len(location) > 2
+                                         and isinstance(location[2], int) else None)
+                return JSONResponse(status_code=422, content=content,
+                                    headers={"Cache-Control": "no-store"})
+        if path == "/api/dataset-review-requests" and exception.errors():
+            # Imported review requests are the owner's own scorer output: name the first
+            # problem and every invalid item number (1-based, as stored) so it can be fixed.
+            numbers = sorted({
+                int(location[2]) + 1 for problem in exception.errors()
+                if len(location := problem.get("loc", ())) > 2
+                and location[:2] == ("body", "items") and isinstance(location[2], int)
+            })
+            first = exception.errors()[0]
+            where = ".".join(str(part) for part in first.get("loc", ())[1:])
+            message = str(first.get("msg", "Invalid request")).removeprefix("Value error, ")
+            content = ApiError(
+                code="review_request_invalid",
+                message=(f"{where}: {message}" if where else message)[:500],
+            ).model_dump()
+            content["items"] = [{"item_no": number, "reason": "invalid"}
+                                for number in numbers[:100]]
+            content["invalid_count"] = len(numbers)
+            return JSONResponse(status_code=422, content=content,
+                                headers={"Cache-Control": "no-store"})
+        return error(422, "validation_error", "Invalid request")
+
+    @app.exception_handler(sqlite3.Error)
+    async def database_error(_request: Request, _exception: sqlite3.Error) -> JSONResponse:
+        return error(503, "not_ready", "Database unavailable", retryable=True)
+
+    @app.middleware("http")
+    async def enforce_origin(request: Request, call_next: Callable) -> Response:
+        if request.url.path.startswith("/api/") and request.method not in {
+            "GET", "HEAD", "OPTIONS"
+        }:
+            if request.headers.get("origin") != settings.public_origin:
+                return error(403, "forbidden_origin", "Invalid request origin")
+        response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(HTTPException)
+    async def http_error(_request: Request, exception: HTTPException) -> JSONResponse:
+        if isinstance(exception.detail, dict) and "code" in exception.detail:
+            return JSONResponse(
+                status_code=exception.status_code,
+                content=exception.detail,
+                headers={"Cache-Control": "no-store"},
+            )
+        return error(exception.status_code, "request_error", "Request failed")
+
+    collections = CollectionStore(manager.store.database, manager.store)
+    dataset_review = DatasetReviewStore(database)
+    comfy_styles = StylePresetStore(database)
+    container = _AppContainer(
+        settings=settings,
+        database=database,
+        limiter=limiter,
+        manager=manager,
+        experiments=experiments,
+        thumbnails=thumbnails,
+        snapshots=snapshots,
+        recipes=recipes,
+        references=references,
+        collections=collections,
+        tag_search=tag_search,
+        advice_service=advice_service,
+        balance_service=balance_service,
+        workflows=workflows,
+        workflow_service=workflow_service,
+        dataset_review=dataset_review,
+        comfy_keys=comfy_keys,
+        comfy_servers=comfy_servers,
+        comfy_profiles=comfy_profiles,
+        comfy_provisioning=comfy_provisioning,
+        comfy_templates=comfy_templates,
+        comfy_runs=comfy_runs,
+        comfy_loras=comfy_loras,
+        comfy_characters=comfy_characters,
+        comfy_poses=comfy_poses,
+        comfy_connect=comfy_connect,
+        comfy_drafts=comfy_drafts,
+        colab=colab,
+        comfy_training=comfy_training,
+        comfy_styles=comfy_styles,
+        comfy_autos=comfy_autos,
+        comfy_uploads=comfy_uploads,
+        comfy_training_sets=comfy_training_sets,
+        comfy_pose_renders=comfy_pose_renders,
+        comfy_poses3d=comfy_poses3d,
+    )
+    app.state.container = container
     app.state.comfy_provisioning = comfy_provisioning
     app.state.comfy_runs = comfy_runs
     app.state.comfy_training = comfy_training
-    register_comfy_routes(app, comfy_keys, comfy_servers, comfy_profiles, comfy_provisioning,
-                          comfy_templates, comfy_runs, comfy_loras, require_user=require_user,
-                          error_model=ApiError, thumbnails=thumbnails,
-                          characters=comfy_characters, poses=comfy_poses, connect=comfy_connect,
-                          drafts=comfy_drafts, training=comfy_training, colab=colab,
-                          styles=StylePresetStore(database), autos=comfy_autos,
-                          uploads=comfy_uploads, training_sets=comfy_training_sets,
-                          pose_renders=comfy_pose_renders, poses3d=comfy_poses3d)
+    app.add_middleware(_ContainerMiddleware, container=container)
+    app.router.routes.extend(_compiled_routes())
     return app
 
 
