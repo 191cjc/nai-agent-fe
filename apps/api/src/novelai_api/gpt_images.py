@@ -59,6 +59,9 @@ def gpt_prompt(parameters: GenerationRequest) -> str:
         "Use the attached reference image(s) only to identify the same character.",
         "Preserve the character identity, facial features, hair, eyes, outfit, accessories "
         "and weapon design and colours.",
+        "Preserve asymmetric outfit details (such as single-leg stockings, shoulder drapes, "
+        "slits, arm bands and ornaments) on their exact anatomical left/right side without "
+        "swapping or auto-symmetrizing.",
         "Create a new image following the requested scene and pose. Pose, limb placement, "
         "expression, gaze, camera angle and framing must follow the scene and pose "
         "instructions, independently of the references.",
@@ -72,6 +75,12 @@ def gpt_prompt(parameters: GenerationRequest) -> str:
         lines.append(f"Scene and pose: {item}")
     if style:
         lines.append(f"Art style: {style}")
+    lines.append(
+        "Background: follow the requested scene if specified; otherwise use a clean plain, "
+        "soft neutral or varied simple everyday background rather than repeatedly inventing "
+        "ornate thematic architecture, temples, palaces, waterfalls, floating petals or "
+        "dramatic light beams to match the outfit."
+    )
     lines.append(
         "Keep facial features, linework and outfit edges crisp and clear, with natural "
         "lighting that fits the requested scene and art style."
@@ -260,11 +269,19 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
         "arm, bare midriff, bare back or bare leg exposed exactly as in the reference(s); do NOT "
         "invent extra sleeves, high collars, inner shirts or stockings to cover bare skin.",
         "SEPARATE CLOTHING FROM SCENERY & PROPS: Strictly exclude thrones, chairs, sofas, "
-        "curtains, chessboards, floors, weapons, glowing magic fire, petals or light effects from "
-        "the source illustration — NEVER absorb furniture, cushions or background colours into "
-        "cape linings, skirts or garment panels. Keep worn accessories; if a handheld prop would "
-        f"change the {pose_label} or hide the body, omit it or place it beside the character "
-        "instead of reproducing the reference action.",
+        "curtains, chessboards, floors, weapons, glowing magic fire, drifting petals, "
+        "sparkles, floating butterflies/creatures or light effects from the source "
+        "illustration — NEVER absorb furniture, cushions or background colours into "
+        "cape linings, skirts or garment panels, and NEVER attach floating creatures, "
+        "petals or light particles onto hair, horns, antlers, headwear or clothing unless "
+        "explicitly requested in the design notes. Keep worn accessories; if a handheld "
+        f"prop would change the {pose_label} or hide the body, omit it or place it beside "
+        "the character instead of reproducing the reference action.",
+        "HAIR & DRAPE UNDER NATURAL GRAVITY: Unless the confirmed design notes or "
+        "revision instruction explicitly ask for floating or windblown hair/fabric, draw "
+        "long hair, ribbons and loose garment hems hanging naturally downward under "
+        "gravity rather than freezing dramatic splash-art windblown/radiating hair spread "
+        "or anti-gravity fabric flares from the source illustration.",
         "Respect occlusion: far-side accessories may be partly or completely hidden by the "
         "head, hair, body or clothing. Do not turn the body or move a hidden decoration to "
         "the near side. A band may wrap around a limb, but its front-facing ornament must "
@@ -303,6 +320,10 @@ def preparation_prompt(parameters: GenerationRequest) -> str:
         "cape/sleeve separation and anatomical left/right asymmetry matches the authoritative "
         "reference(s) with zero simplification, zero auto-symmetrization and zero background "
         "furniture/VFX bleed into clothing.",
+        "- Natural gravity & clean silhouette: Long hair, ribbons and loose hems hang "
+        "naturally downward under gravity (unless explicitly requested otherwise), with no "
+        "floating creatures, butterflies, petals or background particles attached to the "
+        "character.",
     ]
     if has_base:
         checks.append(

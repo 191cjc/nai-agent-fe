@@ -12,9 +12,9 @@ import { defaultCharacterEntries } from './dataset-defaults'
 import { DEFAULT_NOVELAI_NEGATIVE_PROMPT } from './generation-defaults'
 import { defaultCharacterStyles, characterStylePresets } from './style-presets'
 import { characterCategories, type CharacterMode } from './character-prompts'
-import { datasetItems, GPT_SIZES, NAI_SHAPE_SIZES, MAX_STYLE_POOL, MAX_TRAITS_LENGTH, type DatasetEntry } from './dataset-run'
+import { CUSTOM_CATEGORY, datasetItems, GPT_SIZES, NAI_SHAPE_SIZES, MAX_STYLE_POOL, MAX_TRAITS_LENGTH, RECIPE_CATEGORY, type DatasetEntry } from './dataset-run'
 import { EXTERNAL_IMAGE, GEMINI_SIZES, MAX_EXTERNAL_CONCURRENCY, isExternalImageMode, laneConcurrencyMax, sizeForShape, supportedSize, workflowErrorText, type ExternalImageMode } from './image-providers'
-import { appendTag, presetPrompts, MAX_AVOID_TRAITS_LENGTH, MAX_KEY_TRAITS_LENGTH } from './character-key-traits'
+import { appendTag, identityTags, presetPrompts, MAX_AVOID_TRAITS_LENGTH, MAX_KEY_TRAITS_LENGTH } from './character-key-traits'
 import type { ComfyLora } from './comfy-api'
 import { VIEW_LABELS, workflowActive, type SimilarWorkflow, type WorkflowAdvice, type WorkflowDraft, type WorkflowProviderConfig, type WorkflowView } from './character-workflow-types'
 import type { CharacterWorkflowStore } from './character-workflow-store'
@@ -32,6 +32,20 @@ const CONTENT_LABELS: Record<DatasetSlot, string> = { gpt: '内容库一（原 G
 const TRIPLE_GPT_CATEGORIES = new Set(['char-gpt-face', 'char-gpt-standing', 'char-gpt-upper'])
 const TRIPLE_GEMINI_CATEGORIES = new Set(['char-gpt-sitting', 'char-gpt-daily', 'char-gpt-ground'])
 const TRIPLE_NOVELAI_CATEGORIES = new Set(['char-precise-balance', 'char-precise-combat'])
+const COMPLEX_GPT_CATEGORIES = new Set(['char-gpt-face', 'char-gpt-standing', 'char-gpt-upper', 'char-gpt-sitting', 'char-gpt-daily'])
+const COMPLEX_TRIPLE_GEMINI_CATEGORIES = new Set(['char-gpt-sitting', 'char-gpt-daily'])
+const COMPLEX_NOVELAI_CATEGORIES = new Set(['char-precise-identity', 'char-precise-balance'])
+const MAX_DESIGN_NOTES_LENGTH = 4000
+const MIN_RECOMMENDED_TRAIT_TAGS = 3
+
+function mergeDesignNotes(current: string | undefined, frontCorrection: string): string {
+  const incoming = frontCorrection.trim()
+  const base = (current ?? '').trim()
+  if (!incoming) return current ?? ''
+  if (!base) return incoming.slice(0, MAX_DESIGN_NOTES_LENGTH)
+  if (base.includes(incoming)) return base
+  return `${base}\n${incoming}`.slice(0, MAX_DESIGN_NOTES_LENGTH)
+}
 
 function activeContentSlots(draft: WorkflowDraft): readonly DatasetSlot[] {
   return draft.dataset_mode === 'all' ? ['gpt', 'gemini', 'novelai'] : ['gpt', 'novelai']
@@ -181,8 +195,17 @@ function updateProviderConfig(store: CharacterWorkflowStore, branch: DatasetSlot
   })
 }
 
-function reselectSlot(config: WorkflowProviderConfig, branch: DatasetSlot, categories: ReadonlySet<string>): WorkflowProviderConfig {
-  const editor_entries = restoredEntries(config).map(entry => ({ ...entry, selected: categories.has(entry.category) }))
+function reselectSlot(
+  config: WorkflowProviderConfig,
+  branch: DatasetSlot,
+  categories: ReadonlySet<string>,
+  preserveUserEntries = false,
+): WorkflowProviderConfig {
+  const editor_entries = restoredEntries(config).map(entry => (
+    preserveUserEntries && (entry.category === CUSTOM_CATEGORY || entry.category === RECIPE_CATEGORY)
+      ? entry
+      : { ...entry, selected: categories.has(entry.category) }
+  ))
   let items = config.items
   try {
     items = datasetItems(editor_entries, config.styles, '', true, slotSizes(branch), branch === 'novelai' ? config.parameters.negative_prompt : '')
@@ -302,9 +325,24 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
   const selected = draft.selected_views[view]
   const [notice, setNotice] = useState('')
   const correctionInputRef = useRef<HTMLTextAreaElement>(null)
-  const revisions = [...store.revisions, ...(store.detail?.selected_revisions ?? []), ...(store.detail?.active_revisions ?? [])]
+  const isDependentFour = !historical && draft.view_mode === 'four' && view !== 'front' && view !== 'side'
+  const rawRevisions = [...store.revisions, ...(store.detail?.selected_revisions ?? []), ...(store.detail?.active_revisions ?? [])]
     .filter((item, index, all) => item.view === view && all.findIndex(other => other.id === item.id) === index)
-    .sort((a, b) => b.created_at - a.created_at || b.id.localeCompare(a.id))
+  const revisionRank = (item: typeof rawRevisions[number]) => {
+    if (!isDependentFour) return 0
+    if (workflowActive(item.status)) return 0
+    if (item.status === 'succeeded' && !store.viewIssue(view, item)) return 1
+    if (item.status === 'failed') return 2
+    return 3
+  }
+  const latestRevision = [...rawRevisions].sort((a, b) => b.created_at - a.created_at || b.id.localeCompare(a.id))[0]
+  const revisions = [...rawRevisions].sort((a, b) => revisionRank(a) - revisionRank(b) || b.created_at - a.created_at || b.id.localeCompare(a.id))
+  const compatibleCount = isDependentFour
+    ? revisions.filter(item => item.status === 'succeeded' && !store.viewIssue(view, item)).length
+    : 0
+  const staleCount = isDependentFour
+    ? revisions.filter(item => item.status === 'succeeded' && Boolean(store.viewIssue(view, item))).length
+    : 0
   const active = revisions.some(item => workflowActive(item.status))
   const preparationIssue = historical ? '' : store.preparationIssue([view])
   const selectedIssue = selected ? store.viewIssue(view) : ''
@@ -312,6 +350,13 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
   const oppositeView: WorkflowView | null = !historical && draft.view_mode === 'four'
     ? (view === 'left' ? 'right' : view === 'right' ? 'left' : null)
     : null
+  const frontText = view === 'front' ? (draft.corrections.front ?? '').trim() : ''
+  const canSyncFrontToNotes = !historical && draft.view_mode === 'four' && view === 'front' && Boolean(frontText) && !(draft.design_notes ?? '').includes(frontText)
+  function syncFrontToNotes() {
+    if (!frontText) return
+    store.update(current => ({ ...current, design_notes: mergeDesignNotes(current.design_notes, frontText) }))
+    setNotice('已将正面调整说明同步到上方「统一设计说明」。')
+  }
   function reviseFrom(revisionId: string) {
     if (!draft.corrections[view]?.trim()) {
       setNotice('请先在上方「调整说明」写明要局部修改的服饰或细节（其余已正确部分会保留），再点「基于此版本回改」。')
@@ -351,7 +396,13 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
     } catch { setNotice('存入参考图库失败（可能已存在或尺寸超出参考库上限）。') }
   }
   return <section className="workflow-view-card" aria-label={`${VIEW_LABELS[view]}版本`}>
-    <header><h3>{VIEW_LABELS[view]}</h3><span>{selected ? '已确认一个版本' : '尚未确认'}</span></header>
+    <header><h3>{VIEW_LABELS[view]}</h3>
+      {selected && selectedIssue
+        ? <span className="workflow-status-stale">已选版本已过期</span>
+        : selected
+          ? <span className={isDependentFour ? 'workflow-status-match' : undefined}>{isDependentFour ? '已确认（匹配当前正面）' : '已确认一个版本'}</span>
+          : <span>尚未确认</span>}
+    </header>
     {selected && <>
       <ReferenceThumb key={selected} api={app.api} id={selected} origin="workflow" label={`已确认${VIEW_LABELS[view]}`} />
       {!historical && <div className="workflow-rev-actions">
@@ -360,7 +411,7 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
         <button type="button" className="text-action" onClick={() => void downloadPng(selected)}><Download size={13} aria-hidden="true" /> 下载</button>
       </div>}
     </>}
-    {selectedIssue && <p className="alert">{selectedIssue}</p>}
+    {selectedIssue && <p className="alert">{selectedIssue}{compatibleCount > 0 ? ` 下方已有 ${compatibleCount} 个匹配当前正面的版本，可直接切换确认。` : ''}</p>}
     {notice && <p className="experiment-note" role="status">{notice}</p>}
     {historical ? <p className="prompt-hint">升级前的侧面版本仍保存在这里，不参与当前四视图。</p> : <>
     <label className="field"><span>调整说明（只影响此视图）</span><textarea ref={correctionInputRef} value={draft.corrections[view] ?? ''} rows={3} maxLength={2000}
@@ -371,21 +422,32 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
         onClick={() => void store.prepare([view])}><Sparkles size={14} aria-hidden="true" /> {revisions.length ? '重新生成（付费）' : '生成（付费）'}</button>
       <button className="text-action" type="button" disabled={!canPrepare || !selected || !draft.corrections[view]?.trim()}
         onClick={() => { if (selected) void store.prepare([view], selected) }}>基于确认版本回改（付费）</button>
+      {canSyncFrontToNotes && <button className="text-action" type="button" disabled={store.actionLocked}
+        onClick={syncFrontToNotes}>同步到统一设计说明</button>}
     </div>
     {preparationIssue && <p className="prompt-hint">{preparationIssue}</p>}
     <ImportReferencePicker app={app} view={view} />
     </>}
     {active && <p className="subtle" role="status">此视图正在排队或执行，可继续编辑其他步骤。</p>}
-    {selected && revisions[0]?.status === 'failed' && revisions[0].error_code && (
-      <p className="alert" role="alert">最近一次生成失败（{time(revisions[0].created_at)}）：{workflowErrorText(revisions[0].error_code, 'preparation')}</p>
+    {selected && latestRevision?.status === 'failed' && latestRevision.error_code && (
+      <p className="alert" role="alert">最近一次生成失败（{time(latestRevision.created_at)}）：{workflowErrorText(latestRevision.error_code, 'preparation')}</p>
     )}
-    <details className="workflow-versions" open={!selected}><summary>版本记录（{revisions.length}）</summary>
+    <details className="workflow-versions" open={!selected || Boolean(selectedIssue)}><summary>{isDependentFour && revisions.length > 0
+      ? `版本记录（匹配当前正面 ${compatibleCount} · 历史／过期 ${staleCount}）`
+      : `版本记录（${revisions.length}）`}</summary>
       {!revisions.length && <p className="subtle">生成或导入的结果会保存在这里，请手动确认一个版本。</p>}
-      {revisions.map(item => <article key={item.id} className={selected === item.id ? 'workflow-revision selected' : 'workflow-revision'}>
+      {revisions.map(item => {
+        const itemIssue = item.status === 'succeeded' ? store.viewIssue(view, item) : ''
+        const isStale = isDependentFour && item.status === 'succeeded' && Boolean(itemIssue)
+        const isMatch = isDependentFour && item.status === 'succeeded' && !itemIssue
+        const cardClass = ['workflow-revision', selected === item.id ? 'selected' : '', isStale ? 'stale' : ''].filter(Boolean).join(' ')
+        return <article key={item.id} className={cardClass}>
         {item.status === 'succeeded' && <ReferenceThumb api={app.api} id={item.id} origin="workflow" label={`${VIEW_LABELS[view]}候选 ${time(item.created_at)}`} />}
-        <div><span className="subtle">{time(item.created_at)} · {STATUS[item.status]}{item.parent_revision_id ? ' · 派生' : ''}</span>
+        <div><div className="workflow-rev-meta"><span className="subtle">{time(item.created_at)} · {STATUS[item.status]}{item.parent_revision_id ? ' · 派生' : ''}</span>
+          {isMatch && <span className="workflow-rev-badge match">匹配当前正面</span>}
+          {isStale && <span className="workflow-rev-badge stale">绑定旧正面／说明（已过期）</span>}</div>
           {item.instruction && <p>{item.instruction}</p>}
-          {item.status === 'succeeded' && store.viewIssue(view, item) && <p className="prompt-hint">{store.viewIssue(view, item)}</p>}
+          {itemIssue && <p className="prompt-hint">{itemIssue}</p>}
           {item.error_code && <p className="alert" role="alert">{workflowErrorText(item.error_code, 'preparation')}</p>}
           {item.status === 'succeeded' && <div className="workflow-rev-actions">
             {!historical && <button type="button" className="text-action" disabled={store.acting || selected === item.id || Boolean(store.viewIssue(view, item))}
@@ -404,7 +466,8 @@ const ViewCard = observer(({ app, view, historical = false }: { app: AppStore; v
             {item.job_id && <button type="button" className="text-action" onClick={() => void saveToLibrary(item.job_id!)}>
               <BookmarkPlus size={13} aria-hidden="true" /> 存入参考库</button>}
           </div>}</div>
-      </article>)}
+        </article>
+      })}
     </details>
   </section>
 })
@@ -450,9 +513,18 @@ const PreparationStep = observer(({ app }: { app: AppStore }) => {
         <option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>}
     </div>
     {four ? <>
-      <label className="field"><span>统一设计说明（以角色自身左右为准，正面与其余方向共用）</span><textarea rows={4} maxLength={4000} value={draft.design_notes ?? ''}
+      <label className="field"><span>统一设计说明（以角色自身左右为准，正面与其余方向共用）</span><textarea rows={4} maxLength={MAX_DESIGN_NOTES_LENGTH} value={draft.design_notes ?? ''}
         placeholder="建议在生成正面之前先写清（正面可选、其余三方向必填）：例如剔除背景座椅与武器；双臂裸露，白色披风挂在肩后不是长袖；右腿裸腿配金环，左腿白色过膝袜；抹胸露肩剪裁；背面裙摆为完整长尾不重复正面开衩。"
         onChange={event => store.update(current => ({ ...current, design_notes: event.target.value }))} /></label>
+      {(() => {
+        const frontCorrection = (draft.corrections.front ?? '').trim()
+        const notesText = (draft.design_notes ?? '').trim()
+        return frontCorrection.length >= 12 && !notesText.includes(frontCorrection)
+          ? <div className="workflow-sync-hint"><p className="prompt-hint">提示：你在下方「正面」调整说明中填写了详细描述，但尚未同步到这里；批量生成左侧、背面、右侧时只会读取「统一设计说明」。</p>
+            <button type="button" className="secondary" disabled={store.actionLocked}
+              onClick={() => store.update(current => ({ ...current, design_notes: mergeDesignNotes(current.design_notes, frontCorrection) }))}>将正面调整说明同步到这里</button></div>
+          : null
+      })()}
       <p className="prompt-hint">此说明会完整保存，并同步用于正面、后续各方向及局部回改。若在生成左/背/右后修改说明或更换正面，旧视图仍保留，但需重新生成或回改至一致才能进入角色特征和训练集。</p>
       <button className="primary" type="button" disabled={disabled} onClick={() => void store.prepare(['front'])}><Sparkles size={15} aria-hidden="true" /> 生成正面（1 次付费请求）</button>
       <p className="prompt-hint">在正面版本记录中确认满意的版本（若局部服饰有偏差，可直接在候选卡片点「基于此版本回改」微调），再生成另外三个方向；后续方向以确认正面为服饰主锚点。</p>
@@ -501,11 +573,15 @@ const AdviceResult = observer(({ app, item }: { app: AppStore; item: WorkflowAdv
 const TraitsStep = observer(({ app }: { app: AppStore }) => {
   const store = app.characterWorkflows
   const draft = store.draft!
+  const traitCount = identityTags(draft.traits).length
   return <>
     <SelectedViews app={app} />
     <label className="field"><span>英文角色特征（每条共用，导出 caption 时用触发词代替）</span><textarea rows={4} maxLength={MAX_TRAITS_LENGTH} value={draft.traits} spellCheck={false}
       placeholder="保留角色身份、发型、眼睛、服装等特征，动作与画风放在各自内容库和画风池"
       onChange={event => store.update(current => ({ ...current, traits: event.target.value, translations: [] }))} /></label>
+    {draft.traits.trim() && traitCount < MIN_RECOMMENDED_TRAIT_TAGS && (
+      <p className="workflow-warn-hint">提示：当前角色特征仅有 {traitCount} 个标签，生图阶段缺少文字锚定（复杂服饰在大动态下更易变形或漏件），且不利于生成完整 ComfyUI 角色预设。建议补全发色、瞳色、服饰与标志配饰，或点击下方「根据确认视图获取建议」。</p>
+    )}
     <KeyTraits app={app} />
     {draft.translations.length > 0 && <div className="trait-translations"><strong>已保存的中文对照</strong><dl>{draft.translations.map((entry, index) => <div key={index}><dt>{entry.tag}</dt><dd>{entry.translation}</dd></div>)}</dl></div>}
     <p className={store.traitsReviewed ? 'experiment-note' : 'prompt-hint'}>{store.traitsReviewed ? `当前${store.viewLabel}和角色特征已确认。` : '视图、设计说明或特征更改后，需要明确检查并确认；手动文字会保留。'}</p>
@@ -758,6 +834,27 @@ const DatasetStep = observer(({ app }: { app: AppStore }) => {
       }
     })
   }
+  function applyComplexOutfitSelection() {
+    store.update(current => {
+      const gpt = current.gpt ?? providerDefaults('gpt', store.capabilities?.gpt_image_model)
+      const novelai = current.novelai ?? providerDefaults('precise')
+      if (current.dataset_mode === 'all') {
+        const gemini = current.gemini ?? providerDefaults('gemini', store.capabilities?.gemini_image_model)
+        return {
+          ...current,
+          gpt: reselectSlot(gpt, 'gpt', TRIPLE_GPT_CATEGORIES, true),
+          gemini: reselectSlot(gemini, 'gemini', COMPLEX_TRIPLE_GEMINI_CATEGORIES, true),
+          novelai: reselectSlot(novelai, 'novelai', COMPLEX_NOVELAI_CATEGORIES, true),
+        }
+      }
+      return {
+        ...current,
+        gpt: reselectSlot(gpt, 'gpt', COMPLEX_GPT_CATEGORIES, true),
+        novelai: reselectSlot(novelai, 'novelai', COMPLEX_NOVELAI_CATEGORIES, true),
+      }
+    })
+  }
+  const traitCount = identityTags(draft.traits).length
   function review(id: string) { void app.savedResults.openExperiment(id) }
   const modeHint = mode === 'both'
     ? '内容库一由 GPT 生成，内容库二由 NovelAI 生成，各自使用对应服务的设置。'
@@ -775,6 +872,9 @@ const DatasetStep = observer(({ app }: { app: AppStore }) => {
   return <>
     <SelectedViews app={app} />
     <p className="workflow-traits"><strong>共用角色特征：</strong>{draft.traits || '尚未填写'}</p>
+    {draft.traits.trim() && traitCount < MIN_RECOMMENDED_TRAIT_TAGS && (
+      <p className="workflow-warn-hint">提示：当前角色特征仅有 {traitCount} 个标签，建议返回第二步补全核心服饰与外貌特征以稳定复杂服装一致性。</p>
+    )}
     {draft.key_traits?.trim() && <p className="workflow-traits"><strong>关键特征：</strong>{draft.key_traits}</p>}
     {draft.avoid_traits?.trim() && <p className="workflow-traits"><strong>排除项：</strong>{draft.avoid_traits}</p>}
     {!store.traitsReviewed && <p className="alert">请在第二步检查并确认当前{store.viewLabel}的角色特征。</p>}
@@ -788,10 +888,13 @@ const DatasetStep = observer(({ app }: { app: AppStore }) => {
       <option value="novelai">全用 NovelAI</option>
     </select></label>
     <p className="prompt-hint">{mode === 'all' ? '三引擎混用会同时创建三套训练集（需占用 3 个队列名额）。' : '始终保留下面两套训练内容。'}{modeHint}</p>
-    {mode === 'all' && <div className="experiment-config-actions">
-      <button type="button" className="secondary" onClick={applyTripleRecommendation}>按三混推荐分工调整勾选</button>
-      <span className="prompt-hint">GPT：肖像／站姿／半身（38 条） · Gemini：坐姿／日常／地面背面（38 条） · NovelAI：平衡／战斗大动态（32 条），仅调整勾选不改动提示词。</span>
-    </div>}
+    <div className="experiment-config-actions">
+      {mode === 'all' && <button type="button" className="secondary" onClick={applyTripleRecommendation}>按三混推荐分工调整勾选</button>}
+      <button type="button" className="secondary" onClick={applyComplexOutfitSelection}>复杂服饰推荐勾选（跳过瑜伽／前屈／地面）</button>
+      <span className="prompt-hint">{mode === 'all'
+        ? '三混默认：GPT 38 条 + Gemini 38 条 + NovelAI 32 条；复杂服饰推荐会额外跳过地面趴爬、瑜伽、前屈与激烈战斗（保留 38 + 26 + 30 条及自定义条目），不改动提示词。'
+        : '适合长裙拖尾、不对称服饰与大型刚体配饰：保留肖像／站姿／半身／坐姿／日常（64 条）与基础身份／平衡（30 条），跳过地面趴爬、瑜伽、前屈与激烈战斗，保留自定义条目。'}</span>
+    </div>
     <div className="workflow-providers">{providers.map(provider => <ExecutionSettings key={provider} app={app} slot={configSlot(draft, provider)} provider={provider} />)}</div>
     <div className="workflow-providers">{slots.map(slot => <ContentEditor key={slot} app={app} branch={slot} />)}</div>
     {!invalid && totalImages !== null && <p className="prompt-hint">{branchCountText}训练集合计 {totalImages} 张。</p>}

@@ -79,12 +79,19 @@ def test_prompt_template_separates_traits_item_and_style() -> None:
         "Use the attached reference image(s) only to identify the same character.",
         "Preserve the character identity, facial features, hair, eyes, outfit, accessories "
         "and weapon design and colours.",
+        "Preserve asymmetric outfit details (such as single-leg stockings, shoulder drapes, "
+        "slits, arm bands and ornaments) on their exact anatomical left/right side without "
+        "swapping or auto-symmetrizing.",
         "Create a new image following the requested scene and pose. Pose, limb placement, "
         "expression, gaze, camera angle and framing must follow the scene and pose "
         "instructions, independently of the references.",
         "Character: 1girl, katana",
         "Scene and pose: sitting",
         "Art style: watercolor",
+        "Background: follow the requested scene if specified; otherwise use a clean plain, "
+        "soft neutral or varied simple everyday background rather than repeatedly inventing "
+        "ornate thematic architecture, temples, palaces, waterfalls, floating petals or "
+        "dramatic light beams to match the outfit.",
         "Keep facial features, linework and outfit edges crisp and clear, with natural "
         "lighting that fits the requested scene and art style.",
         "Draw one character in one view only. No turnaround sheet, panels, text, watermark "

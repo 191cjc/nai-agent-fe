@@ -315,11 +315,19 @@ def gemini_preparation_parts(
         "that exact asymmetry on the true anatomical sides). Keep capes, cloaks and detached or "
         "wide sleeves separate from the arms — NEVER merge a rear cape into fitted arm sleeves "
         "and NEVER invent sleeves, collars or stockings to cover bare skin. Strictly exclude "
-        "thrones, chairs, curtains, chessboards, weapons, fire or magic VFX so background colors "
-        "never bleed into cape linings or skirts. Keep asymmetric features on their true "
-        "anatomical side with natural occlusion; preserve consistent front/back garment hems, "
-        "openings and layers. Keep worn accessories and keep hands empty unless the user "
-        "instruction explicitly specifies otherwise.",
+        "thrones, chairs, curtains, chessboards, weapons, fire, drifting petals, sparkles, "
+        "floating butterflies/creatures or magic VFX so background colors never bleed into "
+        "cape linings or skirts and floating creatures or particles never attach to hair, "
+        "horns, antlers, headwear or clothing unless explicitly requested in the design "
+        "notes. Keep asymmetric features on their true anatomical side with natural "
+        "occlusion; preserve consistent front/back garment hems, openings and layers. Keep "
+        "worn accessories and keep hands empty unless the user instruction explicitly "
+        "specifies otherwise.",
+        "HAIR & DRAPE UNDER NATURAL GRAVITY: Unless the confirmed design notes or "
+        "revision instruction explicitly ask for floating or windblown hair/fabric, draw "
+        "long hair, ribbons and loose garment hems hanging naturally downward under "
+        "gravity rather than freezing dramatic splash-art windblown/radiating hair spread "
+        "or anti-gravity fabric flares from the source illustration.",
         "STYLE, LIGHTING & BACKGROUND: Clean anime production character-sheet style with "
         "crisp uniform thin lineart and pure flat local base colors (albedo-style flat fill, "
         "completely unshaded). Zero shadows, zero shading, zero directional highlights, zero "
@@ -334,6 +342,10 @@ def gemini_preparation_parts(
         "cape/sleeve separation and anatomical left/right asymmetry matches the authoritative "
         "reference(s) with zero simplification, zero auto-symmetrization and zero background "
         "furniture/VFX bleed into clothing.",
+        "- Natural gravity & clean silhouette: Long hair, ribbons and loose hems hang "
+        "naturally downward under gravity (unless explicitly requested otherwise), with no "
+        "floating creatures, butterflies, petals or background particles attached to the "
+        "character.",
     ]
     if has_base:
         checks.append(

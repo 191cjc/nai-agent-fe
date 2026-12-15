@@ -444,3 +444,25 @@ for explicit user-directed retry with a new identity.
 - Browser UI places unified `design_notes` above the `front` preparation action
   (matching the backend, which already forwards `design_notes` to `front`) and
   adds a direct “基于此版本回改” action on every succeeded revision card.
+
+### Complex-outfit dataset & workflow guardrails (2026-12-14)
+
+- Dataset `gpt_images.gpt_prompt` (shared by GPT and Gemini dataset lanes)
+  explicitly preserves anatomical left/right outfit asymmetry without
+  swapping or auto-symmetrizing, and instructs unspecified-scene items to
+  use clean plain, soft neutral or varied simple everyday backgrounds rather
+  than repeatedly inventing ornate thematic temples, palaces, waterfalls,
+  floating petals or light beams matched to the outfit.
+- Both `gpt_images.preparation_prompt` and `gemini_images.gemini_preparation_parts`
+  add natural-gravity resting hair/drape guidance (unless design notes or
+  revision instructions explicitly ask for floating/windblown hair) and
+  exclude floating creatures, butterflies, drifting petals and sparkles from
+  attaching to hair, horns, antlers, headwear or clothing.
+- Browser workflow UI adds: one-click sync from `corrections.front` into
+  unified `design_notes` (plus a reminder when front notes are detailed but
+  unsynced); non-blocking warnings when `traits` has fewer than 3 tags;
+  explicit match/stale badges, automatic revision-list expansion and
+  compatible-first sorting on four-view dependent cards; and a one-click
+  “复杂服饰推荐勾选” action in Stage 3 that deselects extreme pose
+  categories (`ground`/`yoga`/`fold`/`combat`) while preserving custom and
+  recipe entries.

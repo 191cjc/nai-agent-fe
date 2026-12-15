@@ -563,6 +563,9 @@ def test_preparation_prompts_front_load_priority_and_enforce_outfit_fidelity():
         "PRESERVE ASYMMETRY (DO NOT AUTO-SYMMETRIZE)",
         "SLEEVES, CAPES & BARE SKIN",
         "SEPARATE CLOTHING FROM SCENERY & PROPS",
+        "HAIR & DRAPE UNDER NATURAL GRAVITY",
+        "floating butterflies/creatures",
+        "Natural gravity & clean silhouette",
         "Flat colouring removes directional light and cast shadows ONLY",
         "FINAL MANDATORY CHECK",
     ):
@@ -600,5 +603,8 @@ def test_preparation_prompts_front_load_priority_and_enforce_outfit_fidelity():
         assert "OUTFIT FIDELITY (CRITICAL — ZERO REDESIGN)" in prompt_text
         assert "NEVER symmetrize asymmetric clothing" in prompt_text
         assert "NEVER merge a rear cape" in prompt_text
+        assert "HAIR & DRAPE UNDER NATURAL GRAVITY" in prompt_text
+        assert "floating butterflies/creatures" in prompt_text
+        assert "Natural gravity & clean silhouette" in prompt_text
         assert "FINAL MANDATORY CHECK" in prompt_text
         assert "Create one brand-new" not in prompt_text
