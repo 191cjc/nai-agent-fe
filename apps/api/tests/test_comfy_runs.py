@@ -9,14 +9,12 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from support.db import clone_migrated_db
+from support.comfy import host_key
+from support.core import login
 from test_comfy_provision import ProvisionConnector
-from test_comfy_servers import host_key, private_key  # noqa: F401
 from test_comfy_templates import TXT2IMG
-from test_generations import login
 
 from novelai_api.app import create_app
 from novelai_api.comfy import scripts
@@ -170,11 +168,6 @@ class ComfyConnector(ProvisionConnector):
         yield ComfySession(self.comfy)
 
 
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
-
-
 def make_client(database: Database, connector) -> TestClient:
     app = create_app(Settings(database.path, "https://testserver"), database,
                      comfy_connector=connector)
@@ -185,7 +178,7 @@ def make_client(database: Database, connector) -> TestClient:
     return TestClient(app, base_url="https://testserver")
 
 
-def setup(client, database, connector, private_key, *, name="gpu"):  # noqa: F811
+def setup(client, database, connector, private_key, *, name="gpu"):
     key = KeyStore(key_root(database.path)).import_key(private_key)
     connector.host_keys[(f"{name}.example.com", 22)] = host_key()
     server = client.post("/api/comfy/servers", headers=ORIGIN, json={
@@ -214,7 +207,7 @@ def submit(client, server_id, template_id, **body):
 
 
 def test_run_renders_edited_prompts_downloads_images_and_serves_them(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     comfy = FakeComfy()
     connector = ComfyConnector(comfy)
@@ -255,7 +248,7 @@ def test_run_renders_edited_prompts_downloads_images_and_serves_them(
         assert client.get(images[1]["url"]).status_code == 404
 
 
-def test_missing_library_lora_synced_before_submission(database, private_key, monkeypatch):  # noqa: F811
+def test_missing_library_lora_synced_before_submission(database, private_key, monkeypatch):
     from novelai_api.comfy.loras import LoraLibrary, lora_root
 
     comfy = FakeComfy()
@@ -292,7 +285,7 @@ def test_missing_library_lora_synced_before_submission(database, private_key, mo
 
 
 def test_missing_models_rejections_errors_and_failure_continuation(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     comfy = FakeComfy()
     connector = ComfyConnector(comfy)
@@ -337,7 +330,7 @@ def test_missing_models_rejections_errors_and_failure_continuation(
 
 
 def test_stop_interrupts_queue_order_idempotency_and_isolation(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     comfy = FakeComfy()
     comfy.hold = True
@@ -391,7 +384,7 @@ def test_stop_interrupts_queue_order_idempotency_and_isolation(
 
 
 def test_restart_recovery_and_lost_connection_never_resubmit(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     comfy = FakeComfy()
     comfy.hold = True
@@ -442,7 +435,7 @@ def test_restart_recovery_and_lost_connection_never_resubmit(
 
 
 def test_engine_ignoring_client_prompt_id_is_adopted(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     comfy = FakeComfy()
     comfy.ignore_prompt_id = True
@@ -455,7 +448,7 @@ def test_engine_ignoring_client_prompt_id_is_adopted(
 
 
 def test_storage_refusal_fails_item_without_retry(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     comfy = FakeComfy()
     connector = ComfyConnector(comfy)
@@ -483,7 +476,7 @@ def test_shutdown_cancels_workers(database: Database) -> None:
 
 
 def test_backup_includes_comfy_metadata_but_no_image_bytes(
-    database: Database, private_key: Path, tmp_path: Path,  # noqa: F811
+    database: Database, private_key: Path, tmp_path: Path,
 ) -> None:
     import sqlite3
 

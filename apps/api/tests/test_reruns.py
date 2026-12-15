@@ -4,8 +4,8 @@ import sqlite3
 import time
 
 from fastapi.testclient import TestClient
-from test_character_runs import ReferenceProvider, database  # noqa: F401
-from test_generations import INPUT, login
+from support.core import INPUT, login
+from support.runs import ReferenceProvider
 
 from novelai_api.app import create_app
 from novelai_api.config import Settings
@@ -24,7 +24,7 @@ def wait(client: TestClient, url: str, done) -> dict:
 
 
 def finished_run(client: TestClient, **changes) -> dict:
-    from test_dataset_runs import dataset
+    from support.runs import dataset
 
     run = client.post("/api/dataset-runs", json=dataset(**changes).model_dump(mode="json"),
                       headers=ORIGIN).json()
@@ -33,7 +33,7 @@ def finished_run(client: TestClient, **changes) -> dict:
 
 
 def test_rerun_keeps_prompt_draws_new_seed_and_joins_its_ordinal(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     provider = ReferenceProvider()
     app = create_app(
@@ -84,7 +84,7 @@ def test_rerun_keeps_prompt_draws_new_seed_and_joins_its_ordinal(
         assert client.post(url, json={}, headers=ORIGIN).status_code == 404
 
 
-def test_rerun_refuses_ordinary_and_forged_groups(database: Database) -> None:  # noqa: F811
+def test_rerun_refuses_ordinary_and_forged_groups(database: Database) -> None:
     app = create_app(
         Settings(database.path, "https://testserver"), database,
         image_provider=ReferenceProvider(), result_cache=ResultCache(),
@@ -112,7 +112,7 @@ def test_rerun_refuses_ordinary_and_forged_groups(database: Database) -> None:  
 
 
 def test_rerun_can_edit_prompt_and_style_and_the_caption_follows(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     provider = ReferenceProvider()
     app = create_app(
@@ -145,8 +145,9 @@ def test_rerun_can_edit_prompt_and_style_and_the_caption_follows(
 
 
 
-def test_rerun_prompt_edit_keeps_character_traits(database: Database) -> None:  # noqa: F811
-    from test_character_runs import character_run, png
+def test_rerun_prompt_edit_keeps_character_traits(database: Database) -> None:
+    from support.core import png
+    from support.runs import character_run
 
     provider = ReferenceProvider()
     app = create_app(
@@ -175,7 +176,7 @@ def test_rerun_prompt_edit_keeps_character_traits(database: Database) -> None:  
 
 
 def test_rerun_edits_each_person_of_a_multi_person_group(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     from test_dataset_runs import MULTI_ITEM
 

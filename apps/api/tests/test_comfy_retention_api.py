@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from test_generations import login
+from support.core import login
 
 from novelai_api.app import create_app
 from novelai_api.config import Settings

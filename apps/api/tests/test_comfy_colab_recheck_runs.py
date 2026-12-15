@@ -13,8 +13,6 @@ from test_comfy_templates import TXT2IMG
 from novelai_api.comfy import colab
 from novelai_api.comfy.colab_host import HostError
 
-database = reuse.database
-private_key = reuse.private_key
 bridge = reuse.bridge
 
 

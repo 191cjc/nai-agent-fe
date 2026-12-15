@@ -12,8 +12,8 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from test_character_runs import ReferenceProvider, owner, png
-from test_generations import INPUT, ORIGIN, login
+from support.core import INPUT, ORIGIN, login, owner, png
+from support.runs import ReferenceProvider
 
 from novelai_api import db as db_module
 from novelai_api.advice import AdviceService

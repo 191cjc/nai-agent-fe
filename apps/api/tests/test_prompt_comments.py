@@ -1,17 +1,15 @@
 """Opt-in hidden source never reaches paid arguments; frozen old syntax stays exact."""
 
 import json
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from support.db import clone_migrated_db
-from test_generations import INPUT, ORIGIN, FakeProvider, client_for, login, wait_finished
+from support.core import INPUT, ORIGIN, FakeProvider, client_for, login, owner, wait_finished
+from support.runs import ScriptedProvider, pump
 from test_mcp_images import CHARACTER_SCHEMA, POSITION_SCHEMA, SCHEMA, mock_mcp, provider_for
 from test_prompt_sections import sections_request
 from test_style_plan import axis
-from test_style_runs import ScriptedProvider, owner, pump
 
 from novelai_api.db import Database
 from novelai_api.generations import GenerationManager, GenerationRequest, JobStore, ResultCache
@@ -25,11 +23,6 @@ from novelai_api.style_experiments import (
     group_parameters,
 )
 from novelai_api.style_plan import ExperimentRange, create_style_plan, parse_prompt_tags
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "private" / "comments.sqlite3")
 
 
 def modern(**changes) -> GenerationRequest:

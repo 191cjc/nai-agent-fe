@@ -11,8 +11,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
-from test_generations import INPUT, ORIGIN, PNG, FakeProvider, login, wait_finished
+from support.core import INPUT, ORIGIN, PNG, FakeProvider, login, wait_finished
 
 from novelai_api.app import create_app
 from novelai_api.auth import create_token
@@ -36,11 +35,6 @@ from novelai_api.image_results import (
 from novelai_api.security import SESSION_COOKIE
 
 IMAGES = [GeneratedImage(PNG, "image/png")] * 2
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "retained.sqlite3")
 
 
 def disk_client(database: Database, provider=None, cache=None) -> TestClient:

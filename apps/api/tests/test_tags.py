@@ -4,12 +4,10 @@ import json
 import threading
 import zlib
 from gzip import compress as gzip_compress
-from pathlib import Path
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
 
 import novelai_api.tags as tags
 from novelai_api.app import create_app
@@ -17,11 +15,6 @@ from novelai_api.auth import create_token
 from novelai_api.config import Settings
 from novelai_api.db import Database
 from novelai_api.tags import SearchFailure, SearchRequest, TagSearch
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "test.sqlite3")
 
 
 def app_client(database: Database, transport: httpx.MockTransport) -> TestClient:

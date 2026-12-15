@@ -1,16 +1,23 @@
 """In-process fake provider exercises generation without paid service calls."""
 
-import base64
 import json
 import sqlite3
 import threading
-import time
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
+from support.core import (
+    INPUT,
+    NATIVE_INPUT,
+    ORIGIN,
+    PNG,
+    FakeProvider,
+    client_for,
+    login,
+    wait_finished,
+)
 
 from novelai_api.app import create_app
 from novelai_api.auth import create_token, revoke_token
@@ -25,91 +32,6 @@ from novelai_api.generations import (
     ResultCache,
 )
 from novelai_api.security import SESSION_COOKIE
-
-PNG = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j"
-    "RZkAAAAASUVORK5CYII="
-)
-ORIGIN = {"Origin": "https://testserver"}
-INPUT = {
-    "positive_prompt": "blue hair",
-    "negative_prompt": "blurry",
-    "model": "fixture-model",
-    "width": 512,
-    "height": 512,
-    "steps": 28,
-    "cfg_scale": 5.0,
-    "sampler": "fixture-sampler",
-    "sample_count": 2,
-    "quality": True,
-}
-NATIVE_INPUT = {
-    **INPUT,
-    "model": "nai-diffusion-5-full",
-    "style_prompt": " watercolor ",
-    "positive_prompt": " garden, 2girls ",
-    "character_prompts": [
-        {"prompt": " blue hair ", "x": 0.1, "y": 0.9},
-        {"prompt": "red hair, glasses", "x": 0.73, "y": 0.27},
-    ],
-    "seed": 77,
-}
-
-
-class FakeProvider:
-    def __init__(self, images=None, *, failure: str | None = None, gate=None):
-        self.images = images if images is not None else [
-            GeneratedImage(PNG, "image/png"), GeneratedImage(PNG, "image/png")
-        ]
-        self.failure = failure
-        self.gate = gate
-        self.started = threading.Event()
-        self.calls: list[GenerationRequest] = []
-
-    def generate(self, parameters: GenerationRequest):
-        self.calls.append(parameters)
-        self.started.set()
-        if self.gate is not None:
-            assert self.gate.wait(timeout=3)
-        if self.failure:
-            raise RuntimeError(self.failure)
-        return self.images
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "data" / "test.sqlite3")
-
-
-def client_for(database: Database, provider=None, cache=None):
-    return TestClient(
-        create_app(
-            Settings(database.path, "https://testserver"),
-            database,
-            image_provider=provider,
-            # Explicit memory injection retains the original cache regressions.
-            # Default disk storage is exercised in test_image_retention.py.
-            result_cache=cache if cache is not None else ResultCache(),
-        ),
-        base_url="https://testserver",
-    )
-
-
-def login(client: TestClient, database: Database, label: str):
-    token_id, token = create_token(database, label)
-    response = client.post("/api/auth/session", json={"token": token}, headers=ORIGIN)
-    assert response.status_code == 200
-    return token_id, response.json()["id"], client.cookies.get(SESSION_COOKIE)
-
-
-def wait_finished(client: TestClient, job_id: str) -> dict:
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        response = client.get(f"/api/generations/{job_id}")
-        if response.json()["status"] in ("succeeded", "failed"):
-            return response.json()
-        time.sleep(0.01)
-    pytest.fail("Fake generation did not complete")
 
 
 @pytest.mark.parametrize(

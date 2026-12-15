@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from test_character_runs import ReferenceProvider, database  # noqa: F401
-from test_generations import INPUT, login
+from support.core import INPUT, login
+from support.runs import ReferenceProvider
 from test_reruns import ORIGIN, finished_run, wait
 
 from novelai_api import db as db_module
@@ -22,7 +22,7 @@ from novelai_api.security import SESSION_COOKIE
 
 
 def test_mirror_restore_keeps_originals_and_publishes_group_and_cover_metadata(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     provider = ReferenceProvider()
     app = create_app(
@@ -81,7 +81,7 @@ def test_mirror_restore_keeps_originals_and_publishes_group_and_cover_metadata(
 
 
 def test_mirror_protects_origin_owner_dataset_and_available_original_indexes(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     provider = ReferenceProvider()
     cache = ResultCache()
@@ -126,7 +126,7 @@ def test_mirror_protects_origin_owner_dataset_and_available_original_indexes(
 
 
 def test_mirror_survives_restart_and_backup_and_cascades_with_dataset(
-    database: Database, tmp_path: Path,  # noqa: F811
+    database: Database, tmp_path: Path,
 ) -> None:
     cache = ResultCache()
     app = create_app(
@@ -167,7 +167,7 @@ def test_mirror_survives_restart_and_backup_and_cascades_with_dataset(
 
 
 def test_purge_intent_serializes_mirror_writes_and_prevents_restore(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     app = create_app(
         Settings(database.path, "https://testserver"), database,
@@ -208,7 +208,7 @@ def test_purge_intent_serializes_mirror_writes_and_prevents_restore(
 def test_schema19_upgrade_is_additive_atomic_retryable_and_metadata_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    database = Database(tmp_path / "synthetic-schema19.sqlite3")  # noqa: F811
+    database = Database(tmp_path / "synthetic-schema19.sqlite3")
     with sqlite3.connect(database.path) as connection:
         for resource in sorted(files("novelai_api").joinpath("migrations").iterdir(),
                                key=lambda resource: resource.name):

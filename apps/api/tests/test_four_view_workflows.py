@@ -10,10 +10,10 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from test_character_runs import ReferenceProvider, owner, png
+from support.core import INPUT, owner, png
+from support.runs import ReferenceProvider
 from test_character_workflows import selected
 from test_character_workflows import state as workflow_state
-from test_generations import INPUT
 
 from novelai_api.advice import AdviceService
 from novelai_api.character_workflows import (

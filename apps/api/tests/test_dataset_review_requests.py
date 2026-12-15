@@ -8,8 +8,8 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from test_character_runs import ReferenceProvider, database  # noqa: F401
-from test_generations import INPUT, login
+from support.core import INPUT, login
+from support.runs import ReferenceProvider
 from test_reruns import ORIGIN, finished_run, wait
 
 from novelai_api.app import create_app
@@ -23,7 +23,7 @@ from novelai_api.tag_filter import clean_patterns, compile_filter
 URL = "/api/dataset-review-requests"
 
 
-def make_app(database: Database):  # noqa: F811
+def make_app(database: Database):
     provider = ReferenceProvider()
     app = create_app(
         Settings(database.path, "https://testserver"), database,
@@ -62,7 +62,7 @@ def view(client: TestClient, job_id: str) -> dict:
 
 
 def test_import_rejects_foreign_unfinished_non_dataset_out_of_range_duplicate_and_oversize(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     app, provider = make_app(database)
     with TestClient(app, base_url="https://testserver") as client:
@@ -161,7 +161,7 @@ def test_import_rejects_foreign_unfinished_non_dataset_out_of_range_duplicate_an
 
 
 def test_accept_reject_undo_apply_and_revert_each_action(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     app, provider = make_app(database)
     with TestClient(app, base_url="https://testserver") as client:
@@ -248,7 +248,7 @@ def test_accept_reject_undo_apply_and_revert_each_action(
 
 
 def test_purged_images_fail_per_item_and_batches_count_in_one_pass(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     app, _provider = make_app(database)
     with TestClient(app, base_url="https://testserver") as client:
@@ -308,7 +308,7 @@ def test_purged_images_fail_per_item_and_batches_count_in_one_pass(
 
 
 def test_item_pages_filter_sort_by_score_and_report_current_marks(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     app, _provider = make_app(database)
     with TestClient(app, base_url="https://testserver") as client:
@@ -357,7 +357,7 @@ def test_item_pages_filter_sort_by_score_and_report_current_marks(
 
 
 def test_delete_request_and_cascade_with_deleted_training_set(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     app, _provider = make_app(database)
     with TestClient(app, base_url="https://testserver") as client:
@@ -453,7 +453,7 @@ def test_shared_matcher_and_validation_cases_match_the_browser_module() -> None:
 
 
 def test_tag_filter_routes_validate_and_isolate_owners(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     app, _provider = make_app(database)
     with TestClient(app, base_url="https://testserver") as client:
@@ -513,7 +513,7 @@ def test_tag_filter_routes_validate_and_isolate_owners(
 
 
 def test_accept_applies_global_and_request_filters_and_keeps_accepted_items(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     app, _provider = make_app(database)
     with TestClient(app, base_url="https://testserver") as client:
@@ -595,7 +595,7 @@ def test_accept_applies_global_and_request_filters_and_keeps_accepted_items(
 
 
 def test_manual_discard_from_tag_tiles_is_a_manual_mark(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     app, _provider = make_app(database)
     with TestClient(app, base_url="https://testserver") as client:

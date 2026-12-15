@@ -1,7 +1,7 @@
 """Golden backend source/decimal vectors for the supported browser style grammar."""
 
 import pytest
-from test_generations import INPUT
+from support.core import INPUT
 
 from novelai_api.generations import GenerationRequest
 from novelai_api.style_plan import (

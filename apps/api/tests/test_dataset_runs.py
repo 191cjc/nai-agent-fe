@@ -6,8 +6,8 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from test_generations import INPUT, ORIGIN, login
-from test_style_runs import ScriptedProvider, database, owner, pump, request  # noqa: F401
+from support.core import INPUT, ORIGIN, login, owner
+from support.runs import ITEMS, ScriptedProvider, dataset, pump, request
 
 from novelai_api.app import create_app
 from novelai_api.config import Settings
@@ -15,22 +15,6 @@ from novelai_api.dataset_plan import DatasetRunCreate, item_seed
 from novelai_api.db import Database
 from novelai_api.generations import GenerationManager, ResultCache
 from novelai_api.style_experiments import MAX_ACTIVE_RUNS, RunConflict, StyleExperimentService
-
-ITEMS = [
-    {"id": "portrait-1", "prompt": "1girl, portrait, smile"},
-    {"id": "full-body-2", "prompt": "1boy, full body, standing, street"},
-    {"id": "scenery-3", "prompt": "no humans, scenery, mountain, sunset"},
-]
-
-
-def dataset(*, run_id=None, seed=None, items=ITEMS, **changes) -> DatasetRunCreate:
-    parameters = {
-        **INPUT, "positive_prompt": "", "style_prompt": "artist:fixture, watercolor",
-        "seed": seed, **changes,
-    }
-    return DatasetRunCreate.model_validate({
-        "id": str(run_id or uuid4()), "parameters": parameters, "items": items,
-    })
 
 
 def test_item_seeds_vary_and_wrap_within_provider_range() -> None:
@@ -62,7 +46,7 @@ def test_invalid_definitions_are_rejected_before_any_state(changes, items) -> No
 
 
 def test_items_run_with_frozen_style_distinct_seeds_and_continue_after_failure(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     user = owner(database)
     provider = ScriptedProvider(["outcome_unknown", None, None])
@@ -105,7 +89,7 @@ def test_items_run_with_frozen_style_distinct_seeds_and_continue_after_failure(
         manager.stop()
 
 
-def test_stop_and_restart_never_repeat_a_dataset_item(database: Database) -> None:  # noqa: F811
+def test_stop_and_restart_never_repeat_a_dataset_item(database: Database) -> None:
     user = owner(database)
     provider = ScriptedProvider()
     manager = GenerationManager(database, provider, cache=ResultCache())
@@ -131,7 +115,7 @@ def test_stop_and_restart_never_repeat_a_dataset_item(database: Database) -> Non
 
 
 def test_idempotency_conflicts_and_queued_runs_across_kinds(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     user = owner(database)
     store = StyleExperimentService(
@@ -163,7 +147,7 @@ def test_idempotency_conflicts_and_queued_runs_across_kinds(
 
 
 def test_api_create_reattach_owner_origin_and_no_ordinary_injection(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     provider = ScriptedProvider()
     app = create_app(
@@ -214,7 +198,7 @@ MULTI_ITEM = {
 
 
 def test_multi_person_items_send_native_characters_and_keep_legacy_items_unchanged(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     user = owner(database)
     provider = ScriptedProvider()
@@ -258,14 +242,14 @@ def test_invalid_multi_person_items_are_rejected(changes, item) -> None:
 
 
 def test_character_runs_reject_multi_person_items() -> None:
-    from test_character_runs import character_run
+    from support.runs import character_run
 
     with pytest.raises(ValidationError):
         character_run([uuid4()], items=[MULTI_ITEM])
 
 
 def test_item_sizes_override_the_run_canvas_and_legacy_items_keep_it(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     user = owner(database)
     provider = ScriptedProvider()
@@ -297,7 +281,7 @@ def test_invalid_item_sizes_are_rejected(item) -> None:
 
 
 def test_item_sizes_follow_run_rules_for_gpt_and_img2img() -> None:
-    from test_character_runs import character_run
+    from support.runs import character_run
 
     sized = [{"id": "a", "prompt": "full body", "width": 832, "height": 1216}]
     with pytest.raises(ValidationError):
@@ -311,7 +295,7 @@ def test_item_sizes_follow_run_rules_for_gpt_and_img2img() -> None:
 
 
 def test_style_runs_store_random_item_seeds_and_continuations_keep_them(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     from novelai_api.style_experiments import continuation_request
 
@@ -341,7 +325,7 @@ def test_style_runs_store_random_item_seeds_and_continuations_keep_them(
 
 
 def test_legacy_runs_without_item_seeds_keep_base_plus_n(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     import json
 

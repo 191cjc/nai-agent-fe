@@ -14,7 +14,6 @@ from fastapi.testclient import TestClient
 from openai_codex_sdk.abort import AbortError
 from openai_codex_sdk.exec import CodexExec, CodexExecArgs
 from openai_codex_sdk.parsing import parse_thread_event
-from support.db import clone_migrated_db
 
 from novelai_api.advice import AdviceFailure, AdviceService, ToolUseAttempt
 from novelai_api.app import create_app
@@ -42,11 +41,6 @@ class FakeRunner:
         if self.failure is not None:
             raise self.failure
         return self.payload
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "api.sqlite3")
 
 
 def client_for(database: Database, runner=None) -> TestClient:

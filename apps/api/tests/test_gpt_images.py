@@ -9,14 +9,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from test_character_runs import (  # noqa: F401
-    ReferenceProvider,
-    database,
-    owner,
-    png,
-    pump,
-)
-from test_generations import INPUT, ORIGIN, login
+from support.core import INPUT, ORIGIN, login, owner, png
+from support.runs import ReferenceProvider, pump
 
 from novelai_api.app import create_app
 from novelai_api.config import Settings
@@ -244,7 +238,7 @@ class GptFake(ReferenceProvider):
     pass
 
 
-def test_runs_dispatch_gpt_groups_to_gpt_provider_only(database: Database) -> None:  # noqa: F811
+def test_runs_dispatch_gpt_groups_to_gpt_provider_only(database: Database) -> None:
     user = owner(database)
     store = ReferenceImageStore(database)
     images = [store.add(user, png(width=512 + 64 * index), source="upload") for index in range(2)]
@@ -269,7 +263,7 @@ def test_runs_dispatch_gpt_groups_to_gpt_provider_only(database: Database) -> No
     ]
 
 
-def test_api_capabilities_and_unconfigured_gpt_runs(database: Database) -> None:  # noqa: F811
+def test_api_capabilities_and_unconfigured_gpt_runs(database: Database) -> None:
     for configured in (False, True):
         app = create_app(
             Settings(database.path, "https://testserver"), database,

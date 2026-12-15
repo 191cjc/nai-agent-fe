@@ -12,8 +12,6 @@ from novelai_api.comfy import colab
 from novelai_api.comfy.servers import ComfyFailure
 from novelai_api.comfy.ssh import SshTarget
 
-database = reuse.database
-private_key = reuse.private_key
 bridge = reuse.bridge
 
 

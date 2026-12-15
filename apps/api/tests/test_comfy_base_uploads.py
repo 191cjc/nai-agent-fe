@@ -8,17 +8,15 @@ from pathlib import Path
 import pytest
 from PIL import Image
 from pydantic import ValidationError
+from support.core import login
 from test_comfy_runs import ORIGIN, make_client, wait_run
-from test_comfy_scene_runs import (  # noqa: F401
+from test_comfy_scene_runs import (
     IMPACT,
     SceneComfy,
     SceneConnector,
-    database,
     duo_scene,
     ready_server,
 )
-from test_comfy_servers import host_key, private_key  # noqa: F401
-from test_generations import login
 
 from novelai_api.comfy.base_uploads import (
     MAX_UPLOAD_BYTES,
@@ -101,7 +99,7 @@ def test_normalise_rejects_bad_pictures() -> None:
     normalise_base(picture((2000, 500)))  # exactly 4:1 is fine
 
 
-def owners(database: Database) -> tuple[str, str]:  # noqa: F811
+def owners(database: Database) -> tuple[str, str]:
     ids = []
     with database.connect(write=True) as connection:
         for label in ("alice", "bob"):
@@ -112,7 +110,7 @@ def owners(database: Database) -> tuple[str, str]:  # noqa: F811
     return ids[0], ids[1]
 
 
-def test_store_dedupes_isolates_owners_and_deletes_files(database: Database) -> None:  # noqa: F811
+def test_store_dedupes_isolates_owners_and_deletes_files(database: Database) -> None:
     root = database.path.parent / "comfy-base-uploads"
     store = BaseUploadStore(database, root)
     alice, bob = owners(database)
@@ -140,7 +138,7 @@ def test_store_dedupes_isolates_owners_and_deletes_files(database: Database) -> 
     assert [tuple(row) for row in rows] == [(other.id, other.width, 800)]
 
 
-def test_store_refuses_without_disk_reserve(database: Database) -> None:  # noqa: F811
+def test_store_refuses_without_disk_reserve(database: Database) -> None:
     store = BaseUploadStore(database, database.path.parent / "uploads", free_reserve_bytes=10,
                             disk_free=lambda _path: 0)
     alice, _bob = owners(database)
@@ -162,7 +160,7 @@ def test_scene_base_needs_exactly_one_source() -> None:
 
 
 def test_upload_routes_and_a_scene_run_on_an_uploaded_base(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     comfy = SceneComfy()
     comfy.classes |= IMPACT

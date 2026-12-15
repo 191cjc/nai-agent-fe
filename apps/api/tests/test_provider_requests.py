@@ -7,13 +7,12 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from support.db import clone_migrated_db
-from test_generations import INPUT, ORIGIN, FakeProvider, client_for, login, wait_finished
+from support.core import INPUT, ORIGIN, FakeProvider, client_for, login, wait_finished
+from support.runs import pump
+from support.runs import request as run_request
 from test_mcp_images import CHARACTER_SCHEMA, POSITION_SCHEMA, SCHEMA, mock_mcp, provider_for
 from test_prompt_comments import modern_sections
 from test_prompt_snapshots import snapshot
-from test_style_runs import pump
-from test_style_runs import request as run_request
 
 from novelai_api.auth import create_token, current_user, issue_session
 from novelai_api.db import Database
@@ -21,11 +20,6 @@ from novelai_api.generations import GenerationRequest, JobStore
 from novelai_api.prompt_snapshots import PromptSnapshotCreate, PromptSnapshotStore
 from novelai_api.security import SESSION_COOKIE
 from novelai_api.style_experiments import RunStore
-
-
-@pytest.fixture
-def database(tmp_path):
-    return clone_migrated_db(tmp_path / "private" / "provider-requests.sqlite3")
 
 
 def native_schema(*, position_mode=True):

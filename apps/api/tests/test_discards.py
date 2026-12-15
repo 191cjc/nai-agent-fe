@@ -4,8 +4,8 @@ import sqlite3
 import time
 
 from fastapi.testclient import TestClient
-from test_character_runs import ReferenceProvider, database, owner, png  # noqa: F401
-from test_generations import INPUT, login
+from support.core import INPUT, login, owner
+from support.runs import ReferenceProvider
 
 from novelai_api.app import create_app
 from novelai_api.config import Settings
@@ -27,7 +27,7 @@ def finished_job(client: TestClient, samples=3) -> str:
     return job_id
 
 
-def test_discard_restore_isolation_validation_and_cascade(database: Database) -> None:  # noqa: F811
+def test_discard_restore_isolation_validation_and_cascade(database: Database) -> None:
     app = create_app(
         Settings(database.path, "https://testserver"), database,
         image_provider=ReferenceProvider(), result_cache=ResultCache(),
@@ -64,9 +64,9 @@ def test_discard_restore_isolation_validation_and_cascade(database: Database) ->
 
 
 def test_experiment_pages_carry_marks_and_failed_jobs_cannot_be_marked(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
-    from test_dataset_runs import dataset
+    from support.runs import dataset
 
     provider = ReferenceProvider()
     app = create_app(
@@ -161,9 +161,9 @@ def test_migration_to_schema7_preserves_rows(tmp_path) -> None:
 
 
 def test_manual_only_history_skips_experiment_and_dataset_groups(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
-    from test_dataset_runs import dataset
+    from support.runs import dataset
 
     app = create_app(
         Settings(database.path, "https://testserver"), database,
@@ -193,9 +193,9 @@ def test_manual_only_history_skips_experiment_and_dataset_groups(
 
 
 def test_experiment_cover_is_first_succeeded_undiscarded_group(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
-    from test_dataset_runs import dataset
+    from support.runs import dataset
 
     app = create_app(
         Settings(database.path, "https://testserver"), database,

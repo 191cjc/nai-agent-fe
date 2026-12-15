@@ -1,12 +1,10 @@
 """Workflow templates: API-format validation, binding detection, revisions, rendering."""
 
 import copy
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
-from test_generations import login
+from support.core import login
 
 from novelai_api.app import create_app
 from novelai_api.comfy.servers import ComfyFailure
@@ -43,11 +41,6 @@ TXT2IMG = {
 }
 UI_FORMAT = {"last_node_id": 9, "nodes": [{"id": 3, "type": "KSampler"}], "links": [],
              "version": 0.4}
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 def test_detects_editable_inputs_and_requirements() -> None:

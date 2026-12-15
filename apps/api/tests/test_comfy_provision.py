@@ -15,9 +15,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
-from test_comfy_servers import FakeConnector, host_key, private_key  # noqa: F401
-from test_generations import login
+from support.comfy import FakeConnector, host_key
+from support.core import login
 
 from novelai_api.app import create_app
 from novelai_api.comfy import scripts
@@ -31,11 +30,6 @@ ORIGIN = {"Origin": "https://testserver"}
 SCRIPT_NAMES = {scripts.BASE: "base", scripts.NODE: "node", scripts.MODEL: "model",
                 scripts.START: "start", scripts.STOP: "stop", scripts.PROBE: "probe",
                 scripts.LOG_TAIL: "log_tail"}
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 class ProvisionSession:
@@ -91,7 +85,7 @@ class ProvisionConnector(FakeConnector):
         yield ProvisionSession(self)
 
 
-def ready_server(client: TestClient, database: Database, connector, private_key) -> str:  # noqa: F811
+def ready_server(client: TestClient, database: Database, connector, private_key) -> str:
     key = KeyStore(key_root(database.path)).import_key(private_key)
     connector.host_keys[("gpu.example.com", 22)] = host_key()
     server = client.post("/api/comfy/servers", headers=ORIGIN, json={
@@ -189,7 +183,7 @@ def test_profile_validation_presets_and_url_resolution(database: Database) -> No
 
 
 def test_full_provision_runs_steps_in_order_and_records_probe(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     connector = ProvisionConnector()
     with client_for(database, connector) as client:
@@ -246,7 +240,7 @@ def test_full_provision_runs_steps_in_order_and_records_probe(
 
 
 def test_failures_stop_concurrency_restart_and_isolation(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     connector = ProvisionConnector()
     with client_for(database, connector) as client:
@@ -572,7 +566,7 @@ def test_lora_labels_patch_and_legacy_sidecar(
 
 
 def test_provisioning_uploads_missing_library_loras_once(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     from novelai_api.comfy.loras import LoraLibrary, lora_root
 
@@ -711,7 +705,7 @@ def test_lora_fetch_drive_script_copies_from_the_mirror(shell, tmp_path: Path) -
 
 @pytest.mark.parametrize("fetch", ["ok", "unavailable", "timeout", "corrupt"])
 def test_provisioning_fetches_loras_from_the_drive_mirror_first(
-    database: Database, private_key: Path, fetch: str,  # noqa: F811
+    database: Database, private_key: Path, fetch: str,
 ) -> None:
     from novelai_api.comfy.loras import LoraLibrary, lora_root
 

@@ -14,15 +14,9 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from pydantic import ValidationError
-from test_character_runs import (  # noqa: F401
-    ReferenceProvider,
-    database,
-    owner,
-    png,
-    pump,
-)
+from support.core import INPUT, ORIGIN, login, owner, png
+from support.runs import ReferenceProvider, pump
 from test_character_workflows import selected
-from test_generations import INPUT, ORIGIN, login
 
 from novelai_api.advice import AdviceService
 from novelai_api.app import create_app
@@ -290,7 +284,7 @@ class GeminiFake(ReferenceProvider):
     pass
 
 
-def test_runs_dispatch_gemini_groups_to_gemini_provider_only(database: Database) -> None:  # noqa: F811
+def test_runs_dispatch_gemini_groups_to_gemini_provider_only(database: Database) -> None:
     user = owner(database)
     store = ReferenceImageStore(database)
     images = [store.add(user, png(width=512 + 64 * index), source="upload") for index in range(2)]
@@ -316,7 +310,7 @@ def test_runs_dispatch_gemini_groups_to_gemini_provider_only(database: Database)
     assert all(call.reference.mode == "gemini" for call, _refs in gemini.calls)
 
 
-def test_unconfigured_gemini_groups_finish_unavailable(database: Database) -> None:  # noqa: F811
+def test_unconfigured_gemini_groups_finish_unavailable(database: Database) -> None:
     user = owner(database)
     image = ReferenceImageStore(database).add(user, png(), source="upload")
     manager = GenerationManager(database, ReferenceProvider(), cache=ResultCache())
@@ -337,7 +331,7 @@ def test_unconfigured_gemini_groups_finish_unavailable(database: Database) -> No
     assert codes == {"gemini_image_unavailable"}
 
 
-def test_api_capabilities_runs_concurrency_and_continuation(database: Database) -> None:  # noqa: F811
+def test_api_capabilities_runs_concurrency_and_continuation(database: Database) -> None:
     for configured in (False, True):
         app = create_app(
             Settings(database.path, "https://testserver", gemini_image_concurrency=3,
@@ -385,7 +379,7 @@ def test_api_capabilities_runs_concurrency_and_continuation(database: Database) 
                 time.sleep(0.01)
 
 
-def test_continuation_records_current_gemini_model(database: Database) -> None:  # noqa: F811
+def test_continuation_records_current_gemini_model(database: Database) -> None:
     user = owner(database)
     image = ReferenceImageStore(database).add(user, png(), source="upload")
     store = RunStore(database)
@@ -467,7 +461,7 @@ MIGRATIONS = [
 
 @pytest.fixture
 def gstate(tmp_path):
-    database = Database(tmp_path / "synthetic.sqlite3")  # noqa: F811
+    database = Database(tmp_path / "synthetic.sqlite3")
     database.migrate()
     user = owner(database)
     fake = ReferenceProvider()
@@ -486,7 +480,7 @@ def gstate(tmp_path):
 
 
 def test_all_gemini_launch_runs_both_pools_on_gemini_with_gpt_slot_settings(gstate):
-    database, user, manager, store, _service, detail, _fake = gstate  # noqa: F811
+    database, user, manager, store, _service, detail, _fake = gstate
     ready = selected(gstate, review=True, configs=True)
     draft = ready.draft.model_dump(mode="json")
     draft["dataset_mode"] = "gemini"

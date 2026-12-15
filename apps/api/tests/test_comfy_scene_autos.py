@@ -6,11 +6,9 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
+from support.core import FakeProvider, login
 from test_comfy_runs import ORIGIN, png, wait_run
 from test_comfy_scene_runs import IMPACT, SceneComfy, SceneConnector, duo_scene, ready_server
-from test_comfy_servers import host_key, private_key  # noqa: F401
-from test_generations import FakeProvider, login
 
 from novelai_api.app import create_app
 from novelai_api.comfy import auto_base
@@ -18,11 +16,6 @@ from novelai_api.comfy.auto_base import sd_to_novelai
 from novelai_api.config import Settings
 from novelai_api.db import Database
 from novelai_api.generations import GeneratedImage
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 def client_with(database: Database, connector, provider) -> TestClient:
@@ -50,7 +43,7 @@ def test_sd_to_novelai_converts_weights_and_drops_triggers() -> None:
 
 
 def test_full_auto_scene_generates_novelai_base_then_repaints(
-    database: Database, private_key: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    database: Database, private_key: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(auto_base, "POLL_SECONDS", 0.01)
     comfy = SceneComfy()
@@ -107,7 +100,7 @@ def test_full_auto_scene_generates_novelai_base_then_repaints(
 
 
 def test_full_auto_scene_reports_a_novelai_failure(
-    database: Database, private_key: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    database: Database, private_key: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(auto_base, "POLL_SECONDS", 0.01)
     comfy = SceneComfy()
@@ -129,7 +122,7 @@ def test_full_auto_scene_reports_a_novelai_failure(
 
 
 def test_full_auto_scene_with_anima_regional_and_seq_inpaint(
-    database: Database, private_key: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    database: Database, private_key: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(auto_base, "POLL_SECONDS", 0.01)
     anima_classes = IMPACT | {

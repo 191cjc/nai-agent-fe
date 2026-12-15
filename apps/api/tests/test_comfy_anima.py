@@ -10,9 +10,9 @@ from pathlib import Path
 
 import asyncssh
 import pytest
+from support.comfy import host_key
+from support.core import login
 from test_comfy_connect import FakeHost, FakeHostConnector, client_for, wait_job
-from test_comfy_servers import host_key, private_key  # noqa: F401
-from test_generations import login
 
 from novelai_api.comfy.keys import KeyStore, key_root
 from novelai_api.comfy.lora_slice import slice_safetensors
@@ -342,7 +342,7 @@ def test_anima_seq_inpaint_and_reseed() -> None:
 
 
 def test_connect_with_anima_profile_provisions_anima_models_and_loras(
-    tmp_path: Path, private_key: Path,  # noqa: F811
+    tmp_path: Path, private_key: Path,
 ) -> None:
     db = Database(tmp_path / "state" / "novelai.sqlite3")
     db.migrate()
@@ -455,7 +455,7 @@ def test_anima_all_modes_avoid_ppm_and_isolate_inpaint() -> None:
                        for n in compiled.graph.values())
 
 
-def test_web_lora_slice_endpoint(tmp_path: Path, private_key: Path) -> None:  # noqa: F811
+def test_web_lora_slice_endpoint(tmp_path: Path, private_key: Path) -> None:
     db = Database(tmp_path / "state" / "novelai.sqlite3")
     db.migrate()
     lib = LoraLibrary(lora_root(db.path), free_reserve_bytes=0)
@@ -498,7 +498,7 @@ def test_web_lora_slice_endpoint(tmp_path: Path, private_key: Path) -> None:  # 
         assert miss.status_code == 404
 
 
-def test_server_check_scene_endpoint(tmp_path: Path, private_key: Path) -> None:  # noqa: F811
+def test_server_check_scene_endpoint(tmp_path: Path, private_key: Path) -> None:
     from contextlib import asynccontextmanager
 
     db = Database(tmp_path / "state" / "novelai.sqlite3")
@@ -546,16 +546,16 @@ def test_server_check_scene_endpoint(tmp_path: Path, private_key: Path) -> None:
 
 
 def test_anima_training_uses_anima_scripts_and_updates_existing_preset(
-    tmp_path: Path, private_key: Path,  # noqa: F811
+    tmp_path: Path, private_key: Path,
 ) -> None:
     import subprocess
     import time
     from contextlib import asynccontextmanager
 
+    from support.core import FakeProvider
     from test_comfy_provision import ready_server
     from test_comfy_training import PNG, generation
     from test_comfy_training import client_for as train_client_for
-    from test_generations import FakeProvider
 
     from novelai_api.comfy import scripts
     from novelai_api.comfy.ssh import CommandResult
@@ -605,7 +605,7 @@ def test_anima_training_uses_anima_scripts_and_updates_existing_preset(
         async def get_file(self, remote, local):
             Path(local).write_bytes(weights[remote.rsplit("/", 1)[1]])
 
-    from test_comfy_servers import FakeConnector
+    from support.comfy import FakeConnector
 
     class _Connector(FakeConnector):
         @asynccontextmanager

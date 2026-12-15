@@ -12,7 +12,6 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
 
 from novelai_api.admin import main as admin_main
 from novelai_api.app import create_app
@@ -22,11 +21,6 @@ from novelai_api.db import Database
 from novelai_api.security import SESSION_COOKIE, SESSION_LIFETIME_SECONDS, digest_secret
 
 pytestmark = pytest.mark.security
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "private" / "workspace.sqlite3")
 
 
 @pytest.fixture

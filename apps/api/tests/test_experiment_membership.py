@@ -8,7 +8,7 @@ from uuid import UUID
 
 import pytest
 from PIL import Image
-from test_generations import INPUT, ORIGIN, FakeProvider, client_for, login, wait_finished
+from support.core import INPUT, ORIGIN, FakeProvider, client_for, login, wait_finished
 
 from novelai_api import generations
 from novelai_api.db import Database

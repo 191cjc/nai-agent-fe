@@ -4,8 +4,8 @@ import io
 
 from fastapi.testclient import TestClient
 from PIL import Image
-from test_character_runs import ReferenceProvider, database, png  # noqa: F401
-from test_generations import ORIGIN, login
+from support.core import ORIGIN, login, png
+from support.runs import ReferenceProvider
 
 from novelai_api.app import create_app
 from novelai_api.config import Settings
@@ -20,7 +20,7 @@ def encoded(fmt: str, size=(1024, 1536)) -> bytes:
 
 
 def test_reference_thumbnail_is_small_owner_only_and_dropped_on_delete(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     app = create_app(
         Settings(database.path, "https://testserver"), database,

@@ -3,98 +3,33 @@
 import os
 import stat
 import sys
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import asyncssh
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
-from test_generations import login
+from support.comfy import FakeConnector, host_key
+from support.core import login
 
 from novelai_api import admin
 from novelai_api.app import create_app
 from novelai_api.comfy.keys import KeyImportError, KeyStore, key_root
 from novelai_api.comfy.ssh import (
-    CommandResult,
-    HttpResult,
     RemoteError,
-    ScannedHostKey,
     quote_command,
 )
 from novelai_api.config import Settings
 from novelai_api.db import Database
 
 ORIGIN = {"Origin": "https://testserver"}
-PROBE_OUTPUT = "\n".join([
-    "install_dir=/hy-tmp/comfyui-nai",
-    "os=Linux 6.8.0 x86_64",
-    "gpu=NVIDIA GeForce RTX 5090, 32607, 575.51",
-    "cuda=12.9",
-    "python=3.12.3",
-    "git=git version 2.43.0",
-    "disk_free_kib=104857600",
-    "comfyui_installed=1",
-    "comfyui_running=1",
-    "unexpected line without equals",
-])
 
 
-def host_key() -> str:
-    key = asyncssh.generate_private_key("ssh-ed25519")
-    return key.export_public_key("openssh").decode().strip()
 
 
-class FakeSession:
-    def __init__(self, connector: "FakeConnector"):
-        self.connector = connector
-
-    async def run(self, argv, *, timeout, stdin=None):
-        self.connector.commands.append((list(argv), stdin))
-        return CommandResult(0, self.connector.probe_output, "")
-
-    async def comfy_http(self, method, path, **_kwargs):
-        self.connector.http.append((method, path))
-        return HttpResult(200, "application/json", b"{}")
 
 
-class FakeConnector:
-    def __init__(self):
-        self.host_keys = {}
-        self.sessions = []
-        self.commands = []
-        self.http = []
-        self.probe_output = PROBE_OUTPUT
-        self.session_error: RemoteError | None = None
-
-    async def scan_host_key(self, host, port):
-        if (host, port) not in self.host_keys:
-            raise RemoteError("ssh_unreachable", "SSH host is not reachable", retryable=True)
-        public = self.host_keys[(host, port)]
-        return ScannedHostKey(public, asyncssh.import_public_key(public).get_fingerprint())
-
-    @asynccontextmanager
-    async def session(self, target):
-        self.sessions.append(target)
-        if self.session_error is not None:
-            raise self.session_error
-        if self.host_keys.get((target.host, target.port)) != target.host_key:
-            raise RemoteError("ssh_host_key_mismatch", "Server host key changed")
-        yield FakeSession(self)
 
 
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
-
-
-@pytest.fixture
-def private_key(tmp_path: Path) -> Path:
-    path = tmp_path / "operator" / "id_ed25519"
-    path.parent.mkdir()
-    path.write_bytes(asyncssh.generate_private_key("ssh-ed25519").export_private_key())
-    path.chmod(0o600)
-    return path
 
 
 def client_for(database: Database, connector: FakeConnector) -> TestClient:

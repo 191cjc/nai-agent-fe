@@ -11,9 +11,9 @@ import asyncssh
 import pytest
 import test_comfy_connect as connect
 from fastapi.testclient import TestClient
+from support.core import login
 from test_comfy_colab import BASE, ORIGIN, Host, wait_status
 from test_comfy_templates import TXT2IMG
-from test_generations import login
 
 from novelai_api.app import create_app
 from novelai_api.auth import create_token, issue_session
@@ -25,8 +25,6 @@ from novelai_api.comfy.servers import ComfyFailure, ComfyServerCreate, ComfyServ
 from novelai_api.comfy.ssh import RemoteError, SshTarget
 from novelai_api.config import Settings
 
-database = connect.database
-private_key = connect.private_key
 REUSE = BASE + "/reuse"
 CONNECT = "/api/comfy/connect"
 ANIMA = {"command": "ssh -p 2302 root@127.0.0.1", "profile": "anima"}

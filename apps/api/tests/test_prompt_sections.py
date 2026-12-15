@@ -2,14 +2,12 @@
 
 import copy
 import json
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from support.db import clone_migrated_db
-from test_generations import INPUT, ORIGIN, FakeProvider, client_for, login, wait_finished
-from test_style_runs import ScriptedProvider, owner, pump
+from support.core import INPUT, ORIGIN, FakeProvider, client_for, login, owner, wait_finished
+from support.runs import ScriptedProvider, pump
 
 from novelai_api.db import Database
 from novelai_api.generations import GenerationManager, GenerationRequest, JobStore, ResultCache
@@ -62,11 +60,6 @@ def sections_request(*, all_hidden=False, automatic=False, hide_whole_characters
             {"prompt": "  blue hair  ", "x": 0.7, "y": 0.3},
         ],
     }
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "private" / "sections.sqlite3")
 
 
 def test_absent_metadata_preserves_legacy_dump_and_both_none_serializers():

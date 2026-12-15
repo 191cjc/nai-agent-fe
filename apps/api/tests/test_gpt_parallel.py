@@ -6,9 +6,9 @@ import time
 from uuid import uuid4
 
 import pytest
-from test_character_runs import png
+from support.core import owner, png
+from support.runs import pump
 from test_gpt_images import GPT_INPUT
-from test_style_runs import database, owner, pump  # noqa: F401
 
 from novelai_api.config import Settings, _concurrency
 from novelai_api.dataset_plan import DatasetRunCreate
@@ -59,7 +59,7 @@ def gpt_items(reference_id: str, count: int) -> DatasetRunCreate:
     })
 
 
-def setup(database: Database, parallelism: int, count: int):  # noqa: F811
+def setup(database: Database, parallelism: int, count: int):
     user = owner(database)
     image = ReferenceImageStore(database).add(user, png(), source="upload")
     gpt = GatedGpt()
@@ -81,7 +81,7 @@ def wait_for(condition) -> None:
         time.sleep(0.005)
 
 
-def test_gpt_run_keeps_lane_parallelism_groups_in_flight(database: Database) -> None:  # noqa: F811
+def test_gpt_run_keeps_lane_parallelism_groups_in_flight(database: Database) -> None:
     user, gpt, manager, service, run = setup(database, 3, 5)
     manager.start()
     try:
@@ -103,7 +103,7 @@ def test_gpt_run_keeps_lane_parallelism_groups_in_flight(database: Database) -> 
 
 
 def test_stop_lets_in_flight_groups_finish_and_claims_nothing_more(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     user, gpt, manager, service, run = setup(database, 3, 6)
     manager.start()
@@ -123,7 +123,7 @@ def test_stop_lets_in_flight_groups_finish_and_claims_nothing_more(
 
 
 def test_restart_counts_every_interrupted_group_once_and_never_repeats(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     user, gpt, manager, service, run = setup(database, 3, 5)
     manager.start()
@@ -207,7 +207,7 @@ def test_concurrency_setting_bounds(tmp_path) -> None:
         GenerationManager(Database(tmp_path / "m.sqlite3"), None, gpt_parallelism=17)
 
 
-def test_owner_concurrency_caps_and_changes_while_running(database: Database) -> None:  # noqa: F811
+def test_owner_concurrency_caps_and_changes_while_running(database: Database) -> None:
     user = owner(database)
     image = ReferenceImageStore(database).add(user, png(), source="upload")
     gpt = GatedGpt()
@@ -249,11 +249,11 @@ def test_owner_concurrency_caps_and_changes_while_running(database: Database) ->
     assert service.store.set_parallelism(user, str(uuid4()), 2) is None
 
 
-def test_gpt_concurrency_validation_and_api(database: Database) -> None:  # noqa: F811
+def test_gpt_concurrency_validation_and_api(database: Database) -> None:
     from fastapi.testclient import TestClient
-    from test_character_runs import character_run
-    from test_generations import ORIGIN, login
-    from test_style_runs import request as style_request
+    from support.core import ORIGIN, login
+    from support.runs import character_run
+    from support.runs import request as style_request
 
     from novelai_api.app import create_app
 

@@ -7,8 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from support.db import clone_migrated_db
-from test_generations import login
+from support.core import login
 
 from novelai_api.app import create_app
 from novelai_api.comfy.images import IMAGE_DIRECTORY, ComfyImageStore
@@ -23,11 +22,6 @@ def _png(path: Path, size: tuple[int, int]) -> None:
     buffer = io.BytesIO()
     Image.new("RGB", size, (10, 20, 30)).save(buffer, "PNG")
     path.write_bytes(buffer.getvalue())
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 def test_import_creates_completed_run_that_can_be_pruned(database: Database,

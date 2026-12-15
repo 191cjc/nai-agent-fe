@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
+from support.comfy import host_key
+from support.core import login
 from test_comfy_runs import (
     ORIGIN,
     ComfyConnector,
@@ -19,8 +20,6 @@ from test_comfy_runs import (
     png,
     wait_run,
 )
-from test_comfy_servers import host_key, private_key  # noqa: F401
-from test_generations import login
 
 from novelai_api.comfy.keys import KeyStore, key_root
 from novelai_api.comfy.presets import builtin_poses
@@ -97,11 +96,6 @@ class SceneConnector(ComfyConnector):
     async def session(self, target):
         self.sessions.append(target)
         yield SceneSession(self.comfy)
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 def ready_server(client, database, connector, key_path) -> str:
@@ -232,7 +226,7 @@ def test_compile_preview_and_pose_image_endpoints(database: Database) -> None:
 
 
 def test_scene_run_uploads_pose_seeds_first_pass_and_freezes_scene(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     comfy = SceneComfy()
     connector = SceneConnector(comfy)
@@ -296,7 +290,7 @@ def test_scene_run_uploads_pose_seeds_first_pass_and_freezes_scene(
 
 
 def test_scene_run_upload_failure_and_requirements_never_submit(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     comfy = SceneComfy()
     comfy.upload_status = 500
@@ -456,7 +450,7 @@ IMPACT = {"ToBasicPipe", "KSamplerAdvancedProvider", "RegionalPrompt", "CombineR
 
 
 def test_novelai_base_scene_uploads_base_and_repaints_regionally(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     comfy = SceneComfy()
     comfy.classes |= IMPACT
@@ -539,7 +533,7 @@ def test_scene_base_ignores_the_removed_face_split_setting() -> None:
 
 
 def test_brush_masks_are_stored_and_uploaded_with_the_base(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     comfy = SceneComfy()
     comfy.classes |= IMPACT | {"LoadImageMask"}
@@ -582,7 +576,7 @@ def test_brush_masks_are_stored_and_uploaded_with_the_base(
 
 
 def test_refine_a_gallery_image_repaints_only_ticked_figures(
-    database: Database, private_key: Path, monkeypatch,  # noqa: F811
+    database: Database, private_key: Path, monkeypatch,
 ) -> None:
     import test_comfy_runs
 

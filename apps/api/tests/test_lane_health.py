@@ -4,7 +4,8 @@ import json
 import time
 
 import httpx
-from test_style_runs import ScriptedProvider, database, owner, pump, request  # noqa: F401
+from support.core import owner
+from support.runs import ScriptedProvider, pump, request
 
 from novelai_api.db import Database
 from novelai_api.generations import GenerationManager, ResultCache
@@ -56,7 +57,7 @@ def test_probe_decides_resume_and_lane_without_probe_goes_half_open() -> None:
     assert gpt.ready() and gpt.paused_until() is None
 
 
-def test_outage_pauses_claims_without_consuming_items(database: Database) -> None:  # noqa: F811
+def test_outage_pauses_claims_without_consuming_items(database: Database) -> None:
     user = owner(database)
     provider = ScriptedProvider(["provider_unavailable"])
     manager = GenerationManager(database, provider, cache=ResultCache())
@@ -99,7 +100,7 @@ def test_outage_pauses_claims_without_consuming_items(database: Database) -> Non
     assert [call.experiment.ordinal for call in provider.calls] == ["1", "2", "3"]
 
 
-def test_non_outage_failures_keep_advancing(database: Database) -> None:  # noqa: F811
+def test_non_outage_failures_keep_advancing(database: Database) -> None:
     user = owner(database)
     provider = ScriptedProvider(["provider_error", "invalid_result"])
     manager = GenerationManager(database, provider, cache=ResultCache())

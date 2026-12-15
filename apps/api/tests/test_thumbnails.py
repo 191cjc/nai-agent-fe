@@ -6,15 +6,7 @@ import threading
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, PngImagePlugin
-from test_generations import (
-    INPUT,
-    ORIGIN,
-    FakeProvider,
-    client_for,
-    database,  # noqa: F401
-    login,
-    wait_finished,
-)
+from support.core import INPUT, ORIGIN, FakeProvider, client_for, login, wait_finished
 
 from novelai_api import thumbnails as thumbnail_module
 from novelai_api.app import create_app
@@ -104,7 +96,7 @@ def test_busy_render_slots_refuse_instead_of_queueing_without_bound() -> None:
 
 
 def test_api_serves_owner_previews_with_original_retention_rules(
-    database: Database, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    database: Database, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     renders = []
     original = thumbnail_module.render_thumbnail
@@ -135,7 +127,7 @@ def test_api_serves_owner_previews_with_original_retention_rules(
         assert client.get(url).status_code == 401
 
 
-def test_failed_jobs_have_no_preview(database: Database) -> None:  # noqa: F811
+def test_failed_jobs_have_no_preview(database: Database) -> None:
     with client_for(database, FakeProvider(failure="boom")) as client:
         login(client, database, "alice")
         job = client.post("/api/generations", json=INPUT, headers=ORIGIN).json()["id"]
@@ -144,7 +136,7 @@ def test_failed_jobs_have_no_preview(database: Database) -> None:  # noqa: F811
 
 
 def test_api_disk_preview_survives_memory_eviction_and_restart_without_source_reads(
-    database: Database, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    database: Database, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings = Settings(database.path, "https://testserver")
     images = [GeneratedImage(png(64, 64, text="synthetic private fixture"), "image/png")]

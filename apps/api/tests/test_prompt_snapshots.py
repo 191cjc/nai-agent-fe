@@ -4,15 +4,13 @@ import json
 import os
 import sqlite3
 from importlib.resources import files
-from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
-from test_generations import INPUT, ORIGIN, login
-from test_style_runs import request as run_request
+from support.core import INPUT, ORIGIN, login
+from support.runs import request as run_request
 
 from novelai_api.app import create_app
 from novelai_api.auth import create_token, current_user, issue_session
@@ -21,11 +19,6 @@ from novelai_api.db import Database
 from novelai_api.generations import GenerationRequest, JobStore
 from novelai_api.prompt_snapshots import PromptSnapshotCreate, PromptSnapshotStore
 from novelai_api.style_experiments import RunStore
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "private" / "snapshots.sqlite3")
 
 
 def client_for(database):

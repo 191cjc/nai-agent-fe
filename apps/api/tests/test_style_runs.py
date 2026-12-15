@@ -12,19 +12,17 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
-from test_generations import INPUT, NATIVE_INPUT, ORIGIN, PNG, login
+from support.core import INPUT, NATIVE_INPUT, ORIGIN, PNG, login, owner
+from support.runs import ScriptedProvider, pump, request
 
 from novelai_api.app import create_app
 from novelai_api.auth import create_token, issue_session
 from novelai_api.config import Settings
 from novelai_api.db import Database
 from novelai_api.generations import (
-    GeneratedImage,
     GenerationManager,
     GenerationRequest,
     JobStore,
-    ProviderFailure,
     ResultCache,
 )
 from novelai_api.image_results import DiskResultStore
@@ -36,53 +34,6 @@ from novelai_api.style_experiments import (
     StyleExperimentService,
     group_parameters,
 )
-
-
-class ScriptedProvider:
-    def __init__(self, outcomes=(), *, gate=None):
-        self.outcomes = list(outcomes)
-        self.gate = gate
-        self.started = threading.Event()
-        self.calls = []
-        self.threads = set()
-
-    def generate(self, parameters):
-        index = len(self.calls)
-        self.calls.append(parameters)
-        self.threads.add(threading.current_thread().name)
-        self.started.set()
-        if self.gate is not None and index == 0:
-            assert self.gate.wait(timeout=4)
-        outcome = self.outcomes[index] if index < len(self.outcomes) else None
-        if outcome == "invalid_result":
-            return [GeneratedImage(b"invalid", "image/png")] * parameters.sample_count
-        if outcome is not None:
-            raise ProviderFailure(outcome)
-        return [GeneratedImage(PNG, "image/png")] * parameters.sample_count
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "runs.sqlite3")
-
-
-def owner(database: Database, label="alice") -> str:
-    token_id, _token = create_token(database, label)
-    with database.connect() as connection:
-        return connection.execute(
-            "SELECT user_id FROM access_tokens WHERE id = ?", (token_id,),
-        ).fetchone()[0]
-
-
-def request(*, run_id=None, seed=None, maximum="1.0", **changes) -> RunCreate:
-    parameters = {
-        **NATIVE_INPUT, "positive_prompt": "scene", "style_prompt": "artist:fixture",
-        "seed": seed, **changes,
-    }
-    return RunCreate.model_validate({
-        "id": str(run_id or uuid4()), "parameters": parameters,
-        "ranges": [{"tag_index": 0, "min": "0.8", "max": maximum, "step": "0.1"}],
-    })
 
 
 def rewrite_legacy_definition(database: Database, user: str, run_id: str, *, style_only=False):
@@ -104,19 +55,6 @@ def rewrite_legacy_definition(database: Database, user: str, run_id: str, *, sty
     return frozen
 
 
-def pump(service: StyleExperimentService, user: str, run_id: str, *, terminal=True):
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        service.tick()
-        state = service.store.get(user, run_id)
-        reached = (
-            state.status in ("completed", "stopped") if terminal
-            else state.current_job_id is not None
-        )
-        if reached:
-            return state
-        time.sleep(0.005)
-    pytest.fail("Fake durable style run did not reach expected state")
 
 
 @pytest.mark.parametrize(

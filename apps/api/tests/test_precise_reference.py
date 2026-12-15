@@ -6,21 +6,15 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
+from support.core import INPUT, jpeg, owner, png
+from support.runs import ReferenceProvider, character_run, pump
 from test_character_runs import (
     BASE_FIELDS,
     ENCODE_VIBE,
-    ReferenceProvider,
-    character_run,
-    database,  # noqa: F401
-    jpeg,
-    owner,
-    png,
-    pump,
     reference_transport,
     schema,
     tool_calls,
 )
-from test_generations import INPUT
 
 from novelai_api.dataset_plan import DatasetRunCreate
 from novelai_api.db import Database
@@ -149,7 +143,7 @@ def test_precise_reference_requires_v45_and_is_exclusive_to_its_mode() -> None:
 
 
 def test_precise_run_rotates_one_reference_and_freezes_defaults(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     user = owner(database)
     store = ReferenceImageStore(database)

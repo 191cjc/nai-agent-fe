@@ -10,16 +10,9 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
+from support.core import login
 from test_comfy_runs import ORIGIN, make_client, wait_run
-from test_comfy_scene_runs import (  # noqa: F401
-    IMPACT,
-    SceneComfy,
-    SceneConnector,
-    database,
-    ready_server,
-)
-from test_comfy_servers import private_key  # noqa: F401
-from test_generations import login
+from test_comfy_scene_runs import IMPACT, SceneComfy, SceneConnector, ready_server  # noqa: F401
 
 from novelai_api.comfy.pose3d_presets import (
     ComfyPose3DPresetCreate,
@@ -252,7 +245,7 @@ class AnimaPose3DComfy(SceneComfy):
 
 
 def test_pose3d_routes_and_end_to_end_scene_run(
-    tmp_path: Path, database, private_key,  # noqa: F811
+    tmp_path: Path, database, private_key,
 ) -> None:
     comfy = AnimaPose3DComfy()
     connector = SceneConnector(comfy)
@@ -335,7 +328,7 @@ def test_pose3d_routes_and_end_to_end_scene_run(
         assert hashlib.sha256(frozen.read_bytes()).hexdigest() == render["sha256"]
 
 
-def test_character_preset_pose3d_body_persistence(tmp_path: Path, database) -> None:  # noqa: F811
+def test_character_preset_pose3d_body_persistence(tmp_path: Path, database) -> None:
     from novelai_api.comfy.presets import CharacterPresetStore, ComfyCharacterPresetCreate
     from novelai_api.comfy.scene import ComfyScenePose3DBody
 
@@ -377,7 +370,7 @@ def test_character_preset_pose3d_body_persistence(tmp_path: Path, database) -> N
 
 
 def test_evicted_uploaded_pose3d_falls_back_to_source_run_pose(
-    tmp_path: Path, database, private_key,  # noqa: F811
+    tmp_path: Path, database, private_key,
 ) -> None:
     comfy = AnimaPose3DComfy()
     connector = SceneConnector(comfy)

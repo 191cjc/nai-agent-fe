@@ -3,8 +3,8 @@
 import sqlite3
 
 from fastapi.testclient import TestClient
-from test_character_runs import ReferenceProvider, database  # noqa: F401
-from test_generations import INPUT, login
+from support.core import INPUT, login
+from support.runs import ReferenceProvider
 from test_reruns import ORIGIN, finished_run, wait
 
 from novelai_api.app import create_app
@@ -14,7 +14,7 @@ from novelai_api.generations import ResultCache
 
 
 def test_caption_overrides_are_training_only_and_owner_scoped(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     provider = ReferenceProvider()
     app = create_app(

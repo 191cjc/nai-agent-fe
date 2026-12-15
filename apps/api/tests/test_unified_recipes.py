@@ -7,10 +7,9 @@ import uuid
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from support.core import NATIVE_INPUT, ORIGIN, PNG, login
 from test_comfy_runs import make_client, wait_run
 from test_comfy_scene_runs import SceneComfy, SceneConnector, ready_server
-from test_comfy_servers import private_key  # noqa: F401
-from test_generations import NATIVE_INPUT, ORIGIN, PNG, login
 
 from novelai_api.app import create_app
 from novelai_api.comfy.scene import (
@@ -307,7 +306,7 @@ class AnimaSceneComfy(SceneComfy):
         return info
 
 
-def test_comfy_scene_multi_variant_random_run(tmp_path: Path, private_key: Path) -> None:  # noqa: F811
+def test_comfy_scene_multi_variant_random_run(tmp_path: Path, private_key: Path) -> None:
     database = Database(tmp_path / "state" / "novelai.sqlite3")
     database.migrate()
     comfy = AnimaSceneComfy()

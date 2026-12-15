@@ -10,18 +10,16 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
+from support.core import login
 from test_comfy_provision import ready_server
-from test_comfy_servers import private_key  # noqa: F401
-from test_comfy_training import (  # noqa: F401
+from test_comfy_training import (
     ORIGIN,
     WORK,
     TrainingConnector,
     client_for,
-    database,
     provider,
     wait,
 )
-from test_generations import login
 
 from novelai_api.comfy import training_sets
 from novelai_api.comfy.training_sets import (
@@ -161,7 +159,7 @@ def upload(client, data: bytes, name="合成训练集", kind="application/zip"):
                        headers={**ORIGIN, "content-type": kind})
 
 
-def test_upload_processes_lists_renames_and_deletes(database: Database) -> None:  # noqa: F811
+def test_upload_processes_lists_renames_and_deletes(database: Database) -> None:
     with client_for(database, TrainingConnector(), provider()) as client:
         alice = login(client, database, "alice")[2]
         assert upload(client, b"x", kind="image/png").status_code == 415
@@ -204,7 +202,7 @@ def test_upload_processes_lists_renames_and_deletes(database: Database) -> None:
         assert not directory.exists()
 
 
-def test_oversized_or_dropped_uploads_leave_nothing(database: Database,  # noqa: F811
+def test_oversized_or_dropped_uploads_leave_nothing(database: Database,
                                                     monkeypatch) -> None:
     with client_for(database, TrainingConnector(), provider()) as client:
         login(client, database, "alice")
@@ -223,7 +221,7 @@ def test_oversized_or_dropped_uploads_leave_nothing(database: Database,  # noqa:
         assert not root.exists() or not list(root.iterdir())
 
 
-def test_sweep_fails_interrupted_sets_and_removes_orphans(database: Database) -> None:  # noqa: F811
+def test_sweep_fails_interrupted_sets_and_removes_orphans(database: Database) -> None:
     root = database.path.parent / "sets"
     store = TrainingSetStore(database, root)
     with database.connect(write=True) as connection:
@@ -242,7 +240,7 @@ def test_sweep_fails_interrupted_sets_and_removes_orphans(database: Database) ->
     assert (view.status, view.error_code) == ("failed", "comfy_training_set_interrupted")
 
 
-def test_training_from_an_uploaded_set(database: Database, private_key) -> None:  # noqa: F811
+def test_training_from_an_uploaded_set(database: Database, private_key) -> None:
     connector = TrainingConnector()
     with client_for(database, connector, provider()) as client:
         login(client, database, "alice")

@@ -5,24 +5,21 @@ import hashlib
 import json
 import os
 import stat
-import struct
 import time
-from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from support.db import clone_migrated_db
-from test_generations import INPUT, ORIGIN, login
+from support.core import INPUT, ORIGIN, jpeg, login, owner, png
+from support.runs import ReferenceProvider, character_run, pump
 
 from novelai_api.app import create_app
 from novelai_api.config import Settings
 from novelai_api.dataset_plan import DatasetRunCreate
 from novelai_api.db import Database
 from novelai_api.generations import (
-    GeneratedImage,
     GenerationManager,
     GenerationRequest,
     ReferenceImageUse,
@@ -35,84 +32,6 @@ from novelai_api.reference_images import (
     inspect_image,
 )
 from novelai_api.style_experiments import RunConflict, StyleExperimentService
-
-PNG_TRAILER = b"\x00\x00\x00\x00IEND\xaeB`\x82"
-
-
-def png(width=512, height=768, payload=b"") -> bytes:
-    """Header-valid PNG; the store validates headers only and never decodes pixels."""
-    header = struct.pack(">II", width, height) + b"\x08\x02\x00\x00\x00"
-    return (
-        b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + header + b"\x00" * 4 + payload
-        + PNG_TRAILER
-    )
-
-
-def jpeg(width=640, height=480) -> bytes:
-    app0 = b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
-    sof = b"\xff\xc0\x00\x11\x08" + struct.pack(">HH", height, width) + b"\x03" + b"\x00" * 9
-    return b"\xff\xd8" + app0 + sof + b"\xff\xda\x00\x02" + b"\x00" * 8 + b"\xff\xd9"
-
-
-class ReferenceProvider:
-    """Records exactly what a reference-capable provider receives."""
-
-    def __init__(self):
-        self.calls = []
-
-    def generate(self, parameters):
-        raise AssertionError("reference groups must use generate_with_request")
-
-    def generate_with_request(self, parameters, record_request, *, references=(), vibe_tokens=None):
-        self.calls.append((parameters, list(references)))
-        record_request({"prompt": parameters.base_prompt, "references": len(references)})
-        return [GeneratedImage(png(), "image/png")] * parameters.sample_count
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "character.sqlite3")
-
-
-def owner(database: Database, label="alice") -> str:
-    from novelai_api.auth import create_token
-
-    token_id, _token = create_token(database, label)
-    with database.connect() as connection:
-        return connection.execute(
-            "SELECT user_id FROM access_tokens WHERE id = ?", (token_id,),
-        ).fetchone()[0]
-
-
-def character_run(reference_ids, *, mode="vibe", items=None, styles=None, seed=10, **changes):
-    parameters = {
-        **INPUT, "model": "nai-diffusion-4-5-full", "positive_prompt": "",
-        "style_prompt": (styles or ["watercolor"])[0], "seed": seed, "sample_count": 1, **changes,
-    }
-    character = {"traits": "1girl, solo, silver hair, red eyes", "mode": mode,
-                 "reference_ids": [str(value) for value in reference_ids]}
-    if mode == "img2img":
-        character.update(strength=0.55, noise=0.1)
-    return DatasetRunCreate.model_validate({
-        "id": str(uuid4()), "parameters": parameters, "styles": styles,
-        "items": items or [
-            {"id": "smile", "prompt": "portrait, smile"},
-            {"id": "run", "prompt": "full body, running"},
-            {"id": "sit", "prompt": "sitting, cafe"},
-        ],
-        "character": character,
-    })
-
-
-def pump(service, user, run_id):
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        service.tick()
-        state = service.store.get(user, run_id)
-        if state.status in ("completed", "stopped"):
-            return state
-        time.sleep(0.005)
-    pytest.fail("character run did not finish")
 
 
 def test_header_validation_accepts_png_and_jpeg_and_rejects_others() -> None:

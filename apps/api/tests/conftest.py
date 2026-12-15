@@ -14,11 +14,13 @@ import asyncssh
 import httpx
 import pytest
 
+from novelai_api.db import Database
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-from support.db import cleanup_db_template  # noqa: E402
+from support.db import cleanup_db_template, clone_migrated_db  # noqa: E402
 
 # Disk-store tests exercise the real 3 GiB free-space reserve, which a small /tmp tmpfs
 # fails. Unless the caller chose TMPDIR, run every test in a private, disposable
@@ -143,3 +145,17 @@ def no_unexpected_subprocess(
     monkeypatch.setattr(subprocess, "Popen", reject)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", reject)
     monkeypatch.setattr(asyncio, "create_subprocess_shell", reject)
+
+
+@pytest.fixture
+def database(tmp_path: Path) -> Database:
+    return clone_migrated_db(tmp_path / "state" / "workspace.sqlite3")
+
+
+@pytest.fixture
+def private_key(tmp_path: Path) -> Path:
+    path = tmp_path / "operator" / "id_ed25519"
+    path.parent.mkdir()
+    path.write_bytes(asyncssh.generate_private_key("ssh-ed25519").export_private_key())
+    path.chmod(0o600)
+    return path

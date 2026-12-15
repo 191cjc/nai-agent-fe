@@ -6,11 +6,9 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from test_character_runs import ReferenceProvider, character_run, png
-from test_character_runs import pump as pump_character
-from test_dataset_runs import dataset
-from test_generations import ORIGIN, login
-from test_style_runs import ScriptedProvider, database, owner, pump  # noqa: F401
+from support.core import ORIGIN, login, owner, png
+from support.runs import ReferenceProvider, ScriptedProvider, character_run, dataset, pump
+from support.runs import pump as pump_character
 
 from novelai_api.app import create_app
 from novelai_api.config import Settings
@@ -49,7 +47,7 @@ def test_invalid_names_are_rejected(raw) -> None:
 
 
 def test_named_style_and_character_sets_report_type_and_rename(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     user = owner(database)
     references = ReferenceImageStore(database)
@@ -90,7 +88,7 @@ def test_named_style_and_character_sets_report_type_and_rename(
     assert not store.rename_experiment(owner(database, "bob"), style_run.id, "stolen")
 
 
-def test_rename_api_owner_origin_and_validation(database: Database) -> None:  # noqa: F811
+def test_rename_api_owner_origin_and_validation(database: Database) -> None:
     app = create_app(
         Settings(database.path, "https://testserver"), database,
         image_provider=ScriptedProvider(), result_cache=ResultCache(),

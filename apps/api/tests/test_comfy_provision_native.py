@@ -5,10 +5,10 @@ import uuid
 
 import pytest
 import test_comfy_provision as provisioning
+from support.core import login
 from test_comfy_runs import ORIGIN, ComfyConnector, FakeComfy, make_client, submit, wait_run
 from test_comfy_scene_runs import SceneComfy, SceneConnector, SceneSession, duo_scene
 from test_comfy_templates import TXT2IMG
-from test_generations import login
 
 from novelai_api.comfy import scripts
 from novelai_api.comfy.colab import is_colab_target
@@ -16,8 +16,6 @@ from novelai_api.comfy.loras import LoraLibrary, lora_root
 from novelai_api.comfy.servers import ComfyFailure
 from novelai_api.comfy.ssh import RemoteError
 
-database = provisioning.database
-private_key = provisioning.private_key
 shell = provisioning.shell
 
 

@@ -4,20 +4,17 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
-from test_dataset_runs import dataset
-from test_generations import INPUT, ORIGIN, login, wait_finished
+from support.core import INPUT, ORIGIN, login, wait_finished
+from support.runs import dataset
 from test_thumbnails import png
 
 from novelai_api import thumbnails as thumbnail_module
 from novelai_api.app import create_app
 from novelai_api.config import Settings
-from novelai_api.db import Database
 from novelai_api.generations import GeneratedImage, GenerationRequest, JobStore, ResultCache
 from novelai_api.image_results import DiskResultStore, ResultStorageUnavailable
 from novelai_api.security import SESSION_COOKIE
@@ -31,11 +28,6 @@ class SyntheticProvider:
         self.calls.append(parameters)
         return [GeneratedImage(png(64, 64, text=f"fixture-{index}"), "image/png")
                 for index in range(parameters.sample_count)]
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "purge.sqlite3")
 
 
 def finished_dataset(client: TestClient, *, items=2, samples=2) -> tuple[str, list[dict]]:
@@ -200,7 +192,7 @@ def test_cleanup_is_current_set_only_preserves_history_and_survives_restart(data
         repeated = client.delete(url, headers=ORIGIN)
         assert repeated.json() == {"deleted_images": 0, "missing_images": 0, "failed_images": 0}
         # A non-dataset experiment cannot be turned into a cleanup scope.
-        from test_style_runs import request as style_request
+        from support.runs import request as style_request
         style_run = app.state.experiments.store.create(alice, style_request())
         unsupported = client.delete(
             f"/api/style-experiments/{style_run.id}/discarded-images", headers=ORIGIN,

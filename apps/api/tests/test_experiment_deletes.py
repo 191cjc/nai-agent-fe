@@ -4,11 +4,9 @@ import time
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from test_character_runs import ReferenceProvider
-from test_dataset_runs import dataset
+from support.core import ORIGIN, login
+from support.runs import ReferenceProvider, dataset
 from test_discards import finished_job
-from test_generations import ORIGIN, login
-from test_style_runs import database  # noqa: F401
 
 from novelai_api.app import create_app
 from novelai_api.config import Settings
@@ -39,7 +37,7 @@ def wait_run(client: TestClient, run_id: str) -> None:
 
 
 def test_delete_training_set_removes_rows_files_and_keeps_other_history(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     images = database.path.parent / "generation-images"
     app = create_app(
@@ -84,7 +82,7 @@ def test_delete_training_set_removes_rows_files_and_keeps_other_history(
                              headers=ORIGIN).status_code == 404
 
 
-def test_active_runs_and_running_groups_refuse_deletion(database: Database) -> None:  # noqa: F811
+def test_active_runs_and_running_groups_refuse_deletion(database: Database) -> None:
     app = create_app(
         Settings(database.path, "https://testserver"), database,
         image_provider=ReferenceProvider(), result_cache=DiskResultStore(

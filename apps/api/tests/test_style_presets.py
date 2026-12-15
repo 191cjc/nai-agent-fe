@@ -1,19 +1,10 @@
 """Style presets: per (target, model) lists, settings validated per target."""
 
-from pathlib import Path
 
-import pytest
-from support.db import clone_migrated_db
+from support.core import ORIGIN, login
 from test_comfy_provision import ProvisionConnector, client_for
-from test_generations import ORIGIN, login
 
 from novelai_api.db import Database
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
-
 
 URL = "/api/comfy/style-presets"
 NAI = {"name": "厚涂", "target": "novelai", "model": "nai-diffusion-5-full",

@@ -4,8 +4,8 @@ import sqlite3
 import uuid
 
 from fastapi.testclient import TestClient
-from test_character_runs import ReferenceProvider, database  # noqa: F401
-from test_generations import INPUT, login
+from support.core import INPUT, login
+from support.runs import ReferenceProvider
 from test_reruns import ORIGIN, finished_run, wait
 
 from novelai_api.app import create_app
@@ -14,7 +14,7 @@ from novelai_api.db import Database
 from novelai_api.generations import ResultCache
 
 
-def app_for(database: Database, provider: ReferenceProvider | None = None):  # noqa: F811
+def app_for(database: Database, provider: ReferenceProvider | None = None):
     app = create_app(
         Settings(database.path, "https://testserver"), database,
         image_provider=provider or ReferenceProvider(), result_cache=ResultCache(),
@@ -31,7 +31,7 @@ def run_state(client: TestClient, run_id: str) -> dict:
     return client.get(f"/api/style-experiment-runs/{run_id}").json()
 
 
-def test_batch_runs_on_the_server_with_edits_and_discards(database: Database) -> None:  # noqa: F811
+def test_batch_runs_on_the_server_with_edits_and_discards(database: Database) -> None:
     provider = ReferenceProvider()
     app = app_for(database, provider)
     with TestClient(app, base_url="https://testserver") as client:
@@ -86,7 +86,7 @@ def test_batch_runs_on_the_server_with_edits_and_discards(database: Database) ->
         assert client.post("/api/rerun-batches", json=stranger, headers=ORIGIN).status_code == 404
 
 
-def test_batch_validates_every_item_before_queueing(database: Database) -> None:  # noqa: F811
+def test_batch_validates_every_item_before_queueing(database: Database) -> None:
     app = app_for(database)
     with TestClient(app, base_url="https://testserver") as client:
         login(client, database, "alice")
@@ -122,7 +122,7 @@ def test_batch_validates_every_item_before_queueing(database: Database) -> None:
 
 
 def test_stopped_batch_continues_and_skips_deleted_sources(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     provider = ReferenceProvider()
     app = app_for(database, provider)

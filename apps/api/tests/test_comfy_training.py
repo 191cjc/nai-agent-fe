@@ -15,11 +15,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from support.db import clone_migrated_db
+from support.comfy import FakeConnector
+from support.core import INPUT, FakeProvider, login
 from test_comfy_provision import ready_server
 from test_comfy_retention import FakeDrive
-from test_comfy_servers import FakeConnector, private_key  # noqa: F401
-from test_generations import INPUT, FakeProvider, login
 
 from novelai_api.app import create_app
 from novelai_api.comfy import scripts
@@ -47,11 +46,6 @@ def two_pixel_png() -> bytes:
 
 
 PNG = two_pixel_png()
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 class TrainingSession:
@@ -160,7 +154,7 @@ def provider() -> FakeProvider:
 
 
 def test_training_packs_uploads_monitors_and_imports(database: Database,
-                                                     private_key) -> None:  # noqa: F811
+                                                     private_key) -> None:
     connector = TrainingConnector()
     with client_for(database, connector, provider()) as client:
         login(client, database, "alice")
@@ -222,7 +216,7 @@ def test_training_packs_uploads_monitors_and_imports(database: Database,
 
 
 def test_training_skips_discarded_and_rejects_foreign_or_invalid(
-    database: Database, private_key,  # noqa: F811
+    database: Database, private_key,
 ) -> None:
     connector = TrainingConnector()
     with client_for(database, connector, provider()) as client:
@@ -259,7 +253,7 @@ def test_training_skips_discarded_and_rejects_foreign_or_invalid(
 
 
 def test_trainer_missing_and_restart_resumes_monitoring(database: Database,
-                                                        private_key) -> None:  # noqa: F811
+                                                        private_key) -> None:
     connector = TrainingConnector()
     connector.prepare_status = 20
     with client_for(database, connector, provider()) as client:
@@ -283,7 +277,7 @@ def test_trainer_missing_and_restart_resumes_monitoring(database: Database,
         assert done["lora_sha256"]
 
 
-def test_failed_trainer_exit_marks_failure(database: Database, private_key) -> None:  # noqa: F811
+def test_failed_trainer_exit_marks_failure(database: Database, private_key) -> None:
     connector = TrainingConnector()
     connector.status = ["state=exited\nexit_code=1\nsteps=3/40\n"]
     with client_for(database, connector, provider()) as client:

@@ -4,8 +4,8 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from test_character_runs import ReferenceProvider, character_run, database, owner, png  # noqa: F401
-from test_generations import ORIGIN, login
+from support.core import ORIGIN, login, owner, png
+from support.runs import ReferenceProvider, character_run
 
 from novelai_api.app import create_app
 from novelai_api.config import Settings
@@ -17,7 +17,7 @@ from novelai_api.style_experiments import ContinuationRefused, RunStore, group_p
 ITEMS = [{"id": f"i{index}", "prompt": f"pose {index}"} for index in range(7)]
 
 
-def stopped(database: Database, user: str, run_id: str, next_ordinal: int) -> None:  # noqa: F811
+def stopped(database: Database, user: str, run_id: str, next_ordinal: int) -> None:
     with database.connect(write=True) as connection:
         connection.execute(
             "UPDATE style_experiment_runs SET status = 'stopped', next_ordinal = ?, "
@@ -42,7 +42,7 @@ def rendered(run, ordinal: int):
 
 @pytest.mark.parametrize("mode", ["img2img", "vibe"])
 def test_continuation_renders_remaining_items_exactly_like_the_original(
-    database: Database, mode: str,  # noqa: F811
+    database: Database, mode: str,
 ) -> None:
     user = owner(database)
     images = ReferenceImageStore(database)
@@ -64,7 +64,7 @@ def test_continuation_renders_remaining_items_exactly_like_the_original(
     assert store.continue_run(user, original.id, new_id, digest_of(images)).id == follow.id
 
 
-def test_continuation_refusals_and_api(database: Database) -> None:  # noqa: F811
+def test_continuation_refusals_and_api(database: Database) -> None:
     app = create_app(
         Settings(database.path, "https://testserver"), database,
         image_provider=ReferenceProvider(), result_cache=ResultCache(),
@@ -103,7 +103,7 @@ def test_continuation_refusals_and_api(database: Database) -> None:  # noqa: F81
 
 
 def test_gpt_continuation_keeps_concurrency_and_records_current_model(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     from test_gpt_parallel import gpt_items
 

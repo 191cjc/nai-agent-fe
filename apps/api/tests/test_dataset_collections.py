@@ -1,13 +1,10 @@
 """Training-set collections (合集); synthetic images and disposable SQLite only."""
 
 import sqlite3
-from pathlib import Path
 from uuid import uuid4
 
-import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
-from test_generations import ORIGIN, login
+from support.core import ORIGIN, login
 from test_purged_images import SyntheticProvider, finished_dataset
 
 from novelai_api.app import create_app
@@ -17,11 +14,6 @@ from novelai_api.generations import ResultCache
 from novelai_api.security import SESSION_COOKIE
 
 URL = "/api/dataset-collections"
-
-
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "collections.sqlite3")
 
 
 def make_app(database: Database):
@@ -128,7 +120,7 @@ def test_member_validation(database: Database) -> None:
     with TestClient(app, base_url="https://testserver") as client:
         _token, alice, _session = login(client, database, "alice")
         run_id, _items = finished_dataset(client, items=1, samples=1)
-        from test_style_runs import request as style_request
+        from support.runs import request as style_request
         style_run = app.state.experiments.store.create(alice, style_request())
         cases = [
             ([run_id, run_id], "duplicate"),

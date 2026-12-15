@@ -7,11 +7,10 @@ from pathlib import Path
 import asyncssh
 import pytest
 from fastapi.testclient import TestClient
-from support.db import clone_migrated_db
+from support.comfy import host_key
+from support.core import login
 from test_comfy_colab import Host, wait_status
 from test_comfy_provision import shell  # noqa: F401
-from test_comfy_servers import host_key, private_key  # noqa: F401
-from test_generations import login
 
 from novelai_api.app import create_app
 from novelai_api.auth import create_token, issue_session
@@ -131,11 +130,6 @@ class FakeHostConnector:
         yield FakeHostSession(self.host)
 
 
-@pytest.fixture
-def database(tmp_path: Path) -> Database:
-    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
-
-
 def client_for(database: Database, connector) -> TestClient:
     app = create_app(Settings(database.path, "https://testserver"), database,
                      comfy_connector=connector)
@@ -155,7 +149,7 @@ def wait_job(client: TestClient, job_id: str) -> dict:
 
 
 def test_connect_confirms_unknown_key_detects_custom_image_and_provisions(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     host = FakeHost()
     connector = FakeHostConnector(host)
@@ -256,7 +250,7 @@ LORA_SELECTION = {
 
 
 @pytest.fixture
-def lora_client(database: Database, private_key: Path):  # noqa: F811
+def lora_client(database: Database, private_key: Path):
     host = FakeHost()
     KeyStore(key_root(database.path)).import_key(private_key)
     library = LoraLibrary(lora_root(database.path))
@@ -393,7 +387,7 @@ def test_other_connections_still_prepare_selected_loras(
 
 
 def test_connect_without_custom_image_uses_default_dir_and_reports_failures(
-    database: Database, private_key: Path,  # noqa: F811
+    database: Database, private_key: Path,
 ) -> None:
     host = FakeHost()
     host.custom_image = False

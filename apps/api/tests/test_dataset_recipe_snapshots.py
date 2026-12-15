@@ -5,8 +5,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from test_generations import INPUT, ORIGIN, client_for, login
-from test_style_runs import database, owner  # noqa: F401
+from support.core import INPUT, ORIGIN, client_for, login, owner
 
 from novelai_api.dataset_plan import DatasetRunCreate
 from novelai_api.dataset_recipe_snapshots import DatasetRecipeSnapshot
@@ -75,7 +74,7 @@ def add_job(db: Database, user: str, run, ordinal: str = "1") -> str:
 
 
 def test_frozen_catalog_survives_recipe_mutation_deletion_restart_and_rerun(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     user = owner(database)
     catalog = snapshot()
@@ -108,7 +107,7 @@ def test_frozen_catalog_survives_recipe_mutation_deletion_restart_and_rerun(
 
 
 def test_snapshot_order_is_retry_neutral_but_changed_contents_conflict(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     user = owner(database)
     catalogs = [snapshot(), snapshot()]
@@ -179,7 +178,7 @@ def test_recipe_character_and_combined_utf8_byte_budgets() -> None:
 
 
 def test_continuation_retains_only_remaining_template_versions(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     user = owner(database)
     catalogs = [snapshot(), snapshot()]
@@ -203,7 +202,7 @@ def test_continuation_retains_only_remaining_template_versions(
 
 
 def test_detail_reads_only_page_models_and_first_page_catalog_for_4000_items(
-    database: Database, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    database: Database, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = client_for(database)
     _token, user, _session = login(client, database, "alice")
@@ -253,7 +252,7 @@ def test_detail_reads_only_page_models_and_first_page_catalog_for_4000_items(
 
 
 def test_create_route_exposes_compact_reference_but_not_queue_templates(
-    database: Database,  # noqa: F811
+    database: Database,
 ) -> None:
     client = client_for(database)
     login(client, database, "alice")
