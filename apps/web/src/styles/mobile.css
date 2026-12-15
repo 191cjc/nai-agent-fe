@@ -6,10 +6,10 @@
   .settings-panel { position: absolute; top: 0; bottom: 0; left: 52px; z-index: 5; width: min(310px, calc(100vw - 52px)); box-shadow: 12px 0 28px #08091180; }
 }
 @media (max-width: 600px) {
-  .app-header { padding: 0 12px; gap: 8px; }
+  .app-header { gap: 8px; }
   .brand { font-size: 14px; gap: 6px; }
   .brand-sub { display: none; }
-  .header-actions { justify-content: flex-end; flex: 1; gap: 4px; }
+  .header-actions { justify-content: flex-end; flex: 1 1 auto; gap: 4px; }
   .header-actions .user-label { display: none; }
   .account-balance-details { flex: 1; }
   .account-balance-summary { gap: 5px; padding-right: 5px; padding-left: 5px; }
@@ -49,14 +49,12 @@
   .submit-row .generate-button { flex-shrink: 0; min-width: 116px; max-width: calc(100% - 44px); padding: 8px 10px; gap: 6px; font-size: 12px; white-space: normal; }
   .uncertain-bar { justify-content: flex-start; padding: 7px 12px; font-size: 11px; }
   .uncertain-bar .secondary { min-height: 30px; padding: 5px 8px; font-size: 11px; }
-  .login-shell { padding: 20px; }
+  .login-shell { padding: calc(20px + env(safe-area-inset-top, 0px)) max(20px, env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) max(20px, env(safe-area-inset-left, 0px)); }
 }
 @media (max-width: 420px) {
   .brand > span { display: none; }
 }
 @media (max-height: 500px) {
-  .app-header { height: 44px; flex-basis: 44px; }
-  .account-balance-panel { top: 42px; }
   .settings-header { height: 42px; flex-basis: 42px; }
   .side-rail { padding-top: 5px; padding-bottom: 5px; gap: 4px; }
   .canvas-toolbar { min-height: 32px; }
@@ -87,7 +85,6 @@
   .mobile-badge { position: absolute; top: 6px; left: calc(50% + 6px); min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px;
     background: #d37a83; color: #fff; font-size: 10px; line-height: 17px; text-align: center; }
   .side-rail, .settings-scrim, .header-comfy, .header-actions > .icon-button, .user-label { display: none !important; }
-  .app-header { height: 48px; flex-basis: 48px; }
   /* Panels (results, settings, tags, advice) take the whole area above the bar. */
   .settings-panel { position: absolute; inset: 0; left: 0 !important; width: 100% !important; z-index: 5; box-shadow: none; border-right: 0; }
   /* ComfyUI page: full screen with the bar at the bottom. */
@@ -215,16 +212,26 @@
   .result-actions { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
   .results-page .pager { display: flex; align-items: center; justify-content: center; gap: 16px; padding: 8px 0; }
   /* An opened image fills the 「出图」 area; prompts and the generate bar step aside. */
-  .is-mobile .main-column:has(.saved-results) .canvas-region { height: calc(100dvh - 48px - 58px - 8px); }
+  .is-mobile .main-column:has(.saved-results) .canvas-region { height: calc(100dvh - var(--header-h) - env(safe-area-inset-top, 0px) - 58px - env(safe-area-inset-bottom, 0px) - 8px); }
   .is-mobile .main-column:has(.saved-results) .prompt-dock,
   .is-mobile .main-column:has(.saved-results) .submit-row { display: none; }
 }
 
 /* Unified Multi-Workspace Responsive Refinements */
-@media (max-width: 1080px) {
-  .top-nav-item { padding: 0 9px; font-size: 12.5px; }
+@media (min-width: 761px) and (max-width: 1120px) {
+  :root { --header-px: 12px; }
+  .app-header { gap: 8px; }
   .header-left { gap: 10px; }
-  .brand-sub { display: none; }
+  .header-actions { gap: 6px; }
+  .brand-sub, .header-actions .user-label { display: none; }
+  .top-nav-item { padding: 0 9px; font-size: 12.5px; }
+}
+
+@media (min-width: 761px) and (max-width: 960px) {
+  .brand > span { display: none; }
+  .account-balance-label { display: none; }
+  .comfy-gpu-pill { max-width: 148px; padding: 0 9px; }
+  .top-nav-item { padding: 0 8px; }
 }
 
 @media (max-width: 900px) {
@@ -240,7 +247,9 @@
 }
 
 @media (max-width: 760px) {
-  .app-header { padding: 0 10px; height: 48px; flex-basis: 48px; }
+  :root { --header-h: 48px; --header-px: 10px; }
+  .app-header { gap: 8px; }
+  .header-actions { flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
   .page-header { padding: 0 10px; }
   .page-scroll { padding: 12px 12px 24px; }
   .novelai-gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -251,11 +260,15 @@
   .gallery-card-actions .icon-button { width: 28px; height: 28px; flex-basis: 28px; }
   .page-container .saved-experiment-list .history-list { grid-template-columns: minmax(0, 1fr); }
   .comfy-gpu-popover, .tasks-popover {
-    top: 52px;
-    left: 10px;
-    right: 10px;
+    top: calc(var(--header-h) + env(safe-area-inset-top, 0px) + 4px);
+    left: max(10px, env(safe-area-inset-left, 0px));
+    right: max(10px, env(safe-area-inset-right, 0px));
     width: auto;
-    max-height: calc(100dvh - 120px);
+    max-height: calc(100dvh - var(--header-h) - env(safe-area-inset-top, 0px) - 76px - env(safe-area-inset-bottom, 0px));
   }
   .comfy-probe.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-height: 500px) {
+  :root { --header-h: 44px; }
 }

@@ -3,7 +3,7 @@
   font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
   color-scheme: dark;
   color: var(--text);
-  background: var(--bg-canvas);
+  background-color: var(--bg-surface);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 
@@ -51,13 +51,15 @@
   --radius-lg: 12px;
   --radius-pill: 999px;
   --header-h: 52px;
+  --header-px: 16px;
   --ctrl-h: 34px;
   --ctrl-sm-h: 30px;
   --shadow-popover: 0 16px 40px rgba(4, 6, 12, 0.65);
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; background: var(--bg-canvas); color: var(--text); }
+html, body { background-color: var(--bg-surface); }
+body { margin: 0; min-width: 320px; color: var(--text); }
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
 button:disabled { cursor: not-allowed; opacity: .5; }

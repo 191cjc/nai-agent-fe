@@ -1,5 +1,5 @@
 /* Studio (NovelAI) workspace styles */
-.login-shell { min-height: 100vh; padding: 32px; display: flex; flex-direction: column; background: #151720; }
+.login-shell { min-height: 100dvh; padding: calc(32px + env(safe-area-inset-top, 0px)) max(32px, env(safe-area-inset-right, 0px)) calc(32px + env(safe-area-inset-bottom, 0px)) max(32px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; background: #151720; }
 .login-brand, .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 750; color: var(--gold); white-space: nowrap; }
 .login-brand { font-size: 17px; }
 .login-form { width: min(100%, 400px); margin: auto; display: flex; flex-direction: column; gap: 12px; }
@@ -21,7 +21,7 @@
 .account-balance-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--gold); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .account-balance-stale { flex-shrink: 0; color: #f1bc91; font-size: 10px; white-space: nowrap; }
 .account-balance .account-balance-refresh { width: 30px; height: 32px; flex-basis: 30px; }
-.account-balance-panel { position: fixed; top: 50px; right: 12px; z-index: 20; width: min(300px, calc(100vw - 24px)); max-height: min(60dvh, 300px); overflow: auto; overscroll-behavior: contain; padding: 14px; border: 1px solid #5a5347; border-radius: 6px; background: #24242c; box-shadow: 0 8px 24px #090a10aa; color: #d2ced0; font-size: 12px; line-height: 1.5; }
+.account-balance-panel { position: fixed; top: calc(var(--header-h) + env(safe-area-inset-top, 0px) + 6px); right: max(12px, env(safe-area-inset-right, 0px)); z-index: 60; width: min(300px, calc(100vw - 24px)); max-height: min(60dvh, 300px); overflow: auto; overscroll-behavior: contain; padding: 14px; border: 1px solid #5a5347; border-radius: 6px; background: #24242c; box-shadow: 0 8px 24px #090a10aa; color: #d2ced0; font-size: 12px; line-height: 1.5; }
 .account-balance-panel > strong { font-size: 12px; color: var(--gold); }
 .account-balance-panel dl { display: grid; gap: 5px; margin: 10px 0; }
 .account-balance-panel dl > div { display: flex; justify-content: space-between; gap: 15px; }

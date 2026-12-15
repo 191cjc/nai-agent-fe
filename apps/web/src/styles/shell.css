@@ -3,23 +3,30 @@
 /* App Shell & Global Top Header */
 .app-shell {
   height: 100dvh;
+  padding-top: calc(var(--header-h) + env(safe-area-inset-top, 0px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background: var(--bg-canvas);
 }
 
+/* Fixed edge-to-edge solid header so iPadOS/iOS Safari registers a hard top pocket instead of blurring it. */
 .app-header {
-  height: var(--header-h);
-  flex: 0 0 var(--header-h);
-  padding: 0 16px;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  width: 100%;
+  height: calc(var(--header-h) + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) max(var(--header-px), env(safe-area-inset-right, 0px)) 0 max(var(--header-px), env(safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--line-subtle);
-  background: var(--bg-surface);
+  background-color: var(--bg-surface);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  z-index: 30;
+  z-index: 50;
+  isolation: isolate;
 }
 
 .header-left {
@@ -53,10 +60,18 @@
   align-items: stretch;
   gap: 2px;
   height: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.top-nav::-webkit-scrollbar {
+  display: none;
 }
 
 .top-nav-item {
   position: relative;
+  flex: 0 0 auto;
   transition: background-color 90ms ease, color 90ms ease;
   display: inline-flex;
   align-items: center;
@@ -65,10 +80,13 @@
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;
-  color: var(--text-secondary);
+  color: #cfd3de;
   font-size: 13px;
   font-weight: 550;
   white-space: nowrap;
+}
+.top-nav-item:focus-visible {
+  outline-offset: -2px;
 }
 .top-nav-item:hover {
   color: var(--text);
@@ -101,6 +119,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .header-btn {
@@ -142,6 +161,15 @@
   font-size: 12px;
   font-weight: 600;
   max-width: 230px;
+  white-space: nowrap;
+}
+.comfy-gpu-pill > span:not(.comfy-gpu-dot) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.comfy-gpu-pill > svg {
+  flex-shrink: 0;
 }
 .comfy-gpu-pill:hover {
   border-color: var(--line-strong);
@@ -158,11 +186,11 @@
 .comfy-gpu-popover,
 .tasks-popover {
   position: fixed;
-  top: calc(var(--header-h) + 6px);
-  right: 14px;
+  top: calc(var(--header-h) + env(safe-area-inset-top, 0px) + 6px);
+  right: max(14px, env(safe-area-inset-right, 0px));
   z-index: 60;
   width: min(440px, calc(100vw - 24px));
-  max-height: calc(100dvh - var(--header-h) - 22px);
+  max-height: calc(100dvh - var(--header-h) - env(safe-area-inset-top, 0px) - 22px);
   display: flex;
   flex-direction: column;
   gap: 10px;
