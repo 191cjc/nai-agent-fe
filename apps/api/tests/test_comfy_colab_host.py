@@ -706,7 +706,8 @@ def test_drive_probe_exit_contract(monkeypatch, tmp_path, mountpoint, readable, 
 
 
 @pytest.mark.parametrize(("sessions", "accepted"), [
-    (SESSION, True), (PRUNED + SESSION.replace(b"A100", b"H100"), True), (EMPTY, False),
+    (SESSION, True), (PRUNED + SESSION.replace(b"A100", b"H100"), True),
+    (SESSION.replace(b"A100", b"L4"), True), (EMPTY, False),
     (SESSION + SESSION, False), (SESSION.replace(b"nai2", b"other"), False),
     (SESSION.replace(b"A100", b"T4"), False), (b"private-sentinel", False),
 ])
@@ -747,3 +748,19 @@ def test_allocate_supports_l4(execute):
     execute.return_value = reply(execute, 0, b"[colab] Session nai2 created.\n")
     assert asyncio.run(ColabHost().allocate("L4")) == "accepted"
     assert execute.call_args.args == (CLI, "new", "-s", "nai2", "--gpu", "L4")
+
+
+@pytest.mark.allow_subprocess
+def test_bridge_script_accepts_every_approved_gpu_and_matches_pin(tmp_path):
+    bridge_bytes = (STAGED / "bridge.sh").read_bytes()
+    assert hashlib.sha256(bridge_bytes).hexdigest() == colab_host._STAGED["bridge.sh"]
+    bridge = bridge_bytes.decode("utf-8")
+    validation = bridge[bridge.index("if [[ $sessions"):bridge.index("unset sessions")]
+    for gpu in colab_host._GPU_BYTES:
+        line = SESSION.replace(b"A100", gpu).decode().rstrip("\n")
+        result = subprocess.run(
+            ["/bin/bash", "--noprofile", "--norc", "-c", validation + "printf accepted"],
+            env={"sessions": line, "PATH": str(tmp_path)},
+            cwd=tmp_path, capture_output=True, timeout=2, check=True,
+        )
+        assert result.stdout == b"accepted", f"bridge.sh rejected approved GPU {gpu!r}"

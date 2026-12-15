@@ -32,7 +32,7 @@ _BRIDGE_UNIT = "novelai-colab-bridge@nai2.service"
 _EXTERNAL_UNIT = "novelai-grab-nai2.service"
 _ASSIGNMENT_KEY = secrets.token_bytes(32)
 _STAGED = {
-    "bridge.sh": "46772b79237607d1c93750e678aab0ec794f88c503090f299d5bf884e679d8a0",
+    "bridge.sh": "d86cc59a0eab57e3b15832ae24ae32a5f5e5c74cca8db4c60f72a21ea3672385",
     "remote-setup.sh": "5a8e87f6fcbda5070aa756d196e28eb35b93864f22a539be2dd17310a7f6bd2a",
     "mount-drive.py": "ebfae985983562b27f27b10222e9e398ffed1141b2b1047f300a61999cb6f08e",
 }

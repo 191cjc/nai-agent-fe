@@ -23,7 +23,7 @@ if [[ $sessions == '[colab] No active sessions found on server.' ]]; then exit 0
 if [[ $sessions =~ ^\[colab\]\ Pruned\ [1-9][0-9]*\ stale\ local\ session\(s\)\.$'\n' ]]; then
   sessions=${sessions#*$'\n'}
 fi
-pattern='^\[nai2\] [A-Za-z0-9][A-Za-z0-9._-]{0,511} \| Hardware: (A100|H100) \| Shape: (Standard|High-RAM) \| Variant: GPU$'
+pattern='^\[nai2\] [A-Za-z0-9][A-Za-z0-9._-]{0,511} \| Hardware: (L4|A100|H100) \| Shape: (Standard|High-RAM) \| Variant: GPU$'
 [[ $sessions =~ $pattern ]] || exit 0
 unset sessions
 
