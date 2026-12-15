@@ -545,6 +545,7 @@ def test_server_check_scene_endpoint(tmp_path: Path, private_key: Path) -> None:
         assert f"模型 {ANIMA_LLLITE_ANY}" in data["missing_models"]
 
 
+@pytest.mark.allow_subprocess
 def test_anima_training_uses_anima_scripts_and_updates_existing_preset(
     tmp_path: Path, private_key: Path,
 ) -> None:
