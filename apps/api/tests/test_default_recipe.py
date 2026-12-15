@@ -25,7 +25,7 @@ from novelai_api.recipe_templates import (
     basic_template,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.slow]
 
 
 @pytest.fixture(scope="module")

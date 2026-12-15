@@ -82,7 +82,7 @@ run_web_lint() {
 case "$mode" in
   fast)
     run_ruff
-    run_pytest -m "unit or contract"
+    run_pytest -m "(unit or contract) and not slow"
     run_deploy_tests
     run_web_test
     run_web_typecheck
@@ -119,7 +119,7 @@ case "$mode" in
       if [[ ${#api_targets[@]} -gt 0 ]]; then
         run_pytest "${api_targets[@]}"
       else
-        run_pytest -m "unit or contract"
+        run_pytest -m "(unit or contract) and not slow"
       fi
     fi
     [[ $need_deploy -eq 1 ]] && run_deploy_tests

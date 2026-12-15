@@ -440,6 +440,7 @@ def test_resolve_style_without_edits_is_identity():
         assert resolve_style(style, {"add": [], "remove": []}) == style
 
 
+@pytest.mark.slow
 def test_basic_template_is_valid_and_clean():
     from novelai_api.recipe_templates import basic_template
 
