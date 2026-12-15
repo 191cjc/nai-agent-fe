@@ -3,7 +3,6 @@
  * id generation, reference finding and bulk-edit helpers. Sampling itself runs on the
  * server (POST /api/dataset-recipes/sample) so previews and generation never disagree.
  */
-import { TAG_ZH } from './prompt-zh'
 import { compilePromptComments, parsePromptTags } from './prompt-weights'
 
 export type Condition =
@@ -302,7 +301,7 @@ const STYLE_NUMBER = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)::/
 const MAX_STYLE_TAG_LENGTH = 300
 
 /** Match recipe_style.py, including names inside zero/negative emphasis groups. */
-function plainStyleTag(tag: string): string {
+export function plainStyleTag(tag: string): string {
   return tag.replace(/(^|[\s,，([{]|(?<=::))[+-]?(?:\d+(?:\.\d+)?|\.\d+)::/g, '$1')
     .replace(/::/g, '').replace(/[{}[\]]/g, '').trim()
 }
@@ -401,20 +400,20 @@ export function validateStyleEdits(edits: StyleEdits, label: string, scope: 'sty
 }
 
 /** Use the prompt editor's numeric-weight parser before comparing/displaying a tag. */
-function plainTag(tag: string): string {
+export function plainTag(tag: string): string {
   const parsed = parsePromptTags(tag)
   return parsed.length === 1 ? parsed[0].text.trim() : tag.trim()
 }
 
-function tagKey(tag: string): string {
+export function tagKey(tag: string): string {
   return plainTag(tag).replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
-const SLOT_PLACEHOLDER = /\{([a-z0-9][a-z0-9-]*)\}/g
+export const SLOT_PLACEHOLDER = /\{([a-z0-9][a-z0-9-]*)\}/g
 export const ORIGINAL_PROMPT_PLACEHOLDER = '{原提示词}'
 
 /** Editing can temporarily leave invalid syntax; display helpers must keep rendering. */
-function displayOptionTags(text: string): string[] {
+export function displayOptionTags(text: string): string[] {
   try { return splitStyleTags(text) } catch { return splitTags(text) }
 }
 
@@ -637,55 +636,6 @@ export function bulkStyleTags(options: RecipeOption[], patterns: string[], mode:
   }
   const changed = plans.filter(plan => plan.changed).length
   return [changed, plans.length - changed]
-}
-
-/** Gloss of one plain tag: recipe glossary first, then the built-in dictionary. */
-export function glossTag(recipe: Recipe, tag: string): string | null {
-  const plain = plainTag(tag)
-  const key = tagKey(plain)
-  if (!key) return null
-  return recipe.glossary?.[key] ?? recipe.glossary?.[plain] ?? TAG_ZH[key] ?? null
-}
-
-/** Tags of a text with `{slot}` placeholders substituted by a representative word. */
-function glossTemplate(recipe: Recipe, text: string): Array<{ tag: string; zh: string | null }> {
-  return displayOptionTags(text).map(tag => {
-    const plain = plainStyleTag(tag.replace(SLOT_PLACEHOLDER, '').trim())
-    const placeholder = /\{([a-z0-9-]+)\}/.exec(tag)
-    const slot = placeholder ? recipe.slots?.find(item => item.id === placeholder[1]) : undefined
-    const base = glossTag(recipe, plain)
-    return { tag, zh: base === null ? null : `${slot ? `[${slot.label || slot.id}]` : ''}${base}` }
-  })
-}
-
-export function glossOption(recipe: Recipe, option: RecipeOption): Array<{ tag: string; zh: string | null }> {
-  return glossTemplate(recipe, option.tags ?? '').map(item => {
-    const binding = option.attributes?.find(attribute => styleTagKey(attribute.target) === styleTagKey(item.tag))
-    const slot = binding ? recipe.slots?.find(value => value.id === binding.slot) : undefined
-    return slot && item.zh !== null ? { ...item, zh: `[${slot.label || slot.id}]${item.zh}` } : item
-  })
-}
-
-/** Every English tag in the recipe that has no gloss (deduplicated, placeholders removed). */
-export function missingGlosses(recipe: Recipe): string[] {
-  const missing = new Set<string>()
-  const check = (tag: string) => {
-    const plain = plainStyleTag(tag.replace(SLOT_PLACEHOLDER, '').replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, '').trim())
-    if (plain && glossTag(recipe, plain) === null) missing.add(plain)
-  }
-  for (const part of recipe.partitions) {
-    for (const option of part.options) {
-      displayOptionTags(option.tags ?? '').forEach(check)
-      for (const key of ['content_add', 'remove_tags', 'style_add', 'style_remove', 'negative_add', 'negative_remove'] as const) option.effects?.[key]?.flatMap(displayOptionTags).forEach(check)
-      option.style_add_templates?.forEach(template => displayOptionTags(template.replaceAll(ORIGINAL_PROMPT_PLACEHOLDER, '')).forEach(check))
-    }
-  }
-  for (const rule of recipe.rules ?? []) {
-    for (const key of ['content_add', 'remove_tags', 'style_add', 'style_remove', 'negative_add', 'negative_remove'] as const) rule.effects[key]?.flatMap(displayOptionTags).forEach(check)
-  }
-  for (const slot of recipe.slots ?? []) for (const value of slot.values) check(value.tag)
-  for (const binding of recipe.style_tags ?? []) check(binding.tag)
-  return [...missing]
 }
 
 // ------------------------------------------------------------------ references

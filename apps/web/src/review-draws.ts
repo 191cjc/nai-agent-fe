@@ -1,5 +1,6 @@
 import type { GenerationView } from './api'
-import { glossOption, optionSlotIds, type DatasetRecipeSnapshot } from './recipe'
+import { optionSlotIds, type DatasetRecipeSnapshot } from './recipe'
+import { glossOption } from './recipe-gloss'
 import { retainedImageIndexes } from './result-images'
 
 export const ALL_DRAW_SCOPES = 'all'

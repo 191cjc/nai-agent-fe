@@ -4,12 +4,13 @@ import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, Dices, Download, E
 import { ApiFailure, errorText, type SearchResults, type WorkspaceApi } from './api'
 import {
   DEFAULT_REGIONS, EFFECT_LABELS, LIST_EFFECTS, SKIP_REASONS, bulkAllowOptions, bulkCondition, bulkListEffect, bulkWeight,
-  clone, deleteOption, deletePartition, describeCondition, describeEffects, emptyRecipe, findReferences, glossOption, glossTag,
-  attributeIssues, bulkStyleTags, expandStylePattern, missingGlosses, moveOrCopy, newId, normalizeRecipeAttributes, normalizeStyleTags, optionAttributeTargets, optionLabel, optionRef, optionSlotIds, previewStyle, resolveOptionPreview, splitStyleTags, splitTags, stylePatternIssues, styleTagKey, targetOptions, validateStylePattern,
+  clone, deleteOption, deletePartition, describeCondition, describeEffects, emptyRecipe, findReferences,
+  attributeIssues, bulkStyleTags, expandStylePattern, moveOrCopy, newId, normalizeRecipeAttributes, normalizeStyleTags, optionAttributeTargets, optionLabel, optionRef, optionSlotIds, previewStyle, resolveOptionPreview, splitStyleTags, splitTags, stylePatternIssues, styleTagKey, targetOptions, validateStylePattern,
   type BulkTarget, type Condition, type Effects, type ListEffect, type Partition, type Recipe, type RecipeOption, type RecipeSummary,
   CORE_PARTITION_GROUPS, PARTITION_GROUP_LABELS, defaultIncludeGroups, omittedGroupsFromIncluded, partitionGroup, recipePresentGroups,
   type PartitionGroup, type Rule, type SampleItem, type SampleResult, type DatasetRecipeSnapshot, type RecipeReference,
 } from './recipe'
+import { glossOption, glossTag, missingGlosses } from './recipe-gloss'
 import {
   WEIGHT_POLICY_LABELS, defaultComfyWeightPolicy, mapSampleForComfy,
   type ComfyApplyOptions, type StudioApplyOptions, type StudioDraftInput, type WeightPolicy,
