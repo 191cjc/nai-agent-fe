@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support.db import clone_migrated_db
 from test_comfy_servers import FakeConnector, host_key, private_key  # noqa: F401
 from test_generations import login
 
@@ -34,9 +35,7 @@ SCRIPT_NAMES = {scripts.BASE: "base", scripts.NODE: "node", scripts.MODEL: "mode
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    instance = Database(tmp_path / "state" / "novelai.sqlite3")
-    instance.migrate()
-    return instance
+    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 class ProvisionSession:
@@ -387,6 +386,7 @@ def shell(tmp_path: Path):
     return run, calls, remote, tmp_path / "install"
 
 
+@pytest.mark.allow_subprocess
 def test_base_and_node_scripts_install_once(shell) -> None:
     run, calls, _remote, directory = shell
     args = (str(directory), "https://github.com/Comfy-Org/ComfyUI.git", "",
@@ -418,6 +418,7 @@ def test_base_and_node_scripts_install_once(shell) -> None:
     assert not [line for line in calls() if line.startswith("git clone")]
 
 
+@pytest.mark.allow_subprocess
 def test_base_script_falls_back_to_system_pip_without_ensurepip(shell) -> None:
     run, calls, _remote, directory = shell
     result = run(scripts.BASE, str(directory), "https://github.com/Comfy-Org/ComfyUI.git", "",
@@ -429,6 +430,7 @@ def test_base_script_falls_back_to_system_pip_without_ensurepip(shell) -> None:
     assert any(line.startswith("venv-python -m pip install") for line in made)
 
 
+@pytest.mark.allow_subprocess
 def test_model_script_resumes_verifies_and_skips(shell) -> None:
     run, calls, remote, directory = shell
     data = os.urandom(300_000)
@@ -464,6 +466,7 @@ def test_model_script_resumes_verifies_and_skips(shell) -> None:
     assert not (directory / "ComfyUI" / "models" / "loras" / "model.safetensors.part").exists()
 
 
+@pytest.mark.allow_subprocess
 def test_start_and_stop_scripts_manage_one_background_process(shell) -> None:
     run, _calls, _remote, directory = shell
     assert run(scripts.START, str(directory), "8188").returncode == 41
@@ -632,6 +635,7 @@ def test_provisioning_uploads_missing_library_loras_once(
         del ProvisionSession.put_file
 
 
+@pytest.mark.allow_subprocess
 def test_lora_scripts_detect_present_and_verify_uploads(shell) -> None:
     run, _calls, _remote, directory = shell
     data = b"synthetic lora bytes"
@@ -659,6 +663,7 @@ esac
 """
 
 
+@pytest.mark.allow_subprocess
 def test_lora_fetch_drive_script_copies_from_the_mirror(shell, tmp_path: Path) -> None:
     run, calls, remote, directory = shell
     data = b"synthetic mirrored lora"
@@ -795,6 +800,7 @@ def test_lora_drive_setting_is_validated() -> None:
             validate_lora_drive(bad)
 
 
+@pytest.mark.allow_subprocess
 def test_node_script_installs_github_archive_once(shell, tmp_path: Path) -> None:
     import tarfile
 

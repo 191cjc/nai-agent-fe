@@ -212,6 +212,7 @@ def synthetic(monkeypatch, tmp_path):
     ("error", False), ("kernel_error", False), ("refused", False), ("twice", False),
     ("drift", False), ("unexpected_input", False),
 ])
+@pytest.mark.allow_subprocess
 def test_private_mount_helper(synthetic, case, expected, capsys, caplog):
     children = synthetic(case)
     consent = AsyncMock()
@@ -227,6 +228,7 @@ def test_private_mount_helper(synthetic, case, expected, capsys, caplog):
 
 
 @pytest.mark.parametrize("action", ["confirm", "cancel", "expire", "replace"])
+@pytest.mark.allow_subprocess
 def test_only_signal_after_confirmation_and_reap(synthetic, tmp_path, action):
     children = synthetic("challenge")
 
@@ -268,6 +270,7 @@ def test_only_signal_after_confirmation_and_reap(synthetic, tmp_path, action):
     FAKE_CLI, "print('private-sentinel')", "print('ok\\nprivate-sentinel')",
     "print('consent ' + 'x' * 100000)", "import os; os.write(1, b'consent \\xff\\n')",
 ])
+@pytest.mark.allow_subprocess
 def test_invalid_streams_never_reach_callback_or_diagnostics(synthetic, program, capsys, caplog):
     children = synthetic("bad", program)
     consent = AsyncMock()
@@ -279,6 +282,7 @@ def test_invalid_streams_never_reach_callback_or_diagnostics(synthetic, program,
     assert "private-sentinel" not in caplog.text
 
 
+@pytest.mark.allow_subprocess
 def test_deadline_kills_unresponsive_child(synthetic, monkeypatch):
     children = synthetic("stall", "import time; time.sleep(20)")
     monkeypatch.setattr(colab_mount, "_DEADLINE", 0.2)
@@ -327,6 +331,7 @@ def test_default_consent_rejects_untrusted_urls_without_policy(isolated, url):
     assert not valid_consent_url(url)
 
 
+@pytest.mark.allow_subprocess
 def test_private_mount_helper_works_without_policy_file(isolated, synthetic):
     isolated.unlink()
     children = synthetic("challenge")

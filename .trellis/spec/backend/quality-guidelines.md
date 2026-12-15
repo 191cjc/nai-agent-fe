@@ -19,10 +19,28 @@ point `UV_PROJECT_ENVIRONMENT` at a separate 3.14 environment:
 
 ```sh
 uv sync --frozen --extra test --extra lint
-env -u NAI_NOVELAI_MCP_TOKEN -u NAI_CODEX_API_KEY -u NAI_DANBOORU_SEARCH_API_KEY -u OPENAI_API_KEY -u CODEX_API_KEY uv run --frozen --extra test --extra lint python -m pytest -q
+env -u NAI_NOVELAI_MCP_TOKEN -u NAI_CODEX_API_KEY -u NAI_DANBOORU_SEARCH_API_KEY -u NAI_GPT_IMAGE_API_KEY -u NAI_GEMINI_RELAY_TOKEN -u OPENAI_API_KEY -u CODEX_API_KEY uv run --frozen --extra test --extra lint python -m pytest -q
 uv run --frozen --extra lint ruff check src tests
 uv lock --check --offline
 ```
+
+Prefer the unified low-priority gate from the repository root (`nice -n 15`,
+`ionice -c 2 -n 7`, scrubs all `NAI_*`, `OPENAI_API_KEY` and `CODEX_API_KEY`):
+
+```sh
+./scripts/check.sh fast      # ruff + unit/contract pytest + deploy tests + web test/typecheck
+./scripts/check.sh security  # security/migration pytest
+./scripts/check.sh changed   # gates scoped to git status paths
+./scripts/check.sh full      # full suite (add --parallel only when host is idle)
+```
+
+`tests/conftest.py` enforces strict offline guards (`httpx`, `urllib.request`,
+`asyncssh`, non-loopback sockets plus reserved Colab bridge ports `2302` and
+`2400-2410`, and `subprocess` unless marked `@pytest.mark.allow_subprocess`;
+loopback SSH tests require `@pytest.mark.allow_loopback_ssh`). Standard
+`database` fixtures clone a session-scoped pre-migrated SQLite template via
+`tests/support/db.py::clone_migrated_db`; explicit migration, upgrade, umask,
+symlink and permission tests must still call `Database.migrate()` directly.
 
 Disk-store tests exercise the real 3 GiB free-space reserve. Create private
 disposable test, build and release-verification directories under `/var/tmp`,

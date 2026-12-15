@@ -1,5 +1,7 @@
 """Conflict-negative classifier on synthetic tag lists."""
 
+import pytest
+
 from novelai_api.comfy.feature_conflicts import (
     CLOTHING_WEIGHT,
     CONFLICT_WEIGHT,
@@ -7,6 +9,8 @@ from novelai_api.comfy.feature_conflicts import (
     classify,
     conflict_tags,
 )
+
+pytestmark = pytest.mark.unit
 
 
 def tags(text: str) -> list[str]:

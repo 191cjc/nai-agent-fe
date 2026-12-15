@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from support.db import clone_migrated_db
 from test_comfy_provision import ready_server
 from test_comfy_retention import FakeDrive
 from test_comfy_servers import FakeConnector, private_key  # noqa: F401
@@ -50,9 +51,7 @@ PNG = two_pixel_png()
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    instance = Database(tmp_path / "state" / "novelai.sqlite3")
-    instance.migrate()
-    return instance
+    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 class TrainingSession:
@@ -460,6 +459,7 @@ def test_website_retention_pins_explicit_epoch_and_requires_success(
             assert any(cmd[0] == "copyto" and cmd[1] == str(local) for cmd in drive.commands)
 
 
+@pytest.mark.allow_subprocess
 def test_status_script_emits_numbers_and_names_only(tmp_path: Path) -> None:
     work = tmp_path / "work"
     (work / "out").mkdir(parents=True)

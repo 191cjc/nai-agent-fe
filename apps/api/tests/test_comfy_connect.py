@@ -7,6 +7,7 @@ from pathlib import Path
 import asyncssh
 import pytest
 from fastapi.testclient import TestClient
+from support.db import clone_migrated_db
 from test_comfy_colab import Host, wait_status
 from test_comfy_provision import shell  # noqa: F401
 from test_comfy_servers import host_key, private_key  # noqa: F401
@@ -132,9 +133,7 @@ class FakeHostConnector:
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    instance = Database(tmp_path / "state" / "novelai.sqlite3")
-    instance.migrate()
-    return instance
+    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 def client_for(database: Database, connector) -> TestClient:
@@ -431,6 +430,7 @@ def test_connect_without_custom_image_uses_default_dir_and_reports_failures(
         assert changed.status_code == 409 and changed.json()["code"] == "ssh_host_key_mismatch"
 
 
+@pytest.mark.allow_subprocess
 def test_node_script_treats_existing_custom_image_node_as_installed(shell) -> None:  # noqa: F811
     run, calls, _remote, directory = shell
     assert run(scripts.BASE, str(directory), "https://github.com/Comfy-Org/ComfyUI.git", "",

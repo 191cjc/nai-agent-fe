@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from support.db import clone_migrated_db
 from test_dataset_runs import dataset
 from test_generations import INPUT, ORIGIN, login, wait_finished
 from test_thumbnails import png
@@ -34,9 +35,7 @@ class SyntheticProvider:
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    value = Database(tmp_path / "state" / "purge.sqlite3")
-    value.migrate()
-    return value
+    return clone_migrated_db(tmp_path / "state" / "purge.sqlite3")
 
 
 def finished_dataset(client: TestClient, *, items=2, samples=2) -> tuple[str, list[dict]]:

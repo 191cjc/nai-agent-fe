@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support.db import clone_migrated_db
 from test_generations import login
 
 from novelai_api.app import create_app
@@ -46,9 +47,7 @@ UI_FORMAT = {"last_node_id": 9, "nodes": [{"id": 3, "type": "KSampler"}], "links
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    instance = Database(tmp_path / "state" / "novelai.sqlite3")
-    instance.migrate()
-    return instance
+    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 def test_detects_editable_inputs_and_requirements() -> None:

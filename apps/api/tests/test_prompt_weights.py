@@ -2,6 +2,8 @@ import pytest
 
 from novelai_api.prompt_weights import strip_prompt_weights
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.mark.parametrize(("source", "expected"), [
     ("6::white hair::, red eyes", "white hair, red eyes"),

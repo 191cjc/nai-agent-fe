@@ -36,6 +36,8 @@ from novelai_api.comfy.scene import (
     repaint_seed,
 )
 
+pytestmark = pytest.mark.unit
+
 FIXTURES = Path(__file__).parent / "fixtures" / "comfy_scene"
 HEILONG, BAILONG, MIYA = (f"00000000-0000-4000-8000-00000000000{i}" for i in (1, 2, 3))
 PRESETS = {preset_id: CharacterPreset(id=preset_id, **seed.model_dump())

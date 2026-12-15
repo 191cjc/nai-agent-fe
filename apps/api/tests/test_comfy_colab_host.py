@@ -710,6 +710,7 @@ def test_drive_probe_exit_contract(monkeypatch, tmp_path, mountpoint, readable, 
     (SESSION + SESSION, False), (SESSION.replace(b"nai2", b"other"), False),
     (SESSION.replace(b"A100", b"T4"), False), (b"private-sentinel", False),
 ])
+@pytest.mark.allow_subprocess
 def test_ssh_only_staging_accepts_only_one_supported_session(tmp_path, sessions, accepted):
     bridge = (STAGED / "bridge.sh").read_text()
     remote = (STAGED / "remote-setup.sh").read_text()

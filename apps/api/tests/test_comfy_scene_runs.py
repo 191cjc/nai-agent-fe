@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support.db import clone_migrated_db
 from test_comfy_runs import (
     ORIGIN,
     ComfyConnector,
@@ -100,9 +101,7 @@ class SceneConnector(ComfyConnector):
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    instance = Database(tmp_path / "state" / "novelai.sqlite3")
-    instance.migrate()
-    return instance
+    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 def ready_server(client, database, connector, key_path) -> str:

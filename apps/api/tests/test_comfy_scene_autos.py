@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support.db import clone_migrated_db
 from test_comfy_runs import ORIGIN, png, wait_run
 from test_comfy_scene_runs import IMPACT, SceneComfy, SceneConnector, duo_scene, ready_server
 from test_comfy_servers import host_key, private_key  # noqa: F401
@@ -21,9 +22,7 @@ from novelai_api.generations import GeneratedImage
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    instance = Database(tmp_path / "state" / "novelai.sqlite3")
-    instance.migrate()
-    return instance
+    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 def client_with(database: Database, connector, provider) -> TestClient:

@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from support.db import clone_migrated_db
 from test_generations import INPUT, ORIGIN, FakeProvider, client_for, login, wait_finished
 from test_mcp_images import CHARACTER_SCHEMA, POSITION_SCHEMA, SCHEMA, mock_mcp, provider_for
 from test_prompt_comments import modern_sections
@@ -24,9 +25,7 @@ from novelai_api.style_experiments import RunStore
 
 @pytest.fixture
 def database(tmp_path):
-    instance = Database(tmp_path / "private" / "provider-requests.sqlite3")
-    instance.migrate()
-    return instance
+    return clone_migrated_db(tmp_path / "private" / "provider-requests.sqlite3")
 
 
 def native_schema(*, position_mode=True):

@@ -14,6 +14,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from support.db import clone_migrated_db
 from test_generations import INPUT, ORIGIN, login
 
 from novelai_api.app import create_app
@@ -70,9 +71,7 @@ class ReferenceProvider:
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    database = Database(tmp_path / "state" / "character.sqlite3")
-    database.migrate()
-    return database
+    return clone_migrated_db(tmp_path / "state" / "character.sqlite3")
 
 
 def owner(database: Database, label="alice") -> str:

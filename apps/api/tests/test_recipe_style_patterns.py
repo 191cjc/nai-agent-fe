@@ -7,6 +7,8 @@ from test_recipe_attributes import first, recipe_for
 
 from novelai_api.recipe_engine import DatasetRecipe, SampleStyleError, sample
 
+pytestmark = pytest.mark.unit
+
 
 def test_materialized_additions_share_the_content_color_without_an_extra_draw():
     recipe = recipe_for(attributes=[{"slot": "color", "target": "kimono"}])

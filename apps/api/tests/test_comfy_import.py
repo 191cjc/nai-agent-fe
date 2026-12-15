@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from support.db import clone_migrated_db
 from test_generations import login
 
 from novelai_api.app import create_app
@@ -26,9 +27,7 @@ def _png(path: Path, size: tuple[int, int]) -> None:
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    instance = Database(tmp_path / "state" / "novelai.sqlite3")
-    instance.migrate()
-    return instance
+    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 def test_import_creates_completed_run_that_can_be_pruned(database: Database,

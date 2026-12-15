@@ -12,6 +12,8 @@ from novelai_api.style_plan import (
     parse_prompt_tags,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def plan(source: str, ranges: list[dict], *, shared: str = "scene"):
     parameters = GenerationRequest(**{**INPUT, "positive_prompt": shared, "style_prompt": source})

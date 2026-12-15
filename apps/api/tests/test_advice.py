@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from openai_codex_sdk.abort import AbortError
 from openai_codex_sdk.exec import CodexExec, CodexExecArgs
 from openai_codex_sdk.parsing import parse_thread_event
+from support.db import clone_migrated_db
 
 from novelai_api.advice import AdviceFailure, AdviceService, ToolUseAttempt
 from novelai_api.app import create_app
@@ -45,9 +46,7 @@ class FakeRunner:
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    database = Database(tmp_path / "api.sqlite3")
-    database.migrate()
-    return database
+    return clone_migrated_db(tmp_path / "api.sqlite3")
 
 
 def client_for(database: Database, runner=None) -> TestClient:
@@ -681,6 +680,7 @@ def test_sdk_rejects_tool_events_at_any_stream_position(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Uses POSIX process signals")
+@pytest.mark.allow_subprocess
 def test_sdk_tool_event_stops_cli_before_workspace_cleanup(tmp_path: Path) -> None:
     cli = tmp_path / "fake-codex"
     pid_file = tmp_path / "cli.pid"
@@ -725,6 +725,7 @@ def test_sdk_tool_event_stops_cli_before_workspace_cleanup(tmp_path: Path) -> No
 
 @pytest.mark.skipif(os.name != "posix", reason="Uses POSIX process signals")
 @pytest.mark.parametrize("interrupt", ["timeout", "cancel", "shutdown"])
+@pytest.mark.allow_subprocess
 def test_sdk_interruption_stops_cli_before_workspace_cleanup(
     tmp_path: Path, interrupt: str
 ) -> None:

@@ -11,6 +11,8 @@ from pydantic import ValidationError
 
 from novelai_api.recipe_engine import DatasetRecipe, resolve_style, sample, tag_key
 
+pytestmark = pytest.mark.unit
+
 
 def opt(id, tags="", weight=1, **extra):
     return {"id": id, "label": id, "tags": tags, "weight": weight, **extra}

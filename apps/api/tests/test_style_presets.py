@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from support.db import clone_migrated_db
 from test_comfy_provision import ProvisionConnector, client_for
 from test_generations import ORIGIN, login
 
@@ -11,9 +12,7 @@ from novelai_api.db import Database
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    instance = Database(tmp_path / "state" / "novelai.sqlite3")
-    instance.migrate()
-    return instance
+    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 URL = "/api/comfy/style-presets"

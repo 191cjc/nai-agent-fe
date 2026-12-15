@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from support.db import clone_migrated_db
 
 import novelai_api.tags as tags
 from novelai_api.app import create_app
@@ -20,9 +21,7 @@ from novelai_api.tags import SearchFailure, SearchRequest, TagSearch
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    database = Database(tmp_path / "test.sqlite3")
-    database.migrate()
-    return database
+    return clone_migrated_db(tmp_path / "test.sqlite3")
 
 
 def app_client(database: Database, transport: httpx.MockTransport) -> TestClient:

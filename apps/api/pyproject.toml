@@ -35,6 +35,17 @@ novelai_api = ["migrations/*.sql", "comfy/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = ["--strict-markers"]
+markers = [
+    "unit: pure offline unit tests without SQLite or TestClient",
+    "contract: OpenAPI snapshot, cross-layer parity, and repo sync guards",
+    "security: authentication, origin, cookie, permission, symlink, and isolation tests",
+    "migration: explicit SQLite schema migration, upgrade, and backup tests",
+    "integration: offline API/database integration tests",
+    "slow: tests taking more than 1s individually",
+    "allow_subprocess: permit spawning synthetic local subprocesses",
+    "allow_loopback_ssh: permit asyncssh loopback connections on non-reserved ports",
+]
 
 [tool.ruff]
 line-length = 100

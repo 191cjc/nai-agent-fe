@@ -17,6 +17,8 @@ from novelai_api.comfy.retention_drive import DRIVE, RcloneDrive, RetentionError
 from novelai_api.comfy.retention_manifest import Journal, Manifest
 from novelai_api.comfy.retention_website import WEIGHT_PROOF
 
+pytestmark = pytest.mark.unit
+
 
 class FakeDrive(RcloneDrive):
     def __init__(self):
@@ -349,6 +351,7 @@ def test_retention_name_conflict_does_not_replace_or_relabel(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["character", "style"])
+@pytest.mark.allow_subprocess
 def test_retention_cloud_first_native_round_trip(tmp_path, kind):
     presets = []
     adapter = controller(tmp_path, kind=kind, presets=presets)
@@ -379,6 +382,7 @@ def test_retention_cloud_first_native_round_trip(tmp_path, kind):
     assert (tmp_path / "ComfyUI/models/loras" / FINAL.file_name).read_bytes() == b"final"
 
 
+@pytest.mark.allow_subprocess
 def test_retention_remote_proof_requires_clean_exit_and_plain_weight(tmp_path):
     (tmp_path / "out").mkdir()
     remote = tmp_path / "out" / FINAL.file_name

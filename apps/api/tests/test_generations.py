@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
+from support.db import clone_migrated_db
 
 from novelai_api.app import create_app
 from novelai_api.auth import create_token, revoke_token
@@ -77,9 +78,7 @@ class FakeProvider:
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    instance = Database(tmp_path / "data" / "test.sqlite3")
-    instance.migrate()
-    return instance
+    return clone_migrated_db(tmp_path / "data" / "test.sqlite3")
 
 
 def client_for(database: Database, provider=None, cache=None):

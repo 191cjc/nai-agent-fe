@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from support.db import clone_migrated_db
 from test_generations import ORIGIN, login
 from test_purged_images import SyntheticProvider, finished_dataset
 
@@ -20,9 +21,7 @@ URL = "/api/dataset-collections"
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    value = Database(tmp_path / "state" / "collections.sqlite3")
-    value.migrate()
-    return value
+    return clone_migrated_db(tmp_path / "state" / "collections.sqlite3")
 
 
 def make_app(database: Database):

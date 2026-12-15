@@ -19,6 +19,8 @@ from novelai_api.image_results import (
 )
 from novelai_api.thumbnails import ThumbnailBusy, ThumbnailCache, render_thumbnail
 
+pytestmark = pytest.mark.unit
+
 
 def result(store, *, count=1):
     job, owner = str(uuid4()), str(uuid4())

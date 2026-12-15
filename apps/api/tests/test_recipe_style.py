@@ -7,6 +7,8 @@ from novelai_api.generations import DatasetItem
 from novelai_api.recipe_engine import Effects, resolve_style
 from novelai_api.recipe_style import StyleEdits, normalize_style_tags, style_tag_key
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.mark.parametrize(("values", "expected"), [
     (["3::artist:synthetic, watercolor::"],

@@ -151,6 +151,7 @@ def weights(database, name):
     return LoraLibrary(lora_root(database.path)).import_file(source)
 
 
+@pytest.mark.allow_subprocess
 def test_native_serializes_cache_recheck_and_only_fetches_selected(
     database, private_key, shell, tmp_path,
 ):
@@ -199,6 +200,7 @@ def test_native_serializes_cache_recheck_and_only_fetches_selected(
             assert not list(session.cache.glob(".nai-lora-*"))
 
 
+@pytest.mark.allow_subprocess
 def test_native_rejects_unsafe_paths_and_fences_stale_publication(database, shell, tmp_path):
     session = NativeSession(shell, tmp_path, Guard())
     item = weights(database, "verified.safetensors")
@@ -232,6 +234,7 @@ def test_native_rejects_unsafe_paths_and_fences_stale_publication(database, shel
     ("size", "colab_lora_invalid"), ("digest", "colab_lora_invalid"),
     ("symlink", "colab_lora_invalid"), ("ok", None),
 ])
+@pytest.mark.allow_subprocess
 def test_native_scene_and_queue(database, private_key, shell, tmp_path, monkeypatch, fault, code):
     guard = Guard()
     session = NativeSession(shell, tmp_path, guard)

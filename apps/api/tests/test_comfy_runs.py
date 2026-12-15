@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from support.db import clone_migrated_db
 from test_comfy_provision import ProvisionConnector
 from test_comfy_servers import host_key, private_key  # noqa: F401
 from test_comfy_templates import TXT2IMG
@@ -171,9 +172,7 @@ class ComfyConnector(ProvisionConnector):
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    instance = Database(tmp_path / "state" / "novelai.sqlite3")
-    instance.migrate()
-    return instance
+    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 def make_client(database: Database, connector) -> TestClient:

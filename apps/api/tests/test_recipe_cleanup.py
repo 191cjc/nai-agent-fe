@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from support.db import clone_migrated_db
 
 from novelai_api.admin import main as admin_main
 from novelai_api.config import Settings
@@ -14,8 +15,7 @@ from novelai_api.db import Database
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    instance = Database(tmp_path / "synthetic" / "workspace.sqlite3")
-    instance.migrate()
+    instance = clone_migrated_db(tmp_path / "synthetic" / "workspace.sqlite3")
     with instance.connect(write=True) as connection:
         for owner in ("alice", "bob"):
             connection.execute("INSERT INTO users VALUES (?, ?, 1)", (owner, owner))

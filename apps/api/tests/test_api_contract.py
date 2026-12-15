@@ -3,12 +3,15 @@
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from novelai_api.app import create_app
 from novelai_api.auth import create_token
 from novelai_api.config import Settings
 from novelai_api.db import Database
+
+pytestmark = pytest.mark.contract
 
 SNAPSHOT = Path(__file__).resolve().parents[1] / "contracts" / "openapi.json"
 

@@ -1,0 +1,102 @@
+"""Self-checks for the offline test safety net and pre-migrated SQLite template."""
+
+import asyncio
+import os
+import socket
+import sqlite3
+import stat
+import subprocess
+import urllib.request
+from contextlib import closing
+from pathlib import Path
+
+import asyncssh
+import httpx
+import pytest
+from support.db import clone_migrated_db
+
+from novelai_api.db import Database
+
+pytestmark = [pytest.mark.unit, pytest.mark.contract, pytest.mark.security]
+
+
+def test_httpx_and_urllib_are_blocked() -> None:
+    with pytest.raises(AssertionError, match="Live HTTP"):
+        httpx.get("https://example.invalid")
+    with pytest.raises(AssertionError, match="Live HTTP"):
+        urllib.request.urlopen("https://example.invalid")
+
+
+@pytest.mark.parametrize("address", [("192.0.2.1", 443), ("127.0.0.1", 2302), ("127.0.0.1", 2400)])
+def test_external_and_reserved_bridge_sockets_are_blocked(address: tuple[str, int]) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        with pytest.raises(AssertionError, match="forbidden"):
+            sock.connect(address)
+        with pytest.raises(AssertionError, match="forbidden"):
+            sock.connect_ex(address)
+
+
+def test_asyncssh_is_blocked_by_default() -> None:
+    with pytest.raises(AssertionError, match="asyncssh"):
+        asyncssh.connect("127.0.0.1", 2222)
+
+
+@pytest.mark.allow_loopback_ssh
+@pytest.mark.parametrize(
+    ("host", "port"),
+    [("example.invalid", 22), ("127.0.0.1", 2302), ("127.0.0.1", 2405)],
+)
+def test_asyncssh_rejects_external_and_reserved_ports_even_when_loopback_allowed(
+    host: str, port: int
+) -> None:
+    with pytest.raises(AssertionError, match="SSH target forbidden"):
+        asyncssh.connect(host, port)
+
+
+def test_subprocess_is_blocked_by_default() -> None:
+    with pytest.raises(AssertionError, match="subprocess"):
+        subprocess.run(["true"], check=False)
+    with pytest.raises(AssertionError, match="subprocess"):
+        asyncio.run(asyncio.create_subprocess_exec("true"))
+
+
+@pytest.mark.allow_subprocess
+def test_subprocess_allowed_with_explicit_marker() -> None:
+    result = subprocess.run(["/usr/bin/env", "true"], check=False)
+    assert result.returncode == 0
+
+
+def test_sensitive_ambient_env_vars_are_absent() -> None:
+    leaked = [
+        key for key in os.environ
+        if key.startswith("NAI_") or key in {"OPENAI_API_KEY", "CODEX_API_KEY"}
+    ]
+    assert leaked == []
+
+
+def test_clone_migrated_db_matches_fresh_migrate_and_isolates_writes(tmp_path: Path) -> None:
+    fresh = Database(tmp_path / "fresh" / "a.sqlite3")
+    fresh.migrate()
+    cloned_a = clone_migrated_db(tmp_path / "cloned_a" / "a.sqlite3")
+    cloned_b = clone_migrated_db(tmp_path / "cloned_b" / "b.sqlite3")
+
+    if os.name == "posix":
+        assert stat.S_IMODE(cloned_a.path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(cloned_a.path.parent.stat().st_mode) == 0o700
+
+    def snapshot(db_path: Path):
+        with closing(sqlite3.connect(db_path)) as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            journal = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            schema = conn.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_schema "
+                "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+            ).fetchall()
+            return version, journal, schema
+
+    assert snapshot(cloned_a.path) == snapshot(fresh.path)
+
+    with cloned_a.connect(write=True) as conn:
+        conn.execute("INSERT INTO users VALUES ('u1', 'alice', 1)")
+    with cloned_b.connect() as conn:
+        assert conn.execute("SELECT count(*) FROM users").fetchone()[0] == 0

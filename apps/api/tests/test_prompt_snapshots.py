@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from support.db import clone_migrated_db
 from test_generations import INPUT, ORIGIN, login
 from test_style_runs import request as run_request
 
@@ -24,9 +25,7 @@ from novelai_api.style_experiments import RunStore
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    database = Database(tmp_path / "private" / "snapshots.sqlite3")
-    database.migrate()
-    return database
+    return clone_migrated_db(tmp_path / "private" / "snapshots.sqlite3")
 
 
 def client_for(database):

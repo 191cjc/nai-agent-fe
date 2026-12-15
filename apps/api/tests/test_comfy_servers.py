@@ -9,6 +9,7 @@ from pathlib import Path
 import asyncssh
 import pytest
 from fastapi.testclient import TestClient
+from support.db import clone_migrated_db
 from test_generations import login
 
 from novelai_api import admin
@@ -84,9 +85,7 @@ class FakeConnector:
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    instance = Database(tmp_path / "state" / "novelai.sqlite3")
-    instance.migrate()
-    return instance
+    return clone_migrated_db(tmp_path / "state" / "novelai.sqlite3")
 
 
 @pytest.fixture
@@ -285,6 +284,7 @@ def test_quote_command_and_construction_has_no_side_effects(tmp_path: Path) -> N
     assert not (tmp_path / "state").exists()
 
 
+@pytest.mark.allow_loopback_ssh
 def test_asyncssh_connector_pins_host_key_and_authenticates_with_imported_key(
     database: Database, private_key: Path,
 ) -> None:

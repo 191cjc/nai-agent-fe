@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
+from support.db import clone_migrated_db
 from test_generations import INPUT, ORIGIN, FakeProvider, client_for, login, wait_finished
 from test_mcp_images import CHARACTER_SCHEMA, POSITION_SCHEMA, SCHEMA, mock_mcp, provider_for
 from test_prompt_sections import sections_request
@@ -28,9 +29,7 @@ from novelai_api.style_plan import ExperimentRange, create_style_plan, parse_pro
 
 @pytest.fixture
 def database(tmp_path: Path) -> Database:
-    database = Database(tmp_path / "private" / "comments.sqlite3")
-    database.migrate()
-    return database
+    return clone_migrated_db(tmp_path / "private" / "comments.sqlite3")
 
 
 def modern(**changes) -> GenerationRequest:

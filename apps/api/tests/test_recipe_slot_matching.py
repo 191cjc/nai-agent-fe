@@ -7,6 +7,8 @@ from pydantic import ValidationError
 
 from novelai_api.recipe_engine import DatasetRecipe, sample
 
+pytestmark = pytest.mark.unit
+
 
 def linked_recipe(**bottom_settings):
     return {
