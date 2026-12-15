@@ -17,6 +17,12 @@ def main() -> None:
     commands.add_parser("migrate", help="Create/upgrade local SQLite schema")
     backup = commands.add_parser("backup", help="Create a consistent SQLite backup")
     backup.add_argument("output", type=Path)
+    sidecars = commands.add_parser(
+        "backup-sidecars",
+        help="Create a mode-0600 tar.gz of durable 3D pose sidecar JSON directories",
+    )
+    sidecars.add_argument("output", type=Path)
+    sidecars.add_argument("--state-dir", type=Path, default=None)
     create = commands.add_parser("create", help="Issue an access token for one user")
     create.add_argument("--label", required=True)
     commands.add_parser("list", help="List token metadata without secrets")
@@ -78,6 +84,9 @@ def main() -> None:
                                help='JSON: {"name", "workflow"?, "images": [{"path", "seed"?}]}')
     import_images.add_argument("--user", required=True, help="User id or unique label")
     arguments = parser.parse_args()
+    if arguments.command == "backup-sidecars":
+        _backup_sidecars(arguments)
+        return
     if arguments.command == "comfy-import-images":
         _comfy_import_images(parser, arguments)
         return
@@ -221,3 +230,43 @@ def _comfy_import_images(parser: argparse.ArgumentParser, arguments: argparse.Na
     except (ImportRefused, StorageUnavailable, OSError, ValueError) as exception:
         parser.error(f"Cannot import images: {exception}")
     print(json.dumps(result))
+
+
+def _backup_sidecars(arguments: argparse.Namespace) -> None:
+    """Archive durable owner-scoped 3D pose JSON sidecars without reading private text."""
+    import os
+    import stat
+    import tarfile
+
+    from .comfy.pose3d_presets import POSE3D_PRESET_DIRECTORY
+    from .comfy.presets import CHARACTER_BODY_DIRECTORY
+
+    state = (
+        arguments.state_dir.expanduser().resolve()
+        if arguments.state_dir is not None
+        else Settings.from_env().sqlite_path.expanduser().resolve().parent
+    )
+    destination = arguments.output.expanduser().absolute()
+    descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    count = 0
+    try:
+        with os.fdopen(descriptor, "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as archive:
+            for dirname in (CHARACTER_BODY_DIRECTORY, POSE3D_PRESET_DIRECTORY):
+                folder = state / dirname
+                if not folder.exists() and not folder.is_symlink():
+                    continue
+                fst = folder.lstat()
+                if stat.S_ISLNK(fst.st_mode) or not stat.S_ISDIR(fst.st_mode):
+                    continue
+                for entry in sorted(folder.iterdir()):
+                    if entry.suffix != ".json":
+                        continue
+                    est = entry.lstat()
+                    if stat.S_ISLNK(est.st_mode) or not stat.S_ISREG(est.st_mode):
+                        continue
+                    archive.add(entry, arcname=f"{dirname}/{entry.name}", recursive=False)
+                    count += 1
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
+    print(json.dumps({"files": count, "output": str(destination)}))

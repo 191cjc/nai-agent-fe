@@ -423,3 +423,48 @@ def test_evicted_uploaded_pose3d_falls_back_to_source_run_pose(
         assert wait_run(client, run2)["status"] == "completed"
         frozen2 = database.path.parent / "comfy-images" / run2 / POSE_FILE
         assert hashlib.sha256(frozen2.read_bytes()).hexdigest() == render["sha256"]
+
+
+def test_admin_backup_sidecars_archives_only_regular_json_privately(
+    tmp_path: Path, monkeypatch, capsys,
+) -> None:
+    import json
+    import os
+    import stat
+    import sys
+    import tarfile
+
+    from novelai_api import admin
+    from novelai_api.comfy.pose3d_presets import POSE3D_PRESET_DIRECTORY
+    from novelai_api.comfy.presets import CHARACTER_BODY_DIRECTORY
+
+    state = tmp_path / "state"
+    bodies = state / CHARACTER_BODY_DIRECTORY
+    presets = state / POSE3D_PRESET_DIRECTORY
+    bodies.mkdir(parents=True)
+    presets.mkdir(parents=True)
+    (bodies / "abc.json").write_text('{"synthetic": true}', encoding="utf-8")
+    (presets / "u1.json").write_text('[]', encoding="utf-8")
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"secret": "never"}', encoding="utf-8")
+    (bodies / "link.json").symlink_to(outside)
+    (state / "comfy-pose-renders").mkdir()
+    (state / "comfy-pose-renders" / "skip.json").write_text('{}', encoding="utf-8")
+
+    out = tmp_path / "sidecars.tar.gz"
+    monkeypatch.setattr(
+        sys, "argv", ["novelai-admin", "backup-sidecars", str(out), "--state-dir", str(state)],
+    )
+    admin.main()
+    printed = capsys.readouterr().out
+    assert "synthetic" not in printed
+    assert json.loads(printed)["files"] == 2
+    if os.name == "posix":
+        assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    with tarfile.open(out, "r:gz") as archive:
+        assert sorted(archive.getnames()) == [
+            f"{CHARACTER_BODY_DIRECTORY}/abc.json",
+            f"{POSE3D_PRESET_DIRECTORY}/u1.json",
+        ]
+    with pytest.raises(FileExistsError):
+        admin.main()

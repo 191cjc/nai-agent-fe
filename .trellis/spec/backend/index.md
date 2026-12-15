@@ -42,6 +42,7 @@ templates and do not establish project conventions.
 | [Remote ComfyUI](./remote-comfyui-contract.md) | SSH-pinned rented GPU hosts, idempotent provisioning, API-format templates, no-resubmit runs and private image collection | In use |
 | [Host Deployment Contract](./deployment-contract.md) | Nginx/systemd routes, private storage, secrets and recovery | In use |
 | [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | In use |
+| [Deprecation Inventory](./deprecation-inventory.md) | Retired UI surfaces, legacy SDXL paths, and durable sidecar JSON inventory | In use |
 
 ---
 

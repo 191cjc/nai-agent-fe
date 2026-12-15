@@ -211,3 +211,7 @@ so old operation identities can still reconcile after upgrade. Verify with
 synthetic schema16 rows, dependency records and retry operations, including
 repeated migration and foreign-key checks. No real records are read for format
 discovery or testing. Once schema17 has committed, keep its compatible API.
+
+## Durable 3D Pose Sidecar JSON
+
+`comfy-character-bodies/` (`presets.py`) and `comfy-pose3d-presets/` (`pose3d_presets.py`) store durable owner-scoped 3D mannequin metadata beside SQLite to avoid unnecessary schema bumps. Because `novelai-admin backup` snapshots only SQLite (excluding image bytes and sidecars), run `novelai-admin backup-sidecars <dest.tar.gz>` (exclusive `0600` archive, skipping symlinks and ephemeral `comfy-pose-renders/`) alongside SQLite backups.
