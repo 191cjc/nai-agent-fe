@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+      - name: Install Python deps (frozen)
+        env:
+          UV_DEFAULT_INDEX: https://pypi.org/simple
+        run: uv sync --frozen --python 3.14 --extra test --extra lint
+      - name: Install pinned Codex CLI
+        run: npm ci --omit=dev
+      - name: Verify uv.lock
+        run: uv lock --check --offline
+      - name: Ruff lint
+        run: uv run --no-sync ruff check src tests
+      - name: Pytest (offline, parallel)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          mkdir -m 700 -p /var/tmp/ci-api
+          TMPDIR=/var/tmp/ci-api uv run --no-sync python -m pytest -q -n auto -p no:cacheprovider
+
+  deploy-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Run deploy and helper unit tests
+        run: python3 -B -m unittest discover -s deploy/tests -p 'test_*.py'
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install web deps
+        run: npm ci
+      - name: Unit tests
+        run: npm test
+      - name: Lint and typecheck
+        run: npm run lint
+      - name: Production build
+        env:
+          NAI_WEB_BASE_PATH: /novelai/
+        run: npm run build
