@@ -42,6 +42,13 @@ from .loras import (
     LoraStorageFull,
     LoraUploadTooLarge,
 )
+from .pose3d_presets import (
+    ComfyPose3DPresetCreate,
+    ComfyPose3DPresetList,
+    ComfyPose3DPresetView,
+    Pose3DPresetStore,
+)
+from .pose_renders import MAX_POSE_RENDER_BYTES, ComfyPoseRender, PoseRenderStore
 from .presets import (
     CharacterPresetStore,
     ComfyCharacterPresetCreate,
@@ -127,7 +134,9 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
                           styles: StylePresetStore | None = None,
                           autos: AutoBaseService | None = None,
                           uploads: BaseUploadStore | None = None,
-                          training_sets: TrainingSetStore | None = None):
+                          training_sets: TrainingSetStore | None = None,
+                          pose_renders: PoseRenderStore | None = None,
+                          poses3d: Pose3DPresetStore | None = None):
     store = servers.store
     read_errors = {code: {"model": error_model} for code in (401, 404, 422, 503)}
     write_errors = {code: {"model": error_model} for code in (401, 403, 404, 409, 422, 503)}
@@ -537,6 +546,72 @@ def register_comfy_routes(app, keys: KeyStore, servers: ServerService, profiles:
     def comfy_pose_delete(preset_id: UUID, user: Annotated[object, Depends(require_user)]):
         poses.delete(user.id, str(preset_id))
         return Response(status_code=204)
+
+    if poses3d is not None:
+        @app.get("/api/comfy/pose3d-presets", response_model=ComfyPose3DPresetList,
+                 responses={c: {"model": error_model} for c in (401, 422, 503)})
+        def comfy_pose3d_presets(user: Annotated[object, Depends(require_user)]):
+            return ComfyPose3DPresetList(items=poses3d.list(user.id))
+
+        @app.post("/api/comfy/pose3d-presets", status_code=201,
+                  response_model=ComfyPose3DPresetView,
+                  responses={c: {"model": error_model} for c in (401, 403, 409, 422, 503)})
+        def comfy_pose3d_create(payload: ComfyPose3DPresetCreate,
+                                user: Annotated[object, Depends(require_user)]):
+            return poses3d.create(user.id, payload)
+
+        @app.get("/api/comfy/pose3d-presets/{preset_id}", response_model=ComfyPose3DPresetView,
+                 responses=read_errors)
+        def comfy_pose3d_get(preset_id: UUID, user: Annotated[object, Depends(require_user)]):
+            return poses3d.get(user.id, str(preset_id))
+
+        @app.put("/api/comfy/pose3d-presets/{preset_id}", response_model=ComfyPose3DPresetView,
+                 responses=write_errors)
+        def comfy_pose3d_update(preset_id: UUID, payload: ComfyPose3DPresetCreate,
+                                user: Annotated[object, Depends(require_user)]):
+            return poses3d.update(user.id, str(preset_id), payload)
+
+        @app.delete("/api/comfy/pose3d-presets/{preset_id}", status_code=204,
+                    responses=write_errors)
+        def comfy_pose3d_delete(preset_id: UUID, user: Annotated[object, Depends(require_user)]):
+            poses3d.delete(user.id, str(preset_id))
+            return Response(status_code=204)
+
+    if pose_renders is not None:
+        pose_render_types = ("image/png", "image/jpeg", "image/webp")
+
+        @app.post("/api/comfy/pose-renders", status_code=201, response_model=ComfyPoseRender,
+                  responses={c: {"model": error_model}
+                             for c in (401, 403, 413, 415, 422, 503)},
+                  openapi_extra={"requestBody": {"required": True, "content": {
+                      kind: {"schema": {"type": "string", "format": "binary"}}
+                      for kind in pose_render_types}}})
+        async def comfy_pose_render_create(request: Request,
+                                           user: Annotated[object, Depends(require_user)]):
+            kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            if kind not in pose_render_types:
+                raise ComfyFailure(415, "unsupported_media_type",
+                                   "Upload a PNG, JPEG or WebP 3D pose image")
+            body = bytearray()
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > MAX_POSE_RENDER_BYTES:
+                    raise ComfyFailure(413, "comfy_pose_render_too_large",
+                                       "The 3D pose image exceeds 16 MiB")
+            return await asyncio.to_thread(pose_renders.add, user.id, bytes(body))
+
+        @app.get("/api/comfy/pose-renders/{render_id}/image", response_class=Response,
+                 responses={200: {"content": {"image/png": {}}}, **read_errors})
+        def comfy_pose_render_image(render_id: UUID,
+                                    user: Annotated[object, Depends(require_user)]):
+            pose_renders.get(user.id, str(render_id))
+            data = pose_renders.read(user.id, str(render_id))
+            if data is None:
+                raise ComfyFailure(404, "comfy_pose_render_not_found",
+                                   "3D pose image not found")
+            return Response(data, media_type="image/png",
+                            headers={"X-Content-Type-Options": "nosniff",
+                                     "Cache-Control": "no-store"})
 
     @app.get("/api/comfy/scene-draft", response_model=ComfySceneDraftView,
              responses={c: {"model": error_model} for c in (401, 422, 503)})

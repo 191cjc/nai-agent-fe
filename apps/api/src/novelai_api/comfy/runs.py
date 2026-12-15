@@ -326,6 +326,7 @@ class RunStore:
 
     def create_scene(self, user_id: str, payload: ComfySceneRunCreate,
                      characters, base_sha256: str | None = None,
+                     pose3d_sha256: str | None = None,
                      ) -> tuple[str, bytes | None, dict[str, bytes]]:
         """Compile and freeze a scene run. Returns (run_id, pose PNG if newly created)."""
         server = self._servers.get(user_id, str(payload.server_id))
@@ -367,19 +368,21 @@ class RunStore:
         base_seed = scene.seeds.value if scene.seeds.value is not None \
             else secrets.randbelow(2**50)
         try:
-            compiled = compile_scene(scene, presets, base_seed, base_sha256)
+            compiled = compile_scene(scene, presets, base_seed, base_sha256,
+                                     pose3d_sha256=pose3d_sha256)
             if variants is not None:
                 for idx, variant in enumerate(variants):
                     if variant.canvas is not None and (
-                        scene.base is not None or compiled.pose_png is not None
+                        scene.base is not None or compiled.pose_sha256 is not None
                     ):
                         raise SceneError(
                             "comfy_variant_canvas_locked",
-                            "带底图或骨架的场景不能按条切换画布尺寸",
+                            "带底图、骨架或 3D 姿势的场景不能按条切换画布尺寸",
                         )
                     variant_scene = apply_scene_variant(scene, variant.override_dict())
                     variant_compiled = compile_scene(
                         variant_scene, presets, base_seed, base_sha256,
+                        pose3d_sha256=pose3d_sha256,
                     )
                     if idx == 0:
                         compiled = variant_compiled
@@ -758,7 +761,7 @@ class RunStore:
 class RunService:
     def __init__(self, database: Database, store: RunStore, servers: ServerStore,
                  connector: RemoteConnector, images: ComfyImageStore, *, characters=None,
-                 base_reader=None, uploads=None, sync_missing_loras=None,
+                 base_reader=None, uploads=None, pose_renders=None, sync_missing_loras=None,
                  colab: ColabService | None = None,
                  poll_interval: float = 2, tick: float = 1, item_timeout: float = 1800,
                  backoff: tuple[float, float] = (15, 120), missing_checks: int = 3):
@@ -772,6 +775,7 @@ class RunService:
         # (user_id, generation_id, image_index) -> stored NovelAI PNG bytes or None
         self._base_reader = base_reader
         self._uploads = uploads  # BaseUploadStore: owner-uploaded bases
+        self._pose_renders = pose_renders  # PoseRenderStore: browser/uploaded 3D pose PNGs
         self._sync_missing_loras = sync_missing_loras
         self._poll = poll_interval
         self._tick = tick
@@ -871,19 +875,49 @@ class RunService:
         png = output.getvalue()
         return png, hashlib.sha256(png).hexdigest()
 
+    def _pose3d_image(self, user_id: str, scene: ComfyScene, *,
+                      allow_missing: bool = False) -> tuple[bytes, str] | None:
+        """Resolve and verify the owner's 3D pose render PNG matches the canvas."""
+        if scene.pose3d is None or not scene.pose3d.enabled:
+            return None
+        if scene.pose3d.render_id is None:
+            if allow_missing:
+                return b"", "0" * 64
+            raise ComfyFailure(422, "comfy_scene_pose3d_unavailable",
+                               "3D 姿势渲染图未就绪，请重试")
+        data = (
+            self._pose_renders.read(user_id, str(scene.pose3d.render_id))
+            if self._pose_renders else None
+        )
+        if data is None:
+            raise ComfyFailure(404, "comfy_scene_pose3d_unavailable",
+                               "3D 姿势渲染图不可用，请重新渲染姿势")
+        with Image.open(io.BytesIO(data)) as source:
+            size = source.size
+            clean = source.convert("RGB")
+        if size != (scene.canvas.w, scene.canvas.h):
+            raise ComfyFailure(422, "comfy_scene_pose3d_size",
+                               "3D 姿势图尺寸与画布不一致，请重新渲染")
+        output = io.BytesIO()
+        clean.save(output, "PNG")
+        png = output.getvalue()
+        return png, hashlib.sha256(png).hexdigest()
+
     async def create_scene(self, user_id: str, payload: ComfySceneRunCreate) -> ComfyRunDetail:
         if payload.scene.novelai is not None and payload.scene.base is None:
             raise ComfyFailure(422, "comfy_scene_auto_required",
                                "Start full-auto NovelAI scenes through /api/comfy/scene-autos")
         base = await asyncio.to_thread(self._base_image, user_id, payload.scene)
+        pose3d = await asyncio.to_thread(self._pose3d_image, user_id, payload.scene)
         # The run is visible to a running worker as soon as it is inserted; keep the worker
         # off it until its files exist (else the upload finds no base and fails the run).
         self._preparing.add(str(payload.id))
         try:
             run_id, pose_png, masks = await asyncio.to_thread(
                 self.store.create_scene, user_id, payload, self.characters,
-                base[1] if base else None)
-            files = [(POSE_FILE, pose_png)] if pose_png is not None else []
+                base[1] if base else None, pose3d[1] if pose3d else None)
+            pose_bytes = pose_png if pose_png is not None else (pose3d[0] if pose3d else None)
+            files = [(POSE_FILE, pose_bytes)] if pose_bytes is not None else []
             if base is not None:
                 files.append((BASE_FILE, base[0]))
             files.extend((f".{name}", data) for name, data in masks.items())
@@ -905,9 +939,11 @@ class RunService:
             str(figure.character_preset) for figure in scene.figures
             if figure.character_preset is not None})
         base = await asyncio.to_thread(self._base_image, user_id, scene)
+        pose3d = await asyncio.to_thread(self._pose3d_image, user_id, scene)
         try:
             compiled = compile_scene(scene, presets, scene.seeds.value or 0,
-                                     base[1] if base else None)
+                                     base[1] if base else None,
+                                     pose3d_sha256=pose3d[1] if pose3d else None)
         except SceneError as exception:
             raise ComfyFailure(422, exception.code, exception.message) from None
         return ComfySceneCompileResult(graph=compiled.graph,
@@ -945,9 +981,11 @@ class RunService:
             str(figure.character_preset) for figure in scene.figures
             if figure.character_preset is not None})
         base = await asyncio.to_thread(self._base_image, user_id, scene)
+        pose3d = await asyncio.to_thread(self._pose3d_image, user_id, scene, allow_missing=True)
         try:
             compiled = compile_scene(scene, presets, scene.seeds.value or 0,
-                                     base[1] if base else None)
+                                     base[1] if base else None,
+                                     pose3d_sha256=pose3d[1] if pose3d else None)
         except SceneError as exception:
             raise ComfyFailure(422, exception.code, exception.message) from None
         if self._colab is not None and is_colab_target(target):
@@ -1048,8 +1086,10 @@ class RunService:
             return None
         data = await asyncio.to_thread(self.images.read, run["id"], POSE_FILE)
         if data is None or hashlib.sha256(data).hexdigest() != sha:
-            # Re-render from the frozen scene; identical bytes are required.
+            # Re-render 2D skeletons from the frozen scene; 3D poses are browser-rendered.
             scene = ComfyScene.model_validate_json(run["scene_json"])
+            if scene.pose3d is not None and scene.pose3d.enabled:
+                return "comfy_pose_unavailable"
             data = render_pose(scene.canvas, [figure.joints for figure in scene.figures])
             if hashlib.sha256(data).hexdigest() != sha:
                 return "comfy_pose_unavailable"
@@ -1194,8 +1234,14 @@ class RunService:
                     else int(run["base_seed"] or 0)
                 )
                 variant_scene = apply_scene_variant(base_scene, item_override)
+                pose3d_sha = (
+                    run["pose_png_sha256"]
+                    if variant_scene.pose3d is not None and variant_scene.pose3d.enabled
+                    else None
+                )
                 rendered = compile_scene(
                     variant_scene, frozen_presets, item_seed_int, base_sha,
+                    pose3d_sha256=pose3d_sha,
                 ).graph
             else:
                 item_values = dict(values)

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/remote-comfyui-contract.md", "reason": "ComfyUI scene/route/storage contracts"}
+{"file": ".trellis/spec/backend/deployment-contract.md", "reason": "Static asset & npm lockfile rules"}

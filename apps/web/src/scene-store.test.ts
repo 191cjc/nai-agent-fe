@@ -961,3 +961,75 @@ test('per-character GPT/Gemini negative LoRA precedence and figure slice overrid
   assert.equal(store.draft.figures[0].negative_lora, null)
   assert.equal(store.figureNegativeLora(store.draft.figures[0]).lora, 'gemini_style_anima.safetensors')
 })
+
+test('pose3d mode renders on submit, caches unchanged poses, and disables cleanly on base switch', async () => {
+  let renderCalls = 0
+  let uploadCalls = 0
+  let submittedScene: unknown = null
+  const fake = fakeClient({
+    uploadPoseRender: () => {
+      uploadCalls++
+      return Promise.resolve({
+        id: `00000000-0000-4000-8000-00000000000${uploadCalls}`,
+        sha256: 'a'.repeat(64),
+        width: 832,
+        height: 1216,
+        byte_size: 128,
+        created_at: 1,
+      })
+    },
+    createSceneRun: body => {
+      submittedScene = body.scene
+      return Promise.resolve({
+        id: body.id, source_kind: 'scene' as const, server_id: body.server_id, server_name: 's',
+        template_id: null, template_name: body.name ?? '场景', revision: null, values: {}, bindings: [],
+        count: 1, seed_mode: 'random' as const, base_seed: '1', status: 'running' as const,
+        queue_position: 0, succeeded_count: 0, failed_count: 0, error_code: null, error_message: null,
+        cover_image_id: null, image_count: 0, phase: "queued" as const, remote_queue_position: null, server_error: null,
+        created_at: 1, updated_at: 1, finished_at: null, items: [], images: [],
+      })
+    },
+  })
+  const { store } = makeStore({ client: fake.client })
+  store.addFigure()
+  assert.equal(store.draft.figures.length, 2)
+  assert.equal(store.usePose3DMode(() => false), false)
+  assert.equal(store.pose3dActive, false)
+  assert.equal(store.usePose3DMode(() => true), true)
+  assert.equal(store.draft.figures.length, 1)
+  assert.equal(store.pose3dActive, true)
+
+  store.setPose3DRenderer(async () => {
+    renderCalls++
+    return new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' })
+  })
+  store.update(draft => { draft.canvas.w = 832; draft.canvas.h = 1216 })
+
+  await store.run('srv-1')
+  assert.equal(renderCalls, 1)
+  assert.equal(uploadCalls, 1)
+  assert.equal((submittedScene as { pose3d?: { render_id?: string } })?.pose3d?.render_id, '00000000-0000-4000-8000-000000000001')
+
+  // Unchanged pose reuses cached render without re-rendering or re-uploading
+  await store.run('srv-1')
+  assert.equal(renderCalls, 1)
+  assert.equal(uploadCalls, 1)
+
+  // Mirroring changes signature -> re-renders & re-uploads
+  store.mirrorPose3D()
+  await store.run('srv-1')
+  assert.equal(renderCalls, 2)
+  assert.equal(uploadCalls, 2)
+
+  // Switching to direct mode or 2D base disables pose3d while retaining state
+  store.useDirectMode(() => true)
+  assert.equal(store.pose3dActive, false)
+  assert.ok(store.draft.pose3d?.state)
+
+  store.usePose3DMode(() => true)
+  assert.equal(store.pose3dActive, true)
+  store.useUploadedBase({ id: 'u1', width: 832, height: 1216, source_width: 832, source_height: 1216, byte_size: 100, created_at: 1 })
+  assert.equal(store.pose3dActive, false)
+  assert.equal(store.draft.pose3d?.enabled, false)
+  assert.ok(store.draft.pose3d?.state)
+})

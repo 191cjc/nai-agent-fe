@@ -51,6 +51,26 @@ ANIMA_VAE = "qwen_image_vae.safetensors"
 ANIMA_STYLE_LORA = "aoqistyle_anima_1208.safetensors"
 ANIMA_LLLITE_ANY = "anima-lllite-any-test-like-v2.safetensors"
 ANIMA_LLLITE_INPAINT = "anima-lllite-inpainting-v2.safetensors"
+ANIMA_3DPOSE_OUTLINE = "anima_3dpose_outline_7000.safetensors"
+ANIMA_3DPOSE_0PX = "anima_3dpose_6200.safetensors"
+POSE3D_BONES = frozenset({
+    "hips", "spine", "chest", "upperChest", "neck", "head",
+    "leftEye", "rightEye", "jaw",
+    "leftShoulder", "leftUpperArm", "leftLowerArm", "leftHand",
+    "rightShoulder", "rightUpperArm", "rightLowerArm", "rightHand",
+    "leftUpperLeg", "leftLowerLeg", "leftFoot", "leftToes",
+    "rightUpperLeg", "rightLowerLeg", "rightFoot", "rightToes",
+    "leftThumbMetacarpal", "leftThumbProximal", "leftThumbDistal",
+    "leftIndexProximal", "leftIndexIntermediate", "leftIndexDistal",
+    "leftMiddleProximal", "leftMiddleIntermediate", "leftMiddleDistal",
+    "leftRingProximal", "leftRingIntermediate", "leftRingDistal",
+    "leftLittleProximal", "leftLittleIntermediate", "leftLittleDistal",
+    "rightThumbMetacarpal", "rightThumbProximal", "rightThumbDistal",
+    "rightIndexProximal", "rightIndexIntermediate", "rightIndexDistal",
+    "rightMiddleProximal", "rightMiddleIntermediate", "rightMiddleDistal",
+    "rightRingProximal", "rightRingIntermediate", "rightRingDistal",
+    "rightLittleProximal", "rightLittleIntermediate", "rightLittleDistal",
+})
 ANIMA_QUALITY = "masterpiece, best quality, score_7, safe"
 ANIMA_NEGATIVE = (
     "worst quality, low quality, score_1, score_2, score_3, artist name, blurry, "
@@ -476,6 +496,91 @@ class ComfySceneStructure(BaseModel):
         return self
 
 
+def _check_vec3(value: tuple[float, float, float], bound: float, label: str
+                ) -> tuple[float, float, float]:
+    for item in value:
+        if not math.isfinite(item) or abs(item) > bound:
+            raise ValueError(f"{label} must be finite within [-{bound:g}, {bound:g}]")
+    return (round(float(value[0]), 5), round(float(value[1]), 5), round(float(value[2]), 5))
+
+
+class ComfyScenePose3DBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    preset: Literal["petite", "standard", "tall", "custom"] = "standard"
+    scale: float = Field(1.0, ge=0.75, le=1.25)
+    head_scale: float = Field(1.0, ge=0.8, le=1.2)
+    bust: float = Field(0.0, ge=-0.03, le=0.06)
+    waist: float = Field(0.95, ge=0.8, le=1.15)
+    hip: float = Field(1.0, ge=0.85, le=1.2)
+    color: str = Field("#5fa2d6", pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+class ComfyScenePose3DCamera(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    position: tuple[float, float, float] = (0.0, 0.92, 2.85)
+    target: tuple[float, float, float] = (0.0, 0.85, 0.0)
+    fov: float = Field(36.0, ge=15.0, le=75.0)
+
+    @field_validator("position", "target")
+    @classmethod
+    def check_vec(cls, value: tuple[float, float, float]) -> tuple[float, float, float]:
+        return _check_vec3(value, 50.0, "Camera coordinate")
+
+
+class ComfyScenePose3DState(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    body: ComfyScenePose3DBody = Field(default_factory=ComfyScenePose3DBody)
+    camera: ComfyScenePose3DCamera = Field(default_factory=ComfyScenePose3DCamera)
+    root_position: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    root_rotation: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    bones: dict[str, tuple[float, float, float]] = Field(default_factory=dict)
+    preset_key: str | None = Field(None, max_length=80)
+    source: Literal["editor", "upload"] = "editor"
+
+    @field_validator("root_position")
+    @classmethod
+    def check_root_pos(cls, value: tuple[float, float, float]) -> tuple[float, float, float]:
+        return _check_vec3(value, 10.0, "Root position")
+
+    @field_validator("root_rotation")
+    @classmethod
+    def check_root_rot(cls, value: tuple[float, float, float]) -> tuple[float, float, float]:
+        return _check_vec3(value, 7.0, "Root rotation")
+
+    @field_validator("bones")
+    @classmethod
+    def check_bones(cls, value: dict[str, tuple[float, float, float]]
+                    ) -> dict[str, tuple[float, float, float]]:
+        if len(value) > 64:
+            raise ValueError("Too many 3D pose bones")
+        cleaned: dict[str, tuple[float, float, float]] = {}
+        for name, angles in value.items():
+            if name not in POSE3D_BONES:
+                raise ValueError(f"Unknown VRM humanoid bone: {name}")
+            cleaned[name] = _check_vec3(angles, 7.0, f"Bone {name}")
+        return cleaned
+
+
+class ComfyScenePose3D(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    model: Literal[
+        "anima_3dpose_outline_7000.safetensors",
+        "anima_3dpose_6200.safetensors",
+    ] = ANIMA_3DPOSE_OUTLINE
+    strength: float = Field(1.0, ge=0.0, le=2.0)
+    start: float = Field(0.0, ge=0.0, le=1.0)
+    end: float = Field(1.0, ge=0.0, le=1.0)
+    render_id: uuid.UUID | None = None
+    state: ComfyScenePose3DState | None = None
+
+    @model_validator(mode="after")
+    def _range(self) -> ComfyScenePose3D:
+        if self.end < self.start:
+            raise ValueError("3D pose end must not be before start")
+        return self
+
+
 class ComfySceneSeeds(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["random", "fixed", "increment"] = "random"
@@ -508,6 +613,7 @@ class ComfyScene(BaseModel):
     # NovelAI-base repaints only (base / novelai); skeleton scenes ignore it.
     structure: ComfySceneStructure = Field(default_factory=ComfySceneStructure)
     novelai: ComfySceneNovelAi | None = None  # set (without base) = full-auto NovelAI base
+    pose3d: ComfyScenePose3D | None = None  # Anima single-figure no-base 3D pose control
     keep_first_pass: bool = False
     seeds: ComfySceneSeeds = Field(default_factory=ComfySceneSeeds)
     count: int = Field(1, ge=1, le=500)
@@ -1785,22 +1891,44 @@ def compile_anima_base_scene(scene: ComfyScene, presets: dict[str, CharacterPres
 
 
 def compile_anima_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
-                        seed: int = 0) -> CompiledScene:
-    """Anima v1.0 single/zero-figure txt2img (+ optional 1.5x AnimeSharp upscale & detailers)."""
+                        seed: int = 0,
+                        pose3d_sha256: str | None = None) -> CompiledScene:
+    """Anima v1.0 single/zero-figure txt2img (+ optional 3D pose LLLite & 1.5x upscale)."""
     figures = scene.figures
+    pose3d = scene.pose3d if (scene.pose3d is not None and scene.pose3d.enabled) else None
     if any(figure.mask for figure in figures):
         raise SceneError("comfy_scene_mask_without_base",
                          "Brush regions require a base picture")
     if len(figures) > 1:
+        if pose3d is not None:
+            raise SceneError("comfy_scene_pose3d_single_only",
+                             "3D 姿势控制目前仅支持单人直出，请保留 1 个人物或关闭 3D 姿势")
         raise SceneError("comfy_scene_anima_base_required",
                          "Anima 多人作图需要底图（请上传底图、从图库选图，"
                          "或开启 NovelAI 自动底图）")
+    if pose3d is not None and pose3d_sha256 is None:
+        raise SceneError("comfy_scene_pose3d_unavailable",
+                         "3D 姿势渲染图不可用，请重新渲染姿势")
     graph = _Graph()
     warnings: list[str] = []
     resolved = [_preset_for(figure, presets) for figure in figures]
     style_model, clip, vae, _unet, loras = _anima_load(graph, scene)
     model = (_anima_figure_model(graph, scene, style_model, 0, resolved[0], loras)
              if figures else style_model)
+    sample_model = model
+    if pose3d is not None and pose3d_sha256 is not None:
+        pose_img = graph.add(POSE_IMAGE, "LoadImage", "3D 姿势图",
+                             image=f"{pose3d_sha256}.png")
+        sample_model = graph.add(
+            CN_APPLY, "AnimaLLLiteApply_sdscripts", "Anima 3D 姿势控制",
+            model=model,
+            lllite_name=pose3d.model,
+            image=pose_img,
+            strength=_round(pose3d.strength),
+            start_percent=_round(pose3d.start),
+            end_percent=_round(pose3d.end),
+            preserve_wrapper=True,
+        )
     latent = graph.add(LATENT, "EmptyLatentImage", "画布",
                        width=scene.canvas.w, height=scene.canvas.h, batch_size=1)
     if figures:
@@ -1812,7 +1940,7 @@ def compile_anima_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
     scheduler = scene.sampler.scheduler or "simple"
     samples = graph.add(FIRST_SAMPLER, "KSampler", seed=seed, steps=scene.sampler.steps,
                         cfg=_round(scene.sampler.cfg), sampler_name=single_sampler,
-                        scheduler=scheduler, denoise=1.0, model=model,
+                        scheduler=scheduler, denoise=1.0, model=sample_model,
                         positive=_text(graph, BASE_TEXT, clip, positive_text),
                         negative=_text(graph, NEGATIVE_TEXT, clip, negative_text),
                         latent_image=latent)
@@ -1855,20 +1983,28 @@ def compile_anima_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
     if scene.hand_detail.enabled:
         final = hand_detail(graph, scene, seed, final, style_model, clip, vae)
     graph.add(SAVE, "SaveImage", filename_prefix="nai_scene/final", images=final)
-    return CompiledScene(graph=graph.nodes, pose_png=None, pose_sha256=None,
+    return CompiledScene(graph=graph.nodes, pose_png=None,
+                         pose_sha256=pose3d_sha256 if pose3d is not None else None,
                          outputs=outputs, seed_node=FIRST_SAMPLER,
                          loras=list(dict.fromkeys(loras)), warnings=warnings)
 
 
 def compile_scene(scene: ComfyScene, presets: dict[str, CharacterPreset],
-                  seed: int = 0, base_sha256: str | None = None) -> CompiledScene:
+                  seed: int = 0, base_sha256: str | None = None,
+                  pose3d_sha256: str | None = None) -> CompiledScene:
+    pose3d_on = scene.pose3d is not None and scene.pose3d.enabled
     if is_anima_checkpoint(scene.sampler.checkpoint):
         if scene.base is not None:
+            if pose3d_on:
+                raise SceneError("comfy_scene_pose3d_no_base",
+                                 "3D 姿势控制仅用于无底图单人直出，请先移除底图")
             if base_sha256 is None:
                 raise SceneError("comfy_scene_base_unavailable",
                                  "The base image is unavailable")
             return compile_anima_base_scene(scene, presets, seed, base_sha256)
-        return compile_anima_scene(scene, presets, seed)
+        return compile_anima_scene(scene, presets, seed, pose3d_sha256=pose3d_sha256)
+    if pose3d_on:
+        raise SceneError("comfy_scene_pose3d_anima_only", "3D 姿势控制仅支持 Anima 模型")
     if scene.base is not None:
         if base_sha256 is None:
             raise SceneError("comfy_scene_base_unavailable", "The base image is unavailable")

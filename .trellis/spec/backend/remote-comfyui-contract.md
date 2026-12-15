@@ -59,6 +59,15 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
   `revision + 1`. A stale `base_revision` is `409 comfy_scene_draft_conflict` whose
   `ApiError` body adds `current` (the server view). Over 2 MiB canonical JSON is `413
   comfy_scene_draft_too_large`.
+- Single-figure Anima 3D VRM pose control (2026-12-15): `POST /api/comfy/pose-renders`
+  (raw PNG/JPEG/WebP body ≤16 MiB, normalised onto black RGB PNG, owner-scoped private
+  disk store `<state>/comfy-pose-renders/<user_id>/`, deduped by SHA-256, pruned >200) ->
+  `201 ComfyPoseRender`; `GET /api/comfy/pose-renders/{id}/image` -> PNG;
+  `GET|POST|PUT|DELETE /api/comfy/pose3d-presets` (read-only built-ins from
+  `builtin_poses3d.json`, owner-saved presets under `<state>/comfy-pose3d-presets/<user_id>.json`).
+  `ComfyScene.pose3d` wires `AnimaLLLiteApply_sdscripts` (`anima_3dpose_outline_7000.safetensors` /
+  `anima_3dpose_6200.safetensors`) before first-pass `KSampler` only (not upscale pass),
+  freezing the render into the run's `.pose.png` with SHA-256 verification.
 - All API models carry a `Comfy` prefix. A plain `RunCreate` collided with the
   style-experiment schema and silently renamed it in OpenAPI.
 
@@ -833,6 +842,9 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 | Storage below reserve | item `result_storage_unavailable`, no retry |
 | Anima direct scene with a brush mask | 422 `comfy_scene_mask_without_base` |
 | Anima multi-figure without base | 422 `comfy_scene_anima_base_required` |
+| Anima 3D pose on SDXL / with 2D base / >1 figure | 422 `comfy_scene_pose3d_anima_only` / `comfy_scene_pose3d_no_base` / `comfy_scene_pose3d_single_only` |
+| Anima 3D pose render missing or canvas mismatch | 404/422 `comfy_scene_pose3d_unavailable` / 422 `comfy_scene_pose3d_size` |
+| Built-in 3D pose preset modify/delete | 409 `comfy_pose3d_builtin` |
 | Slice non-Anima / incompatible LoRA | 422 `comfy_lora_slice_unsupported` / `comfy_lora_slice_failed` |
 | Slice target filename already exists | 409 `comfy_lora_name_taken` |
 
@@ -841,6 +853,31 @@ and a rented host is a disposable worker reached over SSH (2026-11-16).
 For a mirror hit, verify no website upload. With no mirror, retain the original
 upload path only on unmanaged hosts. A corrupt mirror item must never replace the destination or an
 in-flight SFTP partial.
+
+## Test and training bridge isolation (2026-12-15)
+
+- **Port reservation:** `127.0.0.1:2302` is reserved exclusively for production
+  online drawing (`nai2`). All non-production GPU tasks (ComfyUI image tests,
+  experiments and external LoRA training) MUST bind their SSH-only local bridge
+  to a free port in **`127.0.0.1:2400`–`2410`** (forwarding to remote
+  `127.0.0.1:2223` with the pinned host key, no GPU-side rclone, no LoRA
+  prefetch). Never bind `2302` while running a test or training job.
+- **Pre-grab release policy check:** Before grabbing/renting a GPU or running a
+  GPU task, the assistant must explicitly ask the operator whether to release
+  the GPU after completion or retain it. Never assume either behavior silently.
+- **Session naming:** When `nai2` is already active for production drawing,
+  use a distinct non-`nai2` session name on `2400`–`2410` so `2302` is untouched.
+  When `nai2` is idle and the operator may hand the retained GPU off to online
+  drawing after the task, allocate under session `nai2` while keeping the local
+  bridge on `2400`–`2410` during execution.
+- **Explicit handoff (`2400`–`2410` -> `2302`):** Switch the bridge to
+  `127.0.0.1:2302` only after the operator explicitly requests online use,
+  the prior task and artifact verification have completed, GPU compute is idle,
+  and `2302` is unoccupied. Rebind only the local SSH forward (with website
+  public keys exported via `export_keys.py` and pinned `host_ed25519`) without
+  stopping or recreating the Colab runtime or losing `/content/drive`. Verify
+  actual website-connector login with its own key on `127.0.0.1:2302` and report
+  ComfyUI readiness separately.
 
 ## Tests Required
 

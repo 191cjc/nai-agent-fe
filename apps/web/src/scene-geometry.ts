@@ -1,6 +1,9 @@
 // Scene builder model and pure geometry, including ComfyScene v1 legacy pose data.
 // No imports with runtime effects: this module is loaded directly by `node --test`.
 
+import { normalizePose3D, type ScenePose3D } from './pose3d.ts'
+export type { ScenePose3D } from './pose3d.ts'
+
 export type Point = [number, number]
 export type Joint = Point | null
 export interface Region { x: number; y: number; w: number; h: number }
@@ -179,6 +182,7 @@ export interface Scene {
   hand_detail: SceneHandDetail
   structure: SceneStructure
   novelai: SceneNovelAi | null
+  pose3d?: ScenePose3D | null
   keep_first_pass: boolean
   seeds: { mode: SceneSeedMode; value: number | null }
   count: number
@@ -549,6 +553,7 @@ export function switchArchitecture(draft: SceneDraft, arch: SceneArchitecture): 
     },
     base,
     novelai,
+    ...(draft.pose3d ? { pose3d: arch === 'anima' ? draft.pose3d : { ...draft.pose3d, enabled: false } } : {}),
   }
 }
 
@@ -595,7 +600,8 @@ export function withBase(draft: SceneDraft, base: BaseSource, w: number, h: numb
       extra_negative: fromNovelAi ? '' : previous?.extra_negative ?? '' }
   })
   return {
-    ...draft, novelai: null, ...(basePrompt !== undefined ? { base_prompt: basePrompt } : {}), canvas: { ...draft.canvas, w: canvasSize(w), h: canvasSize(h) }, figures,
+    ...draft, novelai: null, ...(draft.pose3d ? { pose3d: { ...draft.pose3d, enabled: false } } : {}),
+    ...(basePrompt !== undefined ? { base_prompt: basePrompt } : {}), canvas: { ...draft.canvas, w: canvasSize(w), h: canvasSize(h) }, figures,
     // Multi-figure NovelAI bases have small faces; detailing them was the verified fix (11-28).
     face_detail: { ...draft.face_detail, enabled: draft.base ? draft.face_detail.enabled : true },
     sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
@@ -620,6 +626,7 @@ export function withComfyBase(draft: SceneDraft, image: { id: string; width: num
   const figures = draft.figures.map((figure, index) => ({ ...figure, region: figureRegion(figure) ?? strips[index], mask: null, repaint: true }))
   return {
     ...draft, canvas: { ...draft.canvas, w: canvasSize(image.width), h: canvasSize(image.height) }, figures, novelai: null,
+    ...(draft.pose3d ? { pose3d: { ...draft.pose3d, enabled: false } } : {}),
     sampler: { ...draft.sampler, name: draft.sampler.name.replace(/_ancestral(_cfg_pp)?$/, '') || 'euler' },
     base: { generation_id: null, image_index: 0, upload_id: null, comfy_image_id: image.id, source_run_id: sourceRunId,
       denoise: DEFAULT_REFINE_DENOISE, upscale: 1,
@@ -648,6 +655,7 @@ export function withoutBase(draft: SceneDraft): SceneDraft {
 /** The API scene (extra browser fields removed). */
 export function toScene(draft: SceneDraft): Scene {
   const copy = JSON.parse(JSON.stringify(draft)) as SceneDraft
+  if (!copy.pose3d) delete copy.pose3d
   if (!copy.style.negative_lora && !copy.style.negative_strength) {
     delete copy.style.negative_lora
     delete copy.style.negative_strength
@@ -807,6 +815,7 @@ export function normalizeDraft(value: unknown): SceneDraft {
       upscale_method: pick(repaint.upscale_method, UPSCALE_METHODS, 'lanczos') },
     base: imageBase,
     novelai: normalizeNovelAi(raw.novelai, arch),
+    ...(raw.pose3d ? { pose3d: normalizePose3D(raw.pose3d) } : {}),
     face_detail: { enabled: bool(face.enabled, false), denoise: num(face.denoise, base.face_detail.denoise, 0.05, 1), steps: int(face.steps, 20, 1, 150),
       threshold: num(face.threshold, 0.4, 0.05, 0.95) },
     hand_detail: { enabled: bool(hand.enabled, false), denoise: num(hand.denoise, 0.4, 0.05, 1), steps: int(hand.steps, 20, 1, 150),

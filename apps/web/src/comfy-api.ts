@@ -2,6 +2,8 @@ import { ApiFailure, errorText, type WorkspaceApi } from './api'
 import { checkedColabStatus, type ColabGpu } from './comfy-colab.ts'
 import type { DatasetDraw, DatasetRecipeSnapshot, RecipeReference } from './recipe'
 import type { Joint, Region, Scene } from './scene-geometry'
+import type { ComfyPose3DPreset, ComfyPose3DPresetInput, ComfyPoseRender } from './pose3d.ts'
+export type { ComfyPose3DPreset, ComfyPose3DPresetInput, ComfyPoseRender } from './pose3d.ts'
 
 export interface ComfyKey { id: string; name: string; algorithm: string; fingerprint: string; created_at: number }
 
@@ -333,6 +335,13 @@ export class ComfyApi {
   createPosePreset(input: ComfyPosePresetInput) { return this.api.comfy<ComfyPosePreset>('/api/comfy/pose-presets', json(input)) }
   updatePosePreset(id: string, input: ComfyPosePresetInput) { return this.api.comfy<ComfyPosePreset>(`/api/comfy/pose-presets/${id}`, json(input, 'PUT')) }
   deletePosePreset(id: string) { return this.api.comfy<void>(`/api/comfy/pose-presets/${id}`, { method: 'DELETE' }) }
+  pose3dPresets() { return this.api.comfy<{ items: ComfyPose3DPreset[] }>('/api/comfy/pose3d-presets').then(page => page.items) }
+  createPose3dPreset(input: ComfyPose3DPresetInput) { return this.api.comfy<ComfyPose3DPreset>('/api/comfy/pose3d-presets', json(input)) }
+  updatePose3dPreset(id: string, input: ComfyPose3DPresetInput) { return this.api.comfy<ComfyPose3DPreset>(`/api/comfy/pose3d-presets/${id}`, json(input, 'PUT')) }
+  deletePose3dPreset(id: string) { return this.api.comfy<void>(`/api/comfy/pose3d-presets/${id}`, { method: 'DELETE' }) }
+  uploadPoseRender(file: Blob) {
+    return this.api.comfy<ComfyPoseRender>('/api/comfy/pose-renders', { method: 'POST', body: file, headers: { 'Content-Type': file.type || 'image/png' } })
+  }
   sceneDraft() { return this.api.comfy<ComfySceneDraft>('/api/comfy/scene-draft') }
   saveSceneDraft(body: ComfySceneDraftSave, keepalive = false) { return this.api.comfySaveSceneDraft<ComfySceneDraft>(body, keepalive) }
   baseUploads() { return this.api.comfy<{ items: ComfyBaseUpload[] }>('/api/comfy/base-uploads').then(page => page.items) }
@@ -425,6 +434,18 @@ const MESSAGES: Record<string, string> = {
   comfy_pose_not_found: '姿势预设不存在或已删除。',
   comfy_pose_name_taken: '姿势预设名称已被使用。',
   comfy_pose_builtin: '内置姿势不能修改或删除，可另存为自己的预设。',
+  comfy_pose3d_not_found: '3D 姿势预设不存在或已删除。',
+  comfy_pose3d_name_taken: '3D 姿势预设名称已被使用。',
+  comfy_pose3d_builtin: '内置 3D 姿势不能修改或删除，可另存为自己的预设。',
+  comfy_pose3d_limit: '保存的 3D 姿势预设数量已达上限。',
+  comfy_pose_render_invalid: '3D 姿势图格式或尺寸无效（需 256–4096 且为 8 的倍数）。',
+  comfy_pose_render_too_large: '3D 姿势图超过 16 MiB 限制。',
+  comfy_pose_render_not_found: '3D 姿势渲染图已过期或不存在，请重新提交。',
+  comfy_scene_pose3d_anima_only: '3D 姿势控制仅支持 Anima 模型。',
+  comfy_scene_pose3d_no_base: '3D 姿势控制仅用于无底图单人直出，请先移除底图。',
+  comfy_scene_pose3d_single_only: '3D 姿势控制目前仅支持单人直出，请保留 1 个人物。',
+  comfy_scene_pose3d_unavailable: '3D 姿势渲染图不可用，请重试。',
+  comfy_scene_pose3d_size: '3D 姿势图尺寸与当前画布不一致，请重新渲染。',
   comfy_preset_limit: '预设数量已达上限。',
   comfy_scene_preset_missing: '有人物使用的角色预设已被删除，请重新选择。',
   comfy_scene_region_missing: '多人场景中每个人物都需要区域框或至少一个可见关节。',

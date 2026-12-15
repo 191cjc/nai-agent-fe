@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { observer } from 'mobx-react-lite'
 import { useIsMobile } from './mobile'
 import {
@@ -24,6 +24,12 @@ import { RecipeQuickRoll } from './RecipeQuickRoll'
 import { LazyRecipeEditor } from './dataset-lazy'
 import { applySampleToComfyDraft, buildComfySceneVariant, defaultComfyWeightPolicy, type RolledGroupTags } from './recipe-adapter'
 import type { PartitionGroup } from './recipe'
+import {
+  ANIMA_3DPOSE_0PX, ANIMA_3DPOSE_OUTLINE, BODY_PRESETS, defaultPose3D, defaultPose3DState,
+  type Pose3DBodyPreset, type Pose3DModel,
+} from './pose3d'
+
+const LazyPose3DEditor = lazy(() => import('./Pose3DEditor'))
 
 /** Number input that only commits valid in-range values (optionally only on blur/Enter). */
 function NumberField({ label, value, min, max, step = 1, integer = false, allowEmpty = false, placeholder, commitOnBlur = false, disabled, onChange }: {
@@ -91,7 +97,7 @@ export const SceneTab = observer(({ store, onOpenGpu }: { store: ComfyStore; onO
         : <HistoryButtons scene={scene} />}
     </div>
   </section>
-  const hasCanvas = Boolean(scene.draft.base) || scene.positionsMode
+  const hasCanvas = Boolean(scene.draft.base) || scene.positionsMode || scene.pose3dActive
   return <div className="scene-builder" data-mstep={mobile ? step : undefined}>
     {mobile && <nav className="scene-steps" aria-label="设置步骤">{SCENE_STEPS.map(([key, label]) => <button key={key} type="button"
       className={step === key ? 'active' : ''} aria-current={step === key ? 'step' : undefined} onClick={() => setStep(key)}>{label}</button>)}</nav>}
@@ -108,7 +114,7 @@ export const SceneTab = observer(({ store, onOpenGpu }: { store: ComfyStore; onO
         api={store.client.workspaceApi}
         target="comfy"
         defaultKeepIdentity={scene.draft.figures.some(f => Boolean(f.character_preset || f.prompt.trim()))}
-        canvasLocked={Boolean(scene.draft.base) || (!isAnimaCheckpoint(scene.draft.sampler.checkpoint) && scene.draft.figures.length > 0)}
+        canvasLocked={Boolean(scene.draft.base) || scene.pose3dActive || (!isAnimaCheckpoint(scene.draft.sampler.checkpoint) && scene.draft.figures.length > 0)}
         canUndo={scene.canUndo}
         disabled={scene.acting}
         refreshToken={recipeRefresh}
@@ -128,7 +134,11 @@ export const SceneTab = observer(({ store, onOpenGpu }: { store: ComfyStore; onO
         onUndo={() => { rolledGroupsRef.current = undefined; scene.undo() }}
         onOpenEditor={(selectedId, includeGroups) => setRecipeModal({ open: true, initialId: selectedId, includeGroups })}
       />
-      {hasCanvas && <SceneCanvas scene={scene} />}
+      {scene.pose3dActive ? (
+        <Suspense fallback={<div className="pose3d-loading">正在加载 3D 姿势编辑器…</div>}>
+          <LazyPose3DEditor scene={scene} />
+        </Suspense>
+      ) : hasCanvas ? <SceneCanvas scene={scene} /> : null}
       {!mobile && !hasCanvas && <ScenePrompts store={store} />}
     </div>
     <aside className="scene-column scene-right" aria-label="场景设置与提交">
@@ -474,6 +484,133 @@ const BaseUploadPicker = observer(({ scene }: { scene: SceneStore }) => {
   </div>
 })
 
+const Pose3DSettingsPanel = observer(({ scene }: { scene: SceneStore }) => {
+  const pose3d = scene.draft.pose3d ?? defaultPose3D(true)
+  const state = pose3d.state ?? defaultPose3DState()
+  const [presetName, setPresetName] = useState('')
+  const [resizeOnPreset, setResizeOnPreset] = useState(true)
+  const [selectedPresetId, setSelectedPresetId] = useState('')
+
+  useEffect(() => {
+    if (!scene.poses3d.length) void scene.loadPose3DPresets()
+  }, [scene])
+
+  const activePreset = scene.poses3d.find(item => item.id === selectedPresetId)
+    ?? scene.poses3d.find(item => item.key && item.key === state.preset_key)
+    ?? null
+
+  const applyBodyPreset = (key: Exclude<Pose3DBodyPreset, 'custom'>) => {
+    scene.updatePose3DState(s => { s.body = { ...BODY_PRESETS[key].body } })
+  }
+
+  return <div className="scene-stack pose3d-panel">
+    <div className="scene-stack">
+      <div className="scene-sec-head">
+        <span className="scene-mini-label">3D 姿势预设</span>
+        <label className="pose3d-mini-check">
+          <input type="checkbox" checked={resizeOnPreset} onChange={e => setResizeOnPreset(e.target.checked)} />
+          <span>套用画幅</span>
+        </label>
+      </div>
+      <div className="pose3d-preset-row">
+        <select aria-label="选择 3D 姿势预设" value={activePreset?.id ?? ''}
+          onChange={e => {
+            const id = e.target.value
+            setSelectedPresetId(id)
+            const picked = scene.poses3d.find(item => item.id === id)
+            if (picked) scene.applyPose3DPreset(picked, { resizeCanvas: resizeOnPreset, applyAction: false })
+          }}>
+          <option value="">选择内置或已存 3D 姿势…</option>
+          {scene.poses3d.filter(p => p.builtin).map(p => (
+            <option key={p.id} value={p.id}>[内置] {p.name} ({p.aspect_w}×{p.aspect_h})</option>
+          ))}
+          {scene.poses3d.filter(p => !p.builtin).map(p => (
+            <option key={p.id} value={p.id}>[我的] {p.name} ({p.aspect_w}×{p.aspect_h})</option>
+          ))}
+        </select>
+        {activePreset && !activePreset.builtin && (
+          <button type="button" className="text-action danger" title="删除此自定义 3D 姿势"
+            onClick={() => { if (window.confirm(`删除 3D 姿势「${activePreset.name}」？`)) { setSelectedPresetId(''); void scene.deletePose3DPreset(activePreset.id) } }}>
+            <Trash2 size={14} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      <div className="pose3d-save-row">
+        <input type="text" placeholder="新姿势名称…" maxLength={80} value={presetName}
+          onChange={e => setPresetName(e.target.value)} />
+        <button type="button" className="secondary" disabled={scene.acting || !presetName.trim()}
+          onClick={async () => {
+            const saved = await scene.savePose3DPreset(presetName)
+            if (saved) { setPresetName(''); setSelectedPresetId(saved.id) }
+          }}>保存</button>
+      </div>
+    </div>
+
+    <div className="scene-stack">
+      <span className="scene-mini-label">素体体型</span>
+      <div className="scene-seg" role="group" aria-label="素体体型预设">
+        {(['petite', 'standard', 'tall'] as const).map(key => (
+          <button key={key} type="button" className={state.body.preset === key ? 'active' : ''}
+            onClick={() => applyBodyPreset(key)}>{BODY_PRESETS[key].label}</button>
+        ))}
+      </div>
+    </div>
+
+    <div className="scene-grid2">
+      <NumberField label="姿势控制强度" value={pose3d.strength} min={0} max={2} step={0.05}
+        onChange={value => scene.updatePose3D(p => { p.strength = value ?? 1.0 }, 'pose3d-strength')} />
+      <NumberField label="结束时机" value={pose3d.end} min={pose3d.start} max={1} step={0.05}
+        onChange={value => scene.updatePose3D(p => { p.end = Math.max(p.start, value ?? 1.0) }, 'pose3d-end')} />
+    </div>
+
+    <details className="scene-subdetails">
+      <summary>体型微调与高级 3D 设置</summary>
+      <div className="scene-stack">
+        <label className="pose3d-slider-row"><span>整体缩放</span>
+          <input type="range" min={0.8} max={1.15} step={0.01} value={state.body.scale}
+            onChange={e => scene.updatePose3DState(s => { s.body.scale = Number(e.target.value); s.body.preset = 'custom' }, 'pose3d-body-scale')} />
+          <small>{state.body.scale.toFixed(2)}</small>
+        </label>
+        <label className="pose3d-slider-row"><span>头部比例</span>
+          <input type="range" min={0.85} max={1.15} step={0.01} value={state.body.head_scale}
+            onChange={e => scene.updatePose3DState(s => { s.body.head_scale = Number(e.target.value); s.body.preset = 'custom' }, 'pose3d-body-head')} />
+          <small>{state.body.head_scale.toFixed(2)}</small>
+        </label>
+        <label className="pose3d-slider-row"><span>胸部曲线</span>
+          <input type="range" min={-0.02} max={0.055} step={0.002} value={state.body.bust}
+            onChange={e => scene.updatePose3DState(s => { s.body.bust = Number(e.target.value); s.body.preset = 'custom' }, 'pose3d-body-bust')} />
+          <small>{state.body.bust >= 0 ? '+' : ''}{Math.round(state.body.bust * 1000)}</small>
+        </label>
+        <label className="pose3d-slider-row"><span>腰部纤细</span>
+          <input type="range" min={0.84} max={1.08} step={0.01} value={state.body.waist}
+            onChange={e => scene.updatePose3DState(s => { s.body.waist = Number(e.target.value); s.body.preset = 'custom' }, 'pose3d-body-waist')} />
+          <small>{state.body.waist.toFixed(2)}</small>
+        </label>
+        <label className="pose3d-slider-row"><span>臀部曲线</span>
+          <input type="range" min={0.90} max={1.14} step={0.01} value={state.body.hip}
+            onChange={e => scene.updatePose3DState(s => { s.body.hip = Number(e.target.value); s.body.preset = 'custom' }, 'pose3d-body-hip')} />
+          <small>{state.body.hip.toFixed(2)}</small>
+        </label>
+        <label className="pose3d-slider-row"><span>镜头焦距</span>
+          <input type="range" min={20} max={65} step={1} value={Math.round(state.camera.fov)}
+            onChange={e => scene.updatePose3DState(s => { s.camera.fov = Number(e.target.value) }, 'pose3d-fov')} />
+          <small>{Math.round(state.camera.fov)}°</small>
+        </label>
+        <div className="scene-grid2">
+          <label className="field"><span>3D 控制模型</span>
+            <select value={pose3d.model} onChange={e => scene.updatePose3D(p => { p.model = e.target.value as Pose3DModel })}>
+              <option value={ANIMA_3DPOSE_OUTLINE}>outline_7000（4px 轮廓，推荐）</option>
+              <option value={ANIMA_3DPOSE_0PX}>6200（无轮廓）</option>
+            </select>
+          </label>
+          <NumberField label="开始时机" value={pose3d.start} min={0} max={pose3d.end} step={0.05}
+            onChange={value => scene.updatePose3D(p => { p.start = Math.min(p.end, value ?? 0) }, 'pose3d-start')} />
+        </div>
+      </div>
+    </details>
+  </div>
+})
+
 const BaseAndRepaintPanel = observer(({ store, scene }: { store: ComfyStore; scene: SceneStore }) => {
   const d = scene.draft
   const set = scene.update
@@ -481,21 +618,31 @@ const BaseAndRepaintPanel = observer(({ store, scene }: { store: ComfyStore; sce
   const nai = d.novelai
   const [noBaseMode, setNoBaseMode] = useState<'upload' | 'direct'>('direct')
   const replaceInput = useRef<HTMLInputElement>(null)
-  const activeMode = base ? 'loaded' : nai ? 'novelai' : d.figures.length > 1 ? 'upload' : noBaseMode
+  const activeMode = base ? 'loaded' : nai ? 'novelai' : d.figures.length > 1 ? 'upload' : scene.pose3dActive ? 'pose3d' : noBaseMode
   const activeRepaint = base ?? nai
   const animaRoute: AnimaRepaintMode = activeRepaint?.repaint_mode ?? 'regional'
 
-  const switchBaseMode = (mode: 'upload' | 'novelai' | 'direct') => {
+  const switchBaseMode = (mode: 'upload' | 'novelai' | 'direct' | 'pose3d') => {
+    if (mode === 'pose3d') {
+      scene.usePose3DMode(index => window.confirm(`切换到 3D 姿势单人直出？将只保留人物 ${index + 1}，移除其他人物（可撤销）。`))
+      return
+    }
     if (mode === 'direct') {
       if (scene.useDirectMode(index => window.confirm(`切换到单人直出？将只保留人物 ${index + 1}，移除其他人物（可撤销）。`))) setNoBaseMode('direct')
       return
     }
     scene.clearMessages()
     if (mode === 'novelai') {
-      if (!d.novelai) set(draft => { draft.novelai = defaultNovelAi(); draft.face_detail.enabled = true })
+      if (!d.novelai || d.pose3d?.enabled) set(draft => {
+        if (!draft.novelai) { draft.novelai = defaultNovelAi(); draft.face_detail.enabled = true }
+        if (draft.pose3d?.enabled) draft.pose3d.enabled = false
+      })
     } else {
       setNoBaseMode('upload')
-      if (d.novelai) set(draft => { draft.novelai = null })
+      if (d.novelai || d.pose3d?.enabled) set(draft => {
+        draft.novelai = null
+        if (draft.pose3d?.enabled) draft.pose3d.enabled = false
+      })
     }
   }
 
@@ -520,9 +667,11 @@ const BaseAndRepaintPanel = observer(({ store, scene }: { store: ComfyStore; sce
           <button type="button" className={activeMode === 'upload' ? 'active' : ''} onClick={() => switchBaseMode('upload')}>上传底图</button>
           <button type="button" className={activeMode === 'novelai' ? 'active' : ''} onClick={() => switchBaseMode('novelai')}>NovelAI 自动</button>
           <button type="button" className={activeMode === 'direct' ? 'active' : ''} onClick={() => switchBaseMode('direct')}>单人直出</button>
+          <button type="button" className={activeMode === 'pose3d' ? 'active' : ''} onClick={() => switchBaseMode('pose3d')}>3D 姿势</button>
         </div>
         {activeMode === 'upload' && <BaseUploadPicker scene={scene} />}
         {activeMode === 'novelai' && <NovelAiSettings store={store} scene={scene} />}
+        {activeMode === 'pose3d' && <Pose3DSettingsPanel scene={scene} />}
       </>}
     </section>
 
@@ -623,7 +772,7 @@ const BaseAndRepaintPanel = observer(({ store, scene }: { store: ComfyStore; sce
 // Right Panel B: Style & Sampler ----------------------------------------------------------
 const ScenePrompts = observer(({ store }: { store: ComfyStore }) => {
   const scene = store.scene
-  const wide = !scene.positionsMode && !scene.draft.base
+  const wide = !scene.positionsMode && !scene.draft.base && !scene.pose3dActive
   return <section className="scene-section" data-step="style" aria-label="场景与负向提示词">
     <ScenePromptField client={store.client} label="场景提示词" rows={wide ? 7 : 4} maxLength={20000} value={scene.draft.base_prompt} placeholder="2girls, outdoors, sunset..."
       onChange={value => scene.update(draft => { draft.base_prompt = value }, 'base')} />

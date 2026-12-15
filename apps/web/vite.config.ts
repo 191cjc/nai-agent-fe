@@ -9,6 +9,7 @@ if (!/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(basePath)) {
 
 export default defineConfig({
   base: basePath,
+  assetsInclude: ['**/*.vrm'],
   plugins: [react(), basicSsl()],
   server: {
     host: 'localhost',

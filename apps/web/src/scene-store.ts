@@ -10,12 +10,16 @@ import {
   evenlySpacedPosition, figureRegion, positionBox, type DraftFigure, type Point, type Region, type Scene, type SceneDraft,
 } from './scene-geometry.ts'
 import { repaintSource, type RepaintSource } from './repaint-base.ts'
+import {
+  defaultPose3D, defaultPose3DState, mirrorPose3DState, parseImportedPoseJson, pose3DRenderSignature,
+  type ComfyPose3DPreset, type ComfyPose3DPresetInput, type ScenePose3D, type ScenePose3DState,
+} from './pose3d.ts'
 import { decodeMask, encodeMask, maskGrid, strokeCells } from './mask-paint.ts'
 import type { GenerationView } from './api'
 
 export type SceneClient = Pick<ComfyApi, 'characterPresets' | 'createCharacterPreset' | 'updateCharacterPreset' | 'deleteCharacterPreset'
   | 'posePresets' | 'createPosePreset' | 'updatePosePreset' | 'deletePosePreset' | 'compileScene' | 'poseImage' | 'createSceneRun'
-  | 'sceneDraft' | 'saveSceneDraft'> & Partial<Pick<ComfyApi, 'createSceneAuto' | 'sceneAutos' | 'run' | 'baseUploads' | 'uploadBase' | 'deleteBaseUpload' | 'checkScene'>>
+  | 'sceneDraft' | 'saveSceneDraft'> & Partial<Pick<ComfyApi, 'createSceneAuto' | 'sceneAutos' | 'run' | 'baseUploads' | 'uploadBase' | 'deleteBaseUpload' | 'checkScene' | 'pose3dPresets' | 'createPose3dPreset' | 'updatePose3dPreset' | 'deletePose3dPreset' | 'uploadPoseRender'>>
 export type DraftStorage = Pick<Storage, 'getItem' | 'removeItem'>
 export type DraftSyncStatus = 'loading' | 'load_error' | 'conflict' | 'saving' | 'error' | 'unsaved' | 'saved'
 export type RegionHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w'
@@ -72,6 +76,9 @@ export class SceneStore {
   private autoTimer: ReturnType<typeof setTimeout> | null = null
   private announced = new Set<string>()
   poses: ComfyPosePreset[] = []
+  poses3d: ComfyPose3DPreset[] = []
+  private pose3dRenderer: ((w: number, h: number) => Promise<Blob>) | null = null
+  private pose3dRenderCache: { sig: string; renderId: string } | null = null
   acting = false
   error = ''
   notice = ''
@@ -105,9 +112,9 @@ export class SceneStore {
     this.draft = defaultDraft()
     this.selectedId = this.draft.figures[0]?.id ?? null
     // Lookups used inside computed values stay plain functions so their reads are tracked.
-    makeAutoObservable<SceneStore, 'options' | 'lastKey' | 'lastAt' | 'gesture' | 'persistence' | 'epoch' | 'saveAgain' | 'autoTimer' | 'announced'>(this,
+    makeAutoObservable<SceneStore, 'options' | 'lastKey' | 'lastAt' | 'gesture' | 'persistence' | 'epoch' | 'saveAgain' | 'autoTimer' | 'announced' | 'pose3dRenderer' | 'pose3dRenderCache'>(this,
       { options: false, lastKey: false, lastAt: false, gesture: false, persistence: false, epoch: false, saveAgain: false,
-        autoTimer: false, announced: false,
+        autoTimer: false, announced: false, pose3dRenderer: false, pose3dRenderCache: false,
         character: false, characterLora: false, figureLora: false, figureNegativeLora: false, isPromptAuto: false, poseInput: false,
         positionRegion: false, baseRegion: false },
       { autoBind: true })
@@ -161,6 +168,7 @@ export class SceneStore {
 
   get isAnima(): boolean { return isAnimaCheckpoint(this.draft.sampler.checkpoint) }
   get positionsMode(): boolean { return this.isAnima && !this.draft.base && !!this.draft.novelai && this.draft.figures.length > 1 }
+  get pose3dActive(): boolean { return this.isAnima && !this.draft.base && !this.draft.novelai && Boolean(this.draft.pose3d?.enabled) && this.draft.figures.length <= 1 }
   get legacyScene(): SceneDraft | null { return this.legacyPreview ?? (this.isAnima ? null : this.draft) }
 
   baseRegion(figure: DraftFigure): Region {
@@ -248,7 +256,12 @@ export class SceneStore {
     if (this.legacyScene) return ['旧版场景需先转为 Anima。']
     const problems: string[] = []
     if (this.draft.figures.length > 1 && !this.draft.base && !this.draft.novelai) {
-      problems.push('Anima 多人场景需要先上传底图或开启「NovelAI 自动底图」（无底图模式仅支持单人直出）。')
+      problems.push(this.draft.pose3d?.enabled
+        ? '3D 姿势控制目前仅支持单人直出，请只保留 1 个人物或关闭 3D 姿势。'
+        : 'Anima 多人场景需要先上传底图或开启「NovelAI 自动底图」（无底图模式仅支持单人直出）。')
+    }
+    if (this.pose3dActive && this.draft.pose3d?.state?.source === 'upload' && !this.draft.pose3d.render_id) {
+      problems.push('请先上传一张 3D 姿势图，或切回 3D 素体编辑器。')
     }
     if (!this.draft.base && this.draft.novelai && (this.draft.figures.length < 1 || this.draft.figures.length > 6)) {
       problems.push('NovelAI 自动底图需要 1 至 6 个人物。')
@@ -687,6 +700,7 @@ export class SceneStore {
     const characters = await this.options.client.characterPresets()
     if (epoch !== this.epoch) return
     runInAction(() => { this.characters = characters })
+    void this.loadPose3DPresets()
     void this.loadAutos().then(() => {
       if (this.autos.some(chain => chain.status === 'generating' || chain.status === 'repainting')) this.pollAutos()
     })
@@ -883,13 +897,14 @@ export class SceneStore {
   }
 
   useDirectMode(confirmKeep: (index: number) => boolean): boolean {
-    const { base, novelai, figures } = this.draft
+    const { base, novelai, figures, pose3d } = this.draft
     const single = this.isAnima && figures.length > 1
     const index = Math.max(0, this.selectedIndex)
     if (single && !confirmKeep(index)) return false
-    if (base || novelai || single || figures.some(figure => figure.mask || figure.repaint !== undefined)) {
+    if (base || novelai || single || pose3d?.enabled || figures.some(figure => figure.mask || figure.repaint !== undefined)) {
       const next = withoutBase(this.draft)
       if (single) next.figures = [next.figures[index]]
+      if (next.pose3d?.enabled) next.pose3d = { ...next.pose3d, enabled: false }
       this.checkpoint()
       this.replace(next)
     } else {
@@ -897,6 +912,157 @@ export class SceneStore {
       this.clearMessages()
     }
     return true
+  }
+
+  usePose3DMode(confirmKeep: (index: number) => boolean): boolean {
+    const { base, novelai, figures } = this.draft
+    const single = this.isAnima && figures.length > 1
+    const index = Math.max(0, this.selectedIndex)
+    if (single && !confirmKeep(index)) return false
+    const next = base || novelai || single ? withoutBase(this.draft) : JSON.parse(JSON.stringify(this.draft)) as SceneDraft
+    if (single) next.figures = [next.figures[index]]
+    next.pose3d = next.pose3d
+      ? { ...next.pose3d, enabled: true, state: next.pose3d.state ?? defaultPose3DState() }
+      : defaultPose3D(true)
+    this.checkpoint()
+    this.replace(next)
+    if (!this.poses3d.length) void this.loadPose3DPresets()
+    return true
+  }
+
+  setPose3DRenderer(renderer: ((w: number, h: number) => Promise<Blob>) | null): void {
+    this.pose3dRenderer = renderer
+  }
+
+  updatePose3D(mutate: (pose3d: ScenePose3D) => void, coalesceKey?: string): void {
+    this.update(draft => {
+      if (!draft.pose3d) draft.pose3d = defaultPose3D(true)
+      mutate(draft.pose3d)
+    }, coalesceKey)
+  }
+
+  updatePose3DState(mutate: (state: ScenePose3DState) => void, coalesceKey?: string): void {
+    this.update(draft => {
+      if (!draft.pose3d) draft.pose3d = defaultPose3D(true)
+      if (!draft.pose3d.state) draft.pose3d.state = defaultPose3DState()
+      mutate(draft.pose3d.state)
+    }, coalesceKey)
+  }
+
+  mirrorPose3D(): void {
+    this.updatePose3D(pose3d => {
+      pose3d.state = mirrorPose3DState(pose3d.state ?? defaultPose3DState())
+    })
+  }
+
+  resetPose3D(): void {
+    this.updatePose3D(pose3d => {
+      const body = pose3d.state?.body ?? defaultPose3DState().body
+      pose3d.state = { ...defaultPose3DState(), body }
+    })
+  }
+
+  importPose3DJson(text: string): void {
+    try {
+      const current = this.draft.pose3d?.state ?? defaultPose3DState()
+      const next = parseImportedPoseJson(text, current)
+      this.updatePose3D(pose3d => { pose3d.state = next })
+      this.notice = '已导入 3D 姿势 JSON。'
+      this.error = ''
+    } catch (err) {
+      this.error = err instanceof Error ? err.message : '导入 3D 姿势 JSON 失败。'
+    }
+  }
+
+  async uploadExternalPose3D(file: Blob): Promise<void> {
+    const upload = this.options.client.uploadPoseRender
+    if (!upload) return
+    const uploaded = await this.guarded(() => upload.call(this.options.client, file), '已上传外部 3D 姿势图。')
+    if (uploaded) {
+      this.updatePose3D(pose3d => {
+        const cur = pose3d.state ?? defaultPose3DState()
+        pose3d.render_id = uploaded.id
+        pose3d.state = { ...cur, source: 'upload' }
+      })
+    }
+  }
+
+  async loadPose3DPresets(): Promise<void> {
+    const list = this.options.client.pose3dPresets
+    if (!list) return
+    const epoch = this.epoch
+    try {
+      const items = await list.call(this.options.client)
+      if (epoch !== this.epoch) return
+      runInAction(() => { this.poses3d = items })
+    } catch { /* optional panel load */ }
+  }
+
+  applyPose3DPreset(preset: ComfyPose3DPreset, options: { resizeCanvas?: boolean; applyAction?: boolean } = {}): void {
+    this.update(draft => {
+      if (!draft.pose3d) draft.pose3d = defaultPose3D(true)
+      const prevBody = draft.pose3d.state?.body
+      const cloned = JSON.parse(JSON.stringify(preset.state)) as ScenePose3DState
+      // Keep user's chosen body proportions while adopting the preset pose & camera
+      if (prevBody) cloned.body = { ...prevBody }
+      cloned.source = 'editor'
+      cloned.preset_key = preset.key ?? preset.id
+      draft.pose3d.enabled = true
+      draft.pose3d.state = cloned
+      if (options.resizeCanvas && !draft.base) {
+        draft.canvas.w = preset.aspect_w
+        draft.canvas.h = preset.aspect_h
+      }
+      if (options.applyAction && preset.action && draft.figures[0]) {
+        draft.figures[0].action = preset.action
+      }
+    })
+  }
+
+  async savePose3DPreset(name: string): Promise<ComfyPose3DPreset | undefined> {
+    const create = this.options.client.createPose3dPreset
+    if (!create || !this.draft.pose3d?.state) return undefined
+    const trimmed = name.trim()
+    if (!trimmed) { this.error = '请输入 3D 姿势预设名称。'; return undefined }
+    const input: ComfyPose3DPresetInput = {
+      name: trimmed,
+      aspect_w: this.draft.canvas.w,
+      aspect_h: this.draft.canvas.h,
+      action: this.draft.figures[0]?.action ?? '',
+      state: JSON.parse(JSON.stringify(this.draft.pose3d.state)) as ScenePose3DState,
+    }
+    const created = await this.guarded(() => create.call(this.options.client, input), `已保存 3D 姿势「${trimmed}」。`)
+    if (created) runInAction(() => { this.poses3d = [...this.poses3d, created] })
+    return created
+  }
+
+  async deletePose3DPreset(id: string): Promise<void> {
+    const remove = this.options.client.deletePose3dPreset
+    if (!remove) return
+    const ok = await this.guarded(async () => { await remove.call(this.options.client, id); return true }, '已删除 3D 姿势预设。')
+    if (ok) runInAction(() => { this.poses3d = this.poses3d.filter(item => item.id !== id) })
+  }
+
+  private async ensurePose3DRender(scene: Scene): Promise<Scene> {
+    if (!scene.pose3d?.enabled) return scene
+    if (scene.pose3d.state?.source === 'upload') {
+      if (!scene.pose3d.render_id) throw new Error('请先上传 3D 姿势图，或切回 3D 编辑器。')
+      return scene
+    }
+    const sig = pose3DRenderSignature(scene.pose3d, scene.canvas.w, scene.canvas.h)
+    if (this.pose3dRenderCache && this.pose3dRenderCache.sig === sig && scene.pose3d.render_id === this.pose3dRenderCache.renderId) {
+      return scene
+    }
+    const renderer = this.pose3dRenderer
+    const upload = this.options.client.uploadPoseRender
+    if (!renderer || !upload) throw new Error('3D 姿势编辑器尚未就绪，请稍候重试。')
+    const blob = await renderer(scene.canvas.w, scene.canvas.h)
+    const rendered = await upload.call(this.options.client, blob)
+    this.pose3dRenderCache = { sig, renderId: rendered.id }
+    runInAction(() => {
+      if (this.draft.pose3d) this.draft.pose3d.render_id = rendered.id
+    })
+    return { ...scene, pose3d: { ...scene.pose3d, render_id: rendered.id } }
   }
 
   resetDraft(): void {
@@ -908,7 +1074,12 @@ export class SceneStore {
   // Server actions ------------------------------------------------------------------------
   async checkWorkflow(serverId?: string): Promise<void> {
     if (this.legacyScene) { this.error = this.problems[0]; return }
-    const scene = this.scene
+    let scene = this.scene
+    if (scene.pose3d?.enabled) {
+      const prepared = await this.guarded(() => this.ensurePose3DRender(scene))
+      if (!prepared) return
+      scene = prepared
+    }
     const payload = this.payload
     const result = await this.guarded(() => this.options.client.compileScene(scene))
     if (!result || this.payload !== payload || this.legacyScene) return
@@ -939,8 +1110,9 @@ export class SceneStore {
     if (!serverId || this.acting) return undefined
     const problems = this.problems
     if (problems.length) { this.error = problems[0]; return undefined }
-    const body = { id: this.newKey(), server_id: serverId, name: this.runName, scene: this.scene }
+    const baseScene = this.scene
     if (this.draft.novelai && !this.draft.base && this.options.client.createSceneAuto) {
+      const body = { id: this.newKey(), server_id: serverId, name: this.runName, scene: baseScene }
       const create = this.options.client.createSceneAuto
       const count = this.draft.novelai.sample_count
       const chain = await this.guarded(() => create(body),
@@ -949,7 +1121,10 @@ export class SceneStore {
       this.pollAutos()
       return undefined
     }
-    const run = await this.guarded(() => this.options.client.createSceneRun(body), '已加入队列，可在下方或图库查看进度。')
+    const run = await this.guarded(async () => {
+      const prepared = await this.ensurePose3DRender(baseScene)
+      return this.options.client.createSceneRun({ id: this.newKey(), server_id: serverId, name: this.runName, scene: prepared })
+    }, '已加入队列，可在下方或图库查看进度。')
     if (run) {
       if (run.notes?.length) runInAction(() => { this.notice = `已加入队列。${run.notes!.join('；')}。` })
       this.options.onRun?.(run)
@@ -977,18 +1152,17 @@ export class SceneStore {
       return undefined
     }
     const baseScene = this.scene
-    const body = {
-      id: this.newKey(),
-      server_id: serverId,
-      name: (options.name || '').trim() || this.runName || '随机配方场景',
-      scene: { ...baseScene, count: variants.length },
-      variants,
-      ...(options.recipeSnapshots?.length ? { recipe_snapshots: options.recipeSnapshots } : {}),
-    }
-    const run = await this.guarded(
-      () => this.options.client.createSceneRun(body),
-      `已加入 ComfyUI 队列（${variants.length} 张随机变体），可在任务中心或 ComfyUI 图库查看进度。`,
-    )
+    const run = await this.guarded(async () => {
+      const prepared = await this.ensurePose3DRender(baseScene)
+      return this.options.client.createSceneRun({
+        id: this.newKey(),
+        server_id: serverId,
+        name: (options.name || '').trim() || this.runName || '随机配方场景',
+        scene: { ...prepared, count: variants.length },
+        variants,
+        ...(options.recipeSnapshots?.length ? { recipe_snapshots: options.recipeSnapshots } : {}),
+      })
+    }, `已加入 ComfyUI 队列（${variants.length} 张随机变体），可在任务中心或 ComfyUI 图库查看进度。`)
     if (run) {
       if (run.notes?.length) runInAction(() => { this.notice = `已加入队列（${variants.length} 张）。${run.notes!.join('；')}。` })
       this.options.onRun?.(run)

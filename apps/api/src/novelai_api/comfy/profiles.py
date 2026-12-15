@@ -310,12 +310,25 @@ ANIMA_LLLITE_INPAINT = ComfyModelFile(
     folder="model_patches", file_name="anima-lllite-inpainting-v2.safetensors",
     source="hf:Comfy-Org/Anima-LLLite/model_patches/anima-lllite-inpainting-v2.safetensors",
 )
+ANIMA_3DPOSE_OUTLINE = ComfyModelFile(
+    folder="controlnet", file_name="anima_3dpose_outline_7000.safetensors",
+    source="hf:toyxyz/Anima_ControlNet-LLLite/anima_3dpose_outline_7000.safetensors",
+    sha256="8e2c90505c4363f74ea2deef427dd3b3f8e91ec41c40ab1955f18040fc15b708",
+    size=51133584,
+)
+ANIMA_3DPOSE_0PX = ComfyModelFile(
+    folder="controlnet", file_name="anima_3dpose_6200.safetensors",
+    source="hf:toyxyz/Anima_ControlNet-LLLite/anima_3dpose_6200.safetensors",
+    sha256="97542346a658d23ca65368b568aa9aaf2486ccda8942612983aaffdc986cd495",
+    size=51133576,
+)
 ANIMA_LLLITE_NODE = ComfyCustomNode(
     name="ComfyUI-Anima-LLLite",
     git_url="https://github.com/kohya-ss/ComfyUI-Anima-LLLite",
 )
 ANIMA_MODELS = [
     ANIMA_UNET, ANIMA_CLIP, ANIMA_VAE, ANIMA_LLLITE_ANY, ANIMA_LLLITE_INPAINT,
+    ANIMA_3DPOSE_OUTLINE, ANIMA_3DPOSE_0PX,
     FACE_YOLO, HAND_YOLO, ANIME_SHARP,
 ]
 ANIMA_NODES = [IMPACT_NODE, IMPACT_SUBPACK_NODE, ANIMA_LLLITE_NODE]

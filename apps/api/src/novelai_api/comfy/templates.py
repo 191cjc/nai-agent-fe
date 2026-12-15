@@ -45,6 +45,7 @@ LOADER_MODEL_INPUTS = {
     ("UpscaleModelLoader", "model_name"): "upscale_models",
     ("UltralyticsDetectorProvider", "model_name"): "ultralytics",
     ("ModelPatchLoader", "name"): "model_patches",
+    ("AnimaLLLiteApply_sdscripts", "lllite_name"): "controlnet",
 }
 _SAMPLERS = {
     "KSampler": {"seed": "seed", "steps": "steps", "cfg": "cfg", "sampler_name": "sampler",

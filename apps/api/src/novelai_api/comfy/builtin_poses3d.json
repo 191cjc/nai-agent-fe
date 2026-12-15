@@ -1,0 +1,273 @@
+[
+  {
+    "key": "standing_relaxed",
+    "name": "自然站姿（全身）",
+    "w": 832,
+    "h": 1216,
+    "action": "standing, full body, looking at viewer",
+    "state": {
+      "body": {"preset": "standard", "scale": 1.0, "head_scale": 1.0, "bust": 0.0, "waist": 0.95, "hip": 1.0, "color": "#5fa2d6"},
+      "camera": {"position": [0.0, 0.92, 2.85], "target": [0.0, 0.86, 0.0], "fov": 36},
+      "root_position": [0.0, 0.0, 0.0],
+      "root_rotation": [0.0, 0.08, 0.0],
+      "bones": {
+        "spine": [0.02, -0.04, 0.03],
+        "head": [-0.03, -0.05, -0.04],
+        "leftUpperArm": [0.04, 0.0, 1.22],
+        "leftLowerArm": [0.0, -0.22, 0.0],
+        "rightUpperArm": [0.04, 0.0, -1.22],
+        "rightLowerArm": [0.0, 0.22, 0.0],
+        "leftUpperLeg": [0.04, 0.05, -0.05],
+        "leftLowerLeg": [-0.06, 0.0, 0.0],
+        "rightUpperLeg": [-0.03, -0.05, 0.04]
+      },
+      "preset_key": "standing_relaxed",
+      "source": "editor"
+    }
+  },
+  {
+    "key": "portrait_bust",
+    "name": "半身微侧（近景）",
+    "w": 896,
+    "h": 1152,
+    "action": "upper body, looking at viewer",
+    "state": {
+      "body": {"preset": "standard", "scale": 1.0, "head_scale": 1.0, "bust": 0.0, "waist": 0.95, "hip": 1.0, "color": "#5fa2d6"},
+      "camera": {"position": [0.22, 1.28, 1.48], "target": [0.0, 1.22, 0.0], "fov": 34},
+      "root_position": [0.0, 0.0, 0.0],
+      "root_rotation": [0.0, -0.26, 0.0],
+      "bones": {
+        "spine": [0.02, 0.08, 0.02],
+        "neck": [0.0, 0.14, 0.0],
+        "head": [-0.04, 0.22, 0.06],
+        "leftUpperArm": [0.06, -0.1, 1.18],
+        "leftLowerArm": [0.0, -0.45, 0.0],
+        "rightUpperArm": [0.05, 0.12, -1.14],
+        "rightLowerArm": [0.0, 0.65, 0.0]
+      },
+      "preset_key": "portrait_bust",
+      "source": "editor"
+    }
+  },
+  {
+    "key": "hands_on_hips",
+    "name": "叉腰自信站姿",
+    "w": 832,
+    "h": 1216,
+    "action": "standing, hands on hips, full body, looking at viewer",
+    "state": {
+      "body": {"preset": "standard", "scale": 1.0, "head_scale": 1.0, "bust": 0.0, "waist": 0.95, "hip": 1.0, "color": "#5fa2d6"},
+      "camera": {"position": [0.0, 0.94, 2.85], "target": [0.0, 0.87, 0.0], "fov": 36},
+      "root_position": [0.0, 0.0, 0.0],
+      "root_rotation": [0.0, 0.12, 0.0],
+      "bones": {
+        "hips": [0.0, -0.05, -0.06],
+        "spine": [0.03, 0.05, 0.06],
+        "head": [0.02, -0.08, -0.05],
+        "leftUpperArm": [0.05, 0.16, 0.86],
+        "leftLowerArm": [0.0, -1.45, 0.45],
+        "rightUpperArm": [0.05, -0.16, -0.86],
+        "rightLowerArm": [0.0, 1.45, -0.45],
+        "leftUpperLeg": [0.06, 0.08, -0.10],
+        "leftLowerLeg": [-0.08, 0.0, 0.0],
+        "rightUpperLeg": [-0.02, -0.04, 0.05]
+      },
+      "preset_key": "hands_on_hips",
+      "source": "editor"
+    }
+  },
+  {
+    "key": "look_back",
+    "name": "优雅回眸（背侧全身）",
+    "w": 832,
+    "h": 1216,
+    "action": "looking back, from behind, full body, standing",
+    "state": {
+      "body": {"preset": "standard", "scale": 1.0, "head_scale": 1.0, "bust": 0.0, "waist": 0.95, "hip": 1.0, "color": "#5fa2d6"},
+      "camera": {"position": [0.15, 0.95, 2.85], "target": [0.0, 0.88, 0.0], "fov": 36},
+      "root_position": [0.0, 0.0, 0.0],
+      "root_rotation": [0.0, 2.55, 0.0],
+      "bones": {
+        "spine": [0.03, 0.18, 0.03],
+        "chest": [0.03, 0.22, 0.0],
+        "neck": [0.0, 0.28, 0.0],
+        "head": [-0.04, 0.55, 0.06],
+        "leftUpperArm": [0.06, 0.05, 1.18],
+        "leftLowerArm": [0.0, -0.35, 0.0],
+        "rightUpperArm": [0.08, 0.25, -1.05],
+        "rightLowerArm": [0.0, 0.95, 0.0],
+        "leftUpperLeg": [0.08, 0.0, -0.04],
+        "leftLowerLeg": [-0.14, 0.0, 0.0],
+        "rightUpperLeg": [-0.06, 0.0, 0.03]
+      },
+      "preset_key": "look_back",
+      "source": "editor"
+    }
+  },
+  {
+    "key": "hand_raised_wave",
+    "name": "抬手打招呼",
+    "w": 832,
+    "h": 1216,
+    "action": "standing, waving, one hand raised, looking at viewer",
+    "state": {
+      "body": {"preset": "standard", "scale": 1.0, "head_scale": 1.0, "bust": 0.0, "waist": 0.95, "hip": 1.0, "color": "#5fa2d6"},
+      "camera": {"position": [0.0, 0.98, 2.75], "target": [0.0, 0.92, 0.0], "fov": 36},
+      "root_position": [0.0, 0.0, 0.0],
+      "root_rotation": [0.0, -0.10, 0.0],
+      "bones": {
+        "spine": [0.02, 0.06, -0.05],
+        "head": [-0.04, 0.08, 0.10],
+        "leftUpperArm": [0.05, 0.05, 1.22],
+        "leftLowerArm": [0.0, -0.32, 0.0],
+        "rightShoulder": [0.0, 0.0, 0.15],
+        "rightUpperArm": [0.18, 0.35, 0.55],
+        "rightLowerArm": [0.0, 1.15, -0.35],
+        "leftUpperLeg": [0.04, 0.04, -0.05],
+        "rightUpperLeg": [0.08, -0.06, 0.07],
+        "rightLowerLeg": [-0.15, 0.0, 0.0]
+      },
+      "preset_key": "hand_raised_wave",
+      "source": "editor"
+    }
+  },
+  {
+    "key": "sitting_knees",
+    "name": "坐姿屈膝",
+    "w": 1024,
+    "h": 1024,
+    "action": "sitting, looking at viewer",
+    "state": {
+      "body": {"preset": "standard", "scale": 1.0, "head_scale": 1.0, "bust": 0.0, "waist": 0.95, "hip": 1.0, "color": "#5fa2d6"},
+      "camera": {"position": [0.75, 0.95, 2.15], "target": [0.0, 0.72, 0.12], "fov": 36},
+      "root_position": [0.0, -0.32, 0.0],
+      "root_rotation": [0.0, -0.25, 0.0],
+      "bones": {
+        "hips": [-0.08, 0.0, 0.0],
+        "spine": [0.06, 0.06, 0.0],
+        "head": [-0.05, 0.24, 0.05],
+        "leftUpperArm": [0.12, -0.22, 1.12],
+        "leftLowerArm": [0.0, -0.68, 0.0],
+        "rightUpperArm": [0.12, 0.22, -1.12],
+        "rightLowerArm": [0.0, 0.68, 0.0],
+        "leftUpperLeg": [1.38, 0.04, -0.07],
+        "leftLowerLeg": [-1.42, 0.0, 0.0],
+        "rightUpperLeg": [1.38, -0.04, 0.07],
+        "rightLowerLeg": [-1.42, 0.0, 0.0]
+      },
+      "preset_key": "sitting_knees",
+      "source": "editor"
+    }
+  },
+  {
+    "key": "sitting_floor_stretch",
+    "name": "席地侧坐（横图）",
+    "w": 1152,
+    "h": 832,
+    "action": "sitting on floor, legs to the side, looking at viewer",
+    "state": {
+      "body": {"preset": "standard", "scale": 1.0, "head_scale": 1.0, "bust": 0.0, "waist": 0.95, "hip": 1.0, "color": "#5fa2d6"},
+      "camera": {"position": [0.15, 0.88, 2.25], "target": [0.02, 0.56, 0.08], "fov": 36},
+      "root_position": [0.0, -0.46, 0.0],
+      "root_rotation": [0.0, 0.18, 0.0],
+      "bones": {
+        "hips": [0.12, -0.15, -0.12],
+        "spine": [-0.08, 0.12, 0.10],
+        "head": [0.02, -0.18, -0.08],
+        "leftUpperArm": [0.18, 0.28, 0.92],
+        "leftLowerArm": [0.0, -0.30, 0.0],
+        "rightUpperArm": [0.22, 0.35, -1.05],
+        "rightLowerArm": [0.0, 0.72, 0.0],
+        "leftUpperLeg": [1.22, -0.25, -0.35],
+        "leftLowerLeg": [-1.55, 0.0, 0.0],
+        "rightUpperLeg": [1.32, 0.15, 0.25],
+        "rightLowerLeg": [-0.65, 0.0, 0.0]
+      },
+      "preset_key": "sitting_floor_stretch",
+      "source": "editor"
+    }
+  },
+  {
+    "key": "kneeling_up",
+    "name": "跪坐抬头",
+    "w": 832,
+    "h": 1216,
+    "action": "kneeling, seiza, looking up, looking at viewer",
+    "state": {
+      "body": {"preset": "standard", "scale": 1.0, "head_scale": 1.0, "bust": 0.0, "waist": 0.95, "hip": 1.0, "color": "#5fa2d6"},
+      "camera": {"position": [0.12, 1.25, 2.05], "target": [0.0, 0.62, 0.0], "fov": 36},
+      "root_position": [0.0, -0.44, 0.0],
+      "root_rotation": [0.0, -0.08, 0.0],
+      "bones": {
+        "hips": [-0.14, 0.0, 0.0],
+        "spine": [0.12, 0.0, 0.0],
+        "chest": [0.08, 0.0, 0.0],
+        "head": [0.16, 0.08, 0.05],
+        "leftUpperArm": [0.08, -0.18, 1.18],
+        "leftLowerArm": [0.0, -0.62, 0.0],
+        "rightUpperArm": [0.08, 0.18, -1.18],
+        "rightLowerArm": [0.0, 0.62, 0.0],
+        "leftUpperLeg": [0.55, 0.0, -0.08],
+        "leftLowerLeg": [-2.25, 0.0, 0.0],
+        "rightUpperLeg": [0.55, 0.0, 0.08],
+        "rightLowerLeg": [-2.25, 0.0, 0.0]
+      },
+      "preset_key": "kneeling_up",
+      "source": "editor"
+    }
+  },
+  {
+    "key": "dynamic_stride",
+    "name": "轻盈跃动（动态）",
+    "w": 832,
+    "h": 1216,
+    "action": "dynamic pose, stepping forward, full body, looking at viewer",
+    "state": {
+      "body": {"preset": "standard", "scale": 1.0, "head_scale": 1.0, "bust": 0.0, "waist": 0.95, "hip": 1.0, "color": "#5fa2d6"},
+      "camera": {"position": [0.35, 0.92, 2.95], "target": [0.0, 0.88, 0.0], "fov": 38},
+      "root_position": [0.0, 0.08, 0.0],
+      "root_rotation": [0.0, -0.22, 0.0],
+      "bones": {
+        "hips": [-0.10, 0.18, 0.05],
+        "spine": [-0.08, -0.16, -0.04],
+        "head": [0.08, 0.18, 0.06],
+        "leftUpperArm": [0.22, -0.58, 0.72],
+        "leftLowerArm": [0.0, -0.95, 0.0],
+        "rightUpperArm": [-0.15, -0.45, -0.85],
+        "rightLowerArm": [0.0, 0.85, 0.0],
+        "leftUpperLeg": [0.68, 0.0, -0.06],
+        "leftLowerLeg": [-0.62, 0.0, 0.0],
+        "rightUpperLeg": [-0.48, 0.0, 0.06],
+        "rightLowerLeg": [-0.85, 0.0, 0.0]
+      },
+      "preset_key": "dynamic_stride",
+      "source": "editor"
+    }
+  },
+  {
+    "key": "low_angle_hero",
+    "name": "仰拍全身（张力视角）",
+    "w": 832,
+    "h": 1216,
+    "action": "from below, low angle, standing, full body, looking down at viewer",
+    "state": {
+      "body": {"preset": "standard", "scale": 1.0, "head_scale": 1.0, "bust": 0.0, "waist": 0.95, "hip": 1.0, "color": "#5fa2d6"},
+      "camera": {"position": [0.25, 0.36, 2.55], "target": [0.0, 0.96, 0.0], "fov": 42},
+      "root_position": [0.0, 0.0, 0.0],
+      "root_rotation": [0.0, -0.18, 0.0],
+      "bones": {
+        "spine": [0.06, 0.10, 0.0],
+        "head": [-0.18, 0.16, -0.04],
+        "leftUpperArm": [0.05, 0.12, 1.12],
+        "leftLowerArm": [0.0, -0.35, 0.0],
+        "rightUpperArm": [0.08, -0.12, -0.95],
+        "rightLowerArm": [0.0, 1.15, -0.30],
+        "leftUpperLeg": [0.14, 0.08, -0.08],
+        "leftLowerLeg": [-0.12, 0.0, 0.0],
+        "rightUpperLeg": [-0.10, -0.06, 0.08]
+      },
+      "preset_key": "low_angle_hero",
+      "source": "editor"
+    }
+  }
+]

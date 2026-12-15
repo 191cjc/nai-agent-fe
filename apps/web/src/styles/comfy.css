@@ -265,3 +265,46 @@
 .lora-variant-bar { display: grid; gap: 4px; }
 .lora-upload-box { display: grid; gap: 10px; padding: 12px; border: 1px solid #6f604b; border-radius: 8px; background: var(--bg-field); }
 .lora-upload-box progress { width: 180px; }
+
+/* Anima single-figure 3D VRM pose editor */
+.pose3d-loading { display: grid; place-items: center; min-height: 360px; border: 1px solid var(--line); border-radius: 6px; background: #0c0e13; color: var(--muted); font-size: 13px; }
+.pose3d-editor { display: grid; gap: 8px; }
+.pose3d-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-field); }
+.pose3d-cam-group, .pose3d-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.pose3d-bar .text-action.active { color: var(--gold); font-weight: 600; }
+.pose3d-stage-shell { display: grid; place-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: #0a0c10; overflow: hidden; }
+.pose3d-stage { position: relative; width: 100%; max-height: min(62vh, 560px); max-width: 100%; margin: 0 auto; background: #000; border: 1px solid #3c4252; border-radius: 4px; overflow: hidden; }
+.pose3d-canvas-host { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pose3d-webgl { display: block; width: 100% !important; height: 100% !important; touch-action: none; }
+.pose3d-hud { position: absolute; top: 6px; left: 6px; display: flex; gap: 6px; pointer-events: none; z-index: 2; }
+.pose3d-hud span { padding: 2px 6px; border-radius: 4px; background: #00000099; border: 1px solid #ffffff22; color: #d8dce8; font-size: 11px; }
+.pose3d-overlay { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; padding: 16px; text-align: center; background: #090b10d8; color: #d8dce8; font-size: 13px; }
+.pose3d-overlay.error { color: #f6b0b0; }
+.pose3d-upload-preview { position: relative; width: 100%; height: 100%; display: grid; place-items: center; background: #000; }
+.pose3d-upload-preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.pose3d-upload-banner { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px; background: #10131be6; border: 1px solid var(--line); font-size: 12px; }
+.pose3d-upload-banner span { flex: 1; min-width: 140px; }
+.pose3d-bones-panel { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-field); }
+.pose3d-bone-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.pose3d-bone-tabs button { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
+.pose3d-bone-tabs button.active { background: var(--surface-raised); border-color: #6f604b; color: var(--gold); font-weight: 600; }
+.pose3d-bone-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.pose3d-chip { height: 26px; padding: 0 9px; border: 1px solid #3a3e4d; border-radius: 999px; background: #191c25; color: #d0d3df; font-size: 12px; cursor: pointer; }
+.pose3d-chip.edited { border-color: #6f604b; color: #f0d7a2; }
+.pose3d-chip.active { background: #1e3447; border-color: #38bdf8; color: #e6f7ff; font-weight: 600; }
+.pose3d-sliders { display: grid; gap: 6px; padding-top: 6px; border-top: 1px solid #2b2e3b; }
+.pose3d-sliders-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
+.pose3d-axis-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; }
+.pose3d-slider-row { display: grid; grid-template-columns: 56px 1fr 38px; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.pose3d-slider-row input[type="range"] { width: 100%; min-width: 0; accent-color: var(--gold); }
+.pose3d-slider-row small { text-align: right; color: #e2e4ec; font-variant-numeric: tabular-nums; }
+.pose3d-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+.pose3d-preset-row { display: flex; gap: 6px; align-items: center; }
+.pose3d-preset-row select { flex: 1; min-width: 0; height: 32px; border: 1px solid #474a58; border-radius: 5px; background: var(--field); color: #f0eff2; padding: 0 8px; font-size: 12.5px; }
+.pose3d-save-row { display: flex; gap: 6px; }
+.pose3d-save-row input { flex: 1; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid #474a58; border-radius: 5px; background: var(--field); color: #f0eff2; font-size: 12.5px; }
+.pose3d-mini-check { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
+@media (max-width: 760px) {
+  .pose3d-axis-grid { grid-template-columns: 1fr; }
+  .pose3d-stage { max-height: 48vh; }
+}

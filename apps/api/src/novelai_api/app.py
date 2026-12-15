@@ -38,6 +38,8 @@ from .comfy.drafts import SceneDraftStore
 from .comfy.images import IMAGE_DIRECTORY, ComfyImageStore
 from .comfy.keys import KeyStore, key_root
 from .comfy.loras import LoraLibrary, lora_root
+from .comfy.pose3d_presets import POSE3D_PRESET_DIRECTORY, Pose3DPresetStore
+from .comfy.pose_renders import POSE_RENDER_DIRECTORY, PoseRenderStore
 from .comfy.presets import CharacterPresetStore, PosePresetStore
 from .comfy.profiles import ProfileStore
 from .comfy.provision import ProvisionService
@@ -287,10 +289,13 @@ def create_app(
         return image.data if image is not None else None
 
     comfy_uploads = BaseUploadStore(database, database.path.parent / UPLOAD_DIRECTORY)
+    comfy_pose_renders = PoseRenderStore(database.path.parent / POSE_RENDER_DIRECTORY)
+    comfy_poses3d = Pose3DPresetStore(database.path.parent / POSE3D_PRESET_DIRECTORY)
     comfy_runs = RunService(
         database, RunStore(database, comfy_servers.store, comfy_templates), comfy_servers.store,
         comfy_connector, ComfyImageStore(database.path.parent / IMAGE_DIRECTORY),
         characters=comfy_characters, base_reader=read_owner_image, uploads=comfy_uploads,
+        pose_renders=comfy_pose_renders,
         sync_missing_loras=comfy_provisioning.sync_missing_loras, colab=colab,
     )
     comfy_connect = ConnectService(comfy_servers, comfy_keys, comfy_provisioning,
@@ -1905,7 +1910,8 @@ def create_app(
                           characters=comfy_characters, poses=comfy_poses, connect=comfy_connect,
                           drafts=comfy_drafts, training=comfy_training, colab=colab,
                           styles=StylePresetStore(database), autos=comfy_autos,
-                          uploads=comfy_uploads, training_sets=comfy_training_sets)
+                          uploads=comfy_uploads, training_sets=comfy_training_sets,
+                          pose_renders=comfy_pose_renders, poses3d=comfy_poses3d)
     return app
 
 

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/remote-comfyui-contract.md", "reason": "Verify API & privacy compliance"}
+{"file": ".trellis/spec/backend/deployment-contract.md", "reason": "Verify Vite flat hashed assets & HTTPS npm lock"}
